@@ -219,14 +219,16 @@ export function birthdayCardPool<T extends { title: string; message: string; ima
 
 function titleWasUsed(card: { title: string; image?: string }, usedTitles: string[]) {
   const title = card.title.trim().toLowerCase();
-  const image = String(card.image || "");
+  const image = String(card.image || "").trim().toLowerCase();
   const used = usedTitles.map((item) => item.trim().toLowerCase()).filter(Boolean);
+  if (!title) return true;
+  if (used.includes(title)) return true;
   if (image && used.includes(`${title}|${image}`)) return true;
-  if (image.startsWith("/api/")) return false;
-  return used.includes(title);
+  if (image && used.includes(image)) return true;
+  return false;
 }
 
-/** The next birthday card this person has not already been sent. A new saved picture is a new card. */
+/** The next birthday card this person has not already been sent. */
 export function nextBirthdayCard<T extends { title: string; message: string; image?: string }>(cards: T[], usedTitles: string[]) {
   const unused = birthdayCardPool(cards).filter((card) => !titleWasUsed(card, usedTitles));
   return unused[0] || null;
