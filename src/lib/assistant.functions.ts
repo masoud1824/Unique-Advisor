@@ -619,12 +619,9 @@ function withAudienceHtml(html: string, audience: string) {
 function cardPreviewHtml(image: string, message: string, name: string, website = "", recipient = "") {
   const safeImage = image.startsWith("/") || image.startsWith("data:image/") ? image : "";
   const picture = safeImage ? `<tr><td><img src="${escapePreview(safeImage)}" alt="" style="display:block;width:100%;max-width:640px;height:auto"></td></tr>` : "";
-  const thankYou = /\bthank(?:\s*|-)?you\b/i.test(name);
-  const note = escapePreview(thankYou ? message.replace(/^[^\n]*@[^\n]*\n+/, "") : message).replace(/\n/g, "<br>");
+  const note = escapePreview(message.replace(/^(?:[^\n]*@[^\n]*\n+)+/, "")).replace(/\n/g, "<br>");
   const button = websiteButtonHtml(website);
-  const person = thankYou ? "" : String(recipient || "").replace(/<[^>]*>/g, "").replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "").replace(/\s+/g, " ").trim();
-  const who = person ? `<div style="margin-top:12px;color:#6b655c">To: ${escapePreview(person)}</div>` : "";
-  return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${picture}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr><tr><td style="padding:0 24px 22px;font-family:Georgia,serif;font-size:14px;color:#1a1916">${button}${who}</td></tr></table></td></tr></table></body></html>`;
+  return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${picture}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr><tr><td style="padding:0 24px 22px;font-family:Georgia,serif;font-size:14px;color:#1a1916">${button}</td></tr></table></td></tr></table></body></html>`;
 }
 async function deliveryBlockFor(advisorId: number, person: { id: number; full_name: string }, dropped = "") {
   const row = (await (await getSql())<{ full_name: string; email: string; tags: string }>`
@@ -3457,27 +3454,35 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
     if (!pool.length) return { reply: "There is no birthday card in the library. Nothing was sent.", actions: [] as DeskAction[] };
     let avoidTitle = "";
     let avoidImage = "";
+    let who = "";
     try {
-      const row = (await (await getSql())<{ payload: string }>`select payload from assistant_actions where advisor_id = ${advisorId} and kind in ('card-preview', 'card') order by id desc limit 1`)[0];
-      const payload = JSON.parse(String(row?.payload || "{}")) as { title?: string; image?: string };
-      if (/\bbirthday\b/i.test(String(payload.title || "")) || String(payload.image || "").includes("birthday")) {
-        avoidTitle = String(payload.title || "");
-        avoidImage = String(payload.image || "");
+      const rows = await (await getSql())<{ payload: string }>`select payload from assistant_actions where advisor_id = ${advisorId} and kind in ('card-preview', 'card') order by id desc limit 6`;
+      for (const row of rows) {
+        const payload = JSON.parse(String(row.payload || "{}")) as { title?: string; image?: string; recipient?: string; message?: string };
+        if (!avoidTitle && (/\bbirthday\b/i.test(String(payload.title || "")) || String(payload.image || "").includes("birthday"))) {
+          avoidTitle = String(payload.title || "");
+          avoidImage = String(payload.image || "");
+        }
+        if (who) continue;
+        const named = String(payload.recipient || "").split(/[;<]/)[0].replace(/<[^>]*>/g, "").trim();
+        const dear = String(payload.message || "").match(/\bDear\s+((?!\[)[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/u);
+        who = (!named || /@/.test(named) ? dear?.[1]?.replace(/[,.]+$/g, "") : named) || "";
       }
     } catch { avoidTitle = ""; }
+    if (!who) {
+      const dear = String(lastAssistant || "").match(/\bDear\s+((?!\[)[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/u);
+      who = dear?.[1]?.replace(/[,.]+$/g, "") || "";
+    }
     const next = differentBirthdayCard(pool, { title: avoidTitle, image: avoidImage });
     if (!next) return { reply: "The other birthday cards use the same picture. Nothing was sent.", actions: [] as DeskAction[] };
-    const message = String(next.message || "")
-      .replace(/Dear\s+\[(?:Contact Name|FirstName)\][,:]?\s*/gi, "")
-      .replaceAll("[Contact Name]", "")
-      .replaceAll("[FirstName]", "")
+    const message = (who ? personalize(String(next.message || ""), who) : String(next.message || ""))
       .split("\n")
       .filter((line) => !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(line))
       .join("\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
     const previewHtml = cardPreviewHtml(String(next.image || ""), message, next.title, "", "");
-    const stored = await saveAction(advisorId, "card-preview", `${next.title} · not for sending`, { title: next.title, message, image: next.image || "", recipient: "" });
+    const stored = await saveAction(advisorId, "card-preview", `${next.title} · not for sending`, { title: next.title, message, image: next.image || "", recipient: who });
     return {
       reply: `Using ${next.title}. Nothing was sent.\n\n${message}`,
       actions: [{ id: stored.actionId, kind: "card-preview", summary: `${next.title} · not for sending`, preview: message, previewHtml, previewImage: String(next.image || "") }],
@@ -3536,9 +3541,8 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
       const blocked = await deliveryBlockFor(advisorId, { id: Number(person.id), full_name: String(person.full_name || askedName) }, "");
       blocks.push({ name: person.full_name, email, personalized, emailLine, blocked: blocked.includes("Unsubscribed") ? blocked : "" });
     }
-    const thankYou = /\bthank(?:\s*|-)?you\b/i.test(chosen.design.title);
-    shown = blocks.map((block) => thankYou ? block.personalized : `${block.emailLine}\n\n${block.personalized}`).join("\n\n");
-    recipient = thankYou ? "" : blocks.map((block) => block.name).join("; ");
+    shown = blocks.map((block) => block.personalized).join("\n\n");
+    recipient = blocks.map((block) => block.name).join("; ");
     const missing = blocks.filter((block) => !block.email).map((block) => missingEmailNote(block.name));
     const unsubscribed = blocks.map((block) => block.blocked).filter(Boolean);
     recipientNote = [
