@@ -490,7 +490,7 @@ export function rewriteAllowed(original: string, rewrite: string) {
   }
   const left = taskKind(original);
   const right = taskKind(rewrite);
-  if (!left || !right) return true;
+  if (!left) return true;
   return left === right;
 }
 
@@ -512,6 +512,7 @@ export function grokMayRewrite(text: string) {
   if (isEletterAsk(tidy) && eletterFromRequest(tidy)?.body) return false;
   if (asksExplicitWebFormSearch(tidy) || isNewNewsletterDraft(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy) || isNewsletterArticleAdd(tidy)) return false;
   if (isBareRefusal(tidy) || agreesToSendCard(tidy) || declinesCard(tidy)) return false;
+  if (isCardAsk(tidy)) return false;
   if (splitSecretaryTasks(tidy).length > 1) return false;
   return true;
 }
@@ -1116,17 +1117,32 @@ export function holdsDelivery(text: string) {
   return /\b(?:do not|don't|never)\s+(?:send|mail|email)\b/i.test(tidyHeard(text));
 }
 
+/** A warmer thank-you, signed when the advisor asked for a name. Nothing is sent. */
+export function shapedThankYou(message: string, request: string, recipient: string) {
+  const ask = String(request || "");
+  const warmer = /\bwarm(?:er)?\b/i.test(ask);
+  const signed = ask.match(/\bsign(?:\s+(?:it|this))?(?:\s+(?:as|by))?\s+([A-Z][\p{L}'’-]{1,40})/u);
+  const signer = signed?.[1] || "";
+  if (!warmer && !signer) return message;
+  const name = recipient.trim() || "there";
+  let body = warmer
+    ? `Dear ${name},\n\nThank you. I am grateful for you, and for the people you send this way. It means more than a short note can say.`
+    : String(message || "");
+  if (signer && !new RegExp(`\\b${signer}\\b`).test(body)) body = `${body.replace(/\s+$/g, "")}\n\nWarmly,\n${signer}`;
+  return body;
+}
+
 /** On-screen greeting. A missing mailbox does not block this, and nothing is sent. */
 export function greetingDraft(text: string, savedMessage = "") {
   const name = contactPhrase(text) || "there";
   const title = cardTitleHint(text) || "Greeting";
   const saved = String(savedMessage || "").trim();
   const first = name.split(/\s+/)[0] || name;
-  const body = saved
+  const body = (/\bthank/i.test(text) ? shapedThankYou(saved || `Dear ${name},\n\nThank you.`, text, name) : saved
     ? saved.replaceAll("[Contact Name]", name).replaceAll("[FirstName]", first)
     : (/\bbirthday\b/i.test(text)
       ? `Happy birthday, ${name}. Wishing you a good year ahead.`
-      : `Hello ${name}.`);
+      : `Hello ${name}.`));
   return `${title} for ${name}. Nothing was sent.\n\n${body}`;
 }
 
