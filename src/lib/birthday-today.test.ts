@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { birthdayCardReport, birthdayCardsToSend, birthdayRequestReply, claimKey, todaysBirthdayReport, type BirthdayPerson } from "./birthday-job.ts";
-import { nextBirthdayCard } from "./birthday-desk.ts";
+import { nextBirthdayCard, differentBirthdayCard } from "./birthday-desk.ts";
 
 describe("today's birthday report", () => {
   it("uses the advisor date and a real claim, and does not guess a send", () => {
@@ -81,5 +81,12 @@ describe("today's birthday report", () => {
     ], ["Birthday Wishes", "Sunny Birthday"]), null);
     assert.equal(nextBirthdayCard([{ title: "Hello", message: "Happy birthday, friend.", image: "/api/cards/4?v=2" }], ["Birthday Wishes"])?.title, "Hello");
     assert.equal(nextBirthdayCard([{ title: "Hello", message: "Happy birthday, friend.", image: "/api/cards/4?v=2" }], ["Hello"]), null);
+    const samePicture = [
+      { title: "Birthday Wishes", message: "Wishing you a good year.", image: "/cards/birthday.jpg" },
+      { title: "Birthday Note", message: "Happy birthday.", image: "/cards/birthday.jpg" },
+      { title: "Sunny Birthday", message: "Dear [Contact Name],\n\nA different picture.", image: "/api/cards/9?v=2" },
+    ];
+    assert.equal(differentBirthdayCard(samePicture, { title: "Birthday Wishes", image: "/cards/birthday.jpg" })?.title, "Sunny Birthday");
+    assert.equal(differentBirthdayCard(samePicture, { title: "Birthday Note", image: "/cards/birthday.jpg" })?.title, "Sunny Birthday");
   });
 });

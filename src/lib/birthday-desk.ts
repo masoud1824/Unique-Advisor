@@ -217,6 +217,21 @@ export function birthdayCardPool<T extends { title: string; message: string; ima
   return unique.sort((left, right) => rank(left) - rank(right) || left.title.localeCompare(right.title));
 }
 
+/** A different birthday card means a different picture, not another title on the same image. */
+export function differentBirthdayCard<T extends { title: string; message: string; image?: string }>(cards: T[], avoid: { title?: string; image?: string }) {
+  const pool = birthdayCardPool(cards);
+  const title = String(avoid.title || "").trim().toLowerCase();
+  const image = String(avoid.image || "").trim();
+  const different = pool.filter((card) => {
+    const cardTitle = card.title.trim().toLowerCase();
+    const cardImage = String(card.image || "").trim();
+    if (title && cardTitle === title) return false;
+    if (image && cardImage && cardImage === image) return false;
+    return true;
+  });
+  return different.find((card) => String(card.image || "").startsWith("/api/")) || different[0] || null;
+}
+
 function cardTitle(card: { title: string }) {
   return card.title.trim().toLowerCase();
 }

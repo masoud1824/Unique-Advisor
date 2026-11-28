@@ -21,7 +21,7 @@ import { websiteButtonHtml } from "@/lib/advisor-website";
 import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistantSettings } from "@/lib/assistant-policy";
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
 import { CARDS, personalize } from "@/lib/catalog";
-import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool } from "@/lib/birthday-desk";
+import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard } from "@/lib/birthday-desk";
 import { birthdayCardsToSend, birthdayRequestReply, claimKey, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
 import { factsFromResponse, publicAssistantError, type ProviderCall } from "@/lib/assistant-diagnostics";
@@ -3455,26 +3455,33 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
     const cards = await cardsForAdvisor(advisorId);
     const pool = /\b(?:thank|holiday|anniversary|welcome)\b/i.test(text) && !/\bbirthday\b/i.test(text) ? cards : birthdayCardPool(cards);
     if (!pool.length) return { reply: "There is no birthday card in the library. Nothing was sent.", actions: [] as DeskAction[] };
-    let avoid = "";
+    let avoidTitle = "";
+    let avoidImage = "";
     try {
       const row = (await (await getSql())<{ payload: string }>`select payload from assistant_actions where advisor_id = ${advisorId} and kind in ('card-preview', 'card') order by id desc limit 1`)[0];
-      const payload = JSON.parse(String(row?.payload || "{}")) as { title?: string };
-      if (/\bbirthday\b/i.test(String(payload.title || ""))) avoid = String(payload.title || "");
-    } catch { avoid = ""; }
-    if (!avoid) {
-      const mentioned = pool.filter((card) => new RegExp(`\\b${card.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(lastAssistant));
-      if (mentioned.length === 1) avoid = mentioned[0].title;
-    }
-    const next = (avoid
-      ? pool.find((card) => card.title.trim().toLowerCase() !== avoid.trim().toLowerCase())
-      : pool[1]) || null;
-    if (!next || next.title.trim().toLowerCase() === avoid.trim().toLowerCase()) {
-      return { reply: `“${pool[0].title}” is the only birthday card in the library. Nothing was sent.`, actions: [] as DeskAction[] };
-    }
-    const message = String(next.message || "");
+      const payload = JSON.parse(String(row?.payload || "{}")) as { title?: string; image?: string };
+      if (/\bbirthday\b/i.test(String(payload.title || "")) || String(payload.image || "").includes("birthday")) {
+        avoidTitle = String(payload.title || "");
+        avoidImage = String(payload.image || "");
+      }
+    } catch { avoidTitle = ""; }
+    const next = differentBirthdayCard(pool, { title: avoidTitle, image: avoidImage });
+    if (!next) return { reply: "The other birthday cards use the same picture. Nothing was sent.", actions: [] as DeskAction[] };
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Toronto", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+    const today = `${parts.find((part) => part.type === "month")?.value}-${parts.find((part) => part.type === "day")?.value}`;
+    const people = await (await getSql())<{ full_name: string; birthday: string }>`select full_name, birthday from contacts where advisor_id = ${advisorId} and birthday <> ''`;
+    const names = people.filter((person) => {
+      const match = String(person.birthday || "").match(/(\d{2})-(\d{2})$/);
+      return match ? `${match[1]}-${match[2]}` === today : false;
+    }).map((person) => String(person.full_name || "").trim()).filter(Boolean);
+    const named = names.length ? names : [await earlierThankYouRecipient(advisorId, lastAssistant)].filter(Boolean);
+    const message = (named.length
+      ? named.map((name) => personalize(String(next.message || ""), name)).join("\n\n")
+      : String(next.message || "").replaceAll("[Contact Name]", "").replaceAll("[FirstName]", ""))
+      .split("\n").filter((line) => !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(line)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
     const previewHtml = cardPreviewHtml(String(next.image || ""), message, next.title, "", "");
     const stored = await saveAction(advisorId, "card-preview", `${next.title} · not for sending`, { title: next.title, message, image: next.image || "", recipient: "" });
-    const instead = avoid ? ` instead of ${avoid}` : "";
+    const instead = avoidTitle ? ` instead of ${avoidTitle}` : "";
     return {
       reply: `Using ${next.title}${instead}. Nothing was sent.\n\n${message}`,
       actions: [{ id: stored.actionId, kind: "card-preview", summary: `${next.title} · not for sending`, preview: message, previewHtml, previewImage: String(next.image || "") }],
