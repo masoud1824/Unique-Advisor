@@ -2653,9 +2653,10 @@ async function todaysBirthdayChatReply(advisorId: number) {
       if (shared) person.email = shared;
     }
     let claims: Array<{ key: string; status: string }> = [];
+    let claimRows: Array<Record<string, unknown>> = [];
     try {
-      const stored = await query<Record<string, unknown>>("select claim_key, status from birthday_claims where advisor_id = $1", [advisorId]);
-      claims = stored.map((row) => ({ key: String(row.claim_key || ""), status: String(row.status || "") }));
+      claimRows = await query<Record<string, unknown>>("select claim_key, contact_id, status, detail from birthday_claims where advisor_id = $1", [advisorId]);
+      claims = claimRows.map((row) => ({ key: String(row.claim_key || ""), status: String(row.status || "") }));
     } catch {
       claims = [];
     }
@@ -2692,6 +2693,16 @@ async function todaysBirthdayChatReply(advisorId: number) {
       if (!list.some((item) => item.toLowerCase() === clean.toLowerCase())) list.push(clean);
       usedByContact.set(contactId, list);
     };
+    for (const row of claimRows) {
+      const contactId = String(row.contact_id || "");
+      const detail = String(row.detail || "");
+      const status = String(row.status || "");
+      if (detail.startsWith("card:")) {
+        for (const title of detail.slice(5).split("|")) rememberCard(contactId, title);
+      } else if (status === "accepted" || status === "delivered") {
+        rememberCard(contactId, pool[0]?.title || "Birthday Wishes");
+      }
+    }
     try {
       await query(`create table if not exists birthday_card_sent (
         advisor_id integer not null,
@@ -2736,7 +2747,10 @@ async function todaysBirthdayChatReply(advisorId: number) {
     const chosen: Array<{ person: BirthdayPerson; card: { title: string; message: string; image?: string }; earlier: string[] }> = [];
     const noneLeft: string[] = [];
     for (const person of [...plan.send, ...plan.already]) {
-      const earlier = usedByContact.get(person.contactId) || [];
+      const earlier = [...(usedByContact.get(person.contactId) || [])];
+      if (plan.already.some((item) => item.contactId === person.contactId) && pool[0] && !earlier.some((title) => title.toLowerCase() === pool[0].title.toLowerCase())) {
+        earlier.push(pool[0].title);
+      }
       const card = nextBirthdayCard(pool, earlier);
       if (!card) {
         noneLeft.push(person.name);
@@ -2744,12 +2758,19 @@ async function todaysBirthdayChatReply(advisorId: number) {
       }
       chosen.push({ person, card, earlier });
       rememberCard(person.contactId, card.title);
+      const usedTitles = [...earlier, card.title].filter((title, index, list) => list.findIndex((item) => item.toLowerCase() === title.toLowerCase()) === index);
       try {
         await query(
           `insert into birthday_card_sent (advisor_id, contact_id, card_title)
            values ($1, $2, $3)
            on conflict (advisor_id, contact_id, card_title) do nothing`,
           [advisorId, person.contactId, card.title],
+        );
+        await query(
+          `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
+           values ($1, $2, $3, $4, 'accepted', '', $5)
+           on conflict (claim_key) do update set detail = excluded.detail, updated_at = now()`,
+          [claimKey(advisorId, person.contactId, plan.year), advisorId, person.contactId, plan.year, `card:${usedTitles.join("|")}`],
         );
       } catch {
         /* the next request still reads the preview and the message list */
@@ -2788,7 +2809,7 @@ async function todaysBirthdayChatReply(advisorId: number) {
           `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
            values ($1, $2, $3, $4, 'accepted', '', $5)
            on conflict (claim_key) do update set status = 'accepted', detail = excluded.detail, updated_at = now()`,
-          [claimKey(advisorId, item.person.contactId, plan.year), advisorId, item.person.contactId, plan.year, `card:${item.card.title}`],
+          [claimKey(advisorId, item.person.contactId, plan.year), advisorId, item.person.contactId, plan.year, `card:${[...item.earlier, item.card.title].join("|")}`],
         );
       } catch {
         /* the card was still sent, and the message row keeps the title */

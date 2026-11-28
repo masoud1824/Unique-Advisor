@@ -196,30 +196,34 @@ export function birthdaySwitchOn(value: unknown) {
 
 export function birthdayCardPool<T extends { title: string; message: string; image?: string }>(cards: T[]) {
   const pool = cards.filter((card) => /\bbirthday\b/i.test(`${card.title} ${card.message}`) && String(card.message || "").trim());
-  const byTitle = new Map<string, T>();
-  for (const card of pool) byTitle.set(card.title.trim().toLowerCase(), card);
-  const rank = (card: T) => /birthday wishes/i.test(card.title) ? 0 : 1;
-  return [...byTitle.values()].sort((left, right) => rank(left) - rank(right) || left.title.localeCompare(right.title));
+  const seen = new Set<string>();
+  const unique: T[] = [];
+  for (const card of pool) {
+    const key = `${card.title.trim().toLowerCase()}|${String(card.image || "")}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(card);
+  }
+  const rank = (card: T) => /birthday wishes/i.test(card.title) ? 0 : String(card.image || "") === "/cards/birthday.jpg" ? 2 : 1;
+  return unique.sort((left, right) => rank(left) - rank(right) || left.title.localeCompare(right.title));
 }
 
 function titleWasUsed(title: string, usedTitles: string[]) {
   const name = title.trim().toLowerCase();
   if (!name) return false;
-  return usedTitles.some((item) => {
-    const text = item.trim().toLowerCase();
-    return text === name || (name.length > 3 && text.includes(name));
-  });
+  return usedTitles.some((item) => item.trim().toLowerCase() === name);
 }
 
-/** The next birthday card this person has not already been sent. A different picture is preferred. */
+/** The next birthday card this person has not already been sent. */
 export function nextBirthdayCard<T extends { title: string; message: string; image?: string }>(cards: T[], usedTitles: string[]) {
   const pool = birthdayCardPool(cards);
   const unused = pool.filter((card) => !titleWasUsed(card.title, usedTitles));
   if (!unused.length) return null;
-  const lastTitle = [...usedTitles].reverse().find((item) => item.trim())?.trim().toLowerCase() || "";
-  const last = pool.find((card) => lastTitle === card.title.trim().toLowerCase() || (card.title.trim().length > 3 && lastTitle.includes(card.title.trim().toLowerCase())));
-  const different = last?.image ? unused.find((card) => card.image && card.image !== last.image) : undefined;
-  return different || unused[0];
+  if (usedTitles.some((item) => item.trim())) {
+    const different = unused.find((card) => card.image && card.image !== "/cards/birthday.jpg");
+    if (different) return different;
+  }
+  return unused[0];
 }
 
 export function birthdayCardFromList(cards: Array<{ title: string; message: string }>) {

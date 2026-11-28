@@ -25,7 +25,7 @@ export const CARDS: CardTemplate[] = [
   {
     id: "birthday-note",
     title: "Birthday Note",
-    image: "/cards/birthday.jpg",
+    image: "/cards/anniversary.jpg",
     message: "Dear [Contact Name],\n\nHappy birthday. I hope the year ahead treats you well.",
   },
   {
