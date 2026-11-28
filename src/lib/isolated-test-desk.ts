@@ -8,6 +8,15 @@ export const ISOLATED_TEST_BANNER =
 export const ISOLATED_EXTERNAL_BLOCK =
   "This is an isolated test copy. External email, signature, calendar, campaign, and storage writes are off. Nothing was sent, booked, signed, or changed at a provider.";
 
+/** The staging lock is not a chat answer. A new chat must not open on it. */
+export function visibleChatLine(text: string) {
+  const tidy = String(text || "").trim();
+  if (!tidy) return false;
+  if (/^This is an isolated test copy\./i.test(tidy)) return false;
+  if (/^Outbound mail, provider calls, and uploads are blocked/i.test(tidy)) return false;
+  return true;
+}
+
 export function isolatedTestRequested() {
   return process.env.UA_ISOLATED_TEST === "1";
 }

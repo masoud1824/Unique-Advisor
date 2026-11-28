@@ -4,6 +4,7 @@ import { readDropboxText } from "@/lib/advisor-links";
 import { SECRETARY_RULES } from "@/lib/secretary-rules";
 import { ZOOM_RULE } from "@/lib/zoom-bookings";
 import { getSql } from "@/lib/db";
+import { externalSideEffectsBlocked } from "@/lib/isolated-test-desk";
 
 export type ClientSource = "" | "desk" | "dropbox";
 
@@ -339,7 +340,7 @@ export async function runAdvisorMorning(input: {
     const people = due.filter((row) => monthDay(row.birthday) === todayKey && row.email.trim());
     let failed = "";
     const sent: string[] = [];
-    if (people.length > 0) {
+    if (people.length > 0 && !externalSideEffectsBlocked()) {
       const { archiveMessages } = await import("@/lib/advisor.functions");
       for (const person of people) {
         const already = (await sql<{ id: number }>`

@@ -1,5 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
-import { connectionSetupBlocked, externalSideEffectsBlocked, ISOLATED_EXTERNAL_BLOCK, isolatedProviderNotice } from "@/lib/isolated-test-desk";
+import { connectionSetupBlocked, externalSideEffectsBlocked, ISOLATED_EXTERNAL_BLOCK, isolatedProviderNotice, visibleChatLine } from "@/lib/isolated-test-desk";
 import { modelTransportOpen, outboundBlocked, OUTBOUND_BLOCKED } from "@/lib/outbound-guard";
 import { archiveMessages, listDrips, saveDrip, sendApprovedAdvisorMail, sendRequestedCardMail, startDrip } from "@/lib/advisor.functions";
 import { createCalendarEvent, createZoomMeeting, ensureLinkTables, accessToken, readCalendars, readDropbox, readZoom, saveDropboxNote, storedAdvisorLink, storedMailboxLink } from "@/lib/advisor-links";
@@ -404,12 +404,16 @@ async function advisorThread(advisorId: number, chatId: number) {
     where advisor_id = ${advisorId} and chat_id = ${chatId}
     order by id desc limit 40
   `;
-  return rows.reverse().map((row) => ({
-    id: Number(row.id),
-    role: row.role === "assistant" ? "assistant" as const : "user" as const,
-    content: String(row.content ?? ""),
-    at: new Date(String(row.created_at || Date.now())).toISOString()
-  }));
+  return rows.reverse().flatMap((row) => {
+    const content = String(row.content ?? "");
+    if (row.role === "assistant" && !visibleChatLine(content)) return [];
+    return [{
+      id: Number(row.id),
+      role: row.role === "assistant" ? "assistant" as const : "user" as const,
+      content,
+      at: new Date(String(row.created_at || Date.now())).toISOString(),
+    }];
+  });
 }
 async function saveCalendarSnapshot(advisorId: number, chatId: number, text: string) {
   const listing = String(text || "");
@@ -1555,10 +1559,14 @@ export const runMorningCheck = createServerFn({ method: "POST" }).validator((inp
   const settings = await readSettings2();
   try {
     const morning = await runAdvisorMorning({ advisorId: gate.row.id, slug: gate.row.slug, code: data.code || "", status: gate.row.status, plan: gate.site.plan, settings });
-    if (!morning.ok || !morning.note) return { ok: true as const, note: "" };
+    if (!morning.ok || !morning.note || !visibleChatLine(morning.note)) return { ok: true as const, note: "" };
     let chatId = Number(data.chatId);
     const sql = await getSql();
     if (!(chatId > 0 ? (await sql<{ id: number }>`select id from assistant_chats where id = ${chatId} and advisor_id = ${gate.row.id}`)[0] : null)) chatId = await latestChat(gate.row.id);
+    const spoken = (await sql<{ id: number }>`select id from assistant_messages where advisor_id = ${gate.row.id} and chat_id = ${chatId} and role = 'user' limit 1`)[0];
+    if (!spoken) return { ok: true as const, note: "" };
+    const same = (await sql<{ id: number }>`select id from assistant_messages where advisor_id = ${gate.row.id} and chat_id = ${chatId} and role = 'assistant' and content = ${morning.note} limit 1`)[0];
+    if (same) return { ok: true as const, note: "" };
     await remember(gate.row.id, chatId, "assistant", morning.note);
     return { ok: true as const, note: morning.note };
   } catch {

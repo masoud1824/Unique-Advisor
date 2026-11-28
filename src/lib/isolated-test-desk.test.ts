@@ -6,6 +6,7 @@ import {
   externalSideEffectsBlocked,
   isolatedProviderNotice,
   refusePreviewDataDir,
+  visibleChatLine,
 } from "./isolated-test-desk.ts";
 
 const ORIGINAL = {
@@ -26,6 +27,8 @@ describe("isolated test desk gate", () => {
     process.env.PGLITE_DATA_DIR = ISOLATED_TEST_DIR;
     assert.equal(externalSideEffectsBlocked(), true);
     assert.equal(refusePreviewDataDir(ISOLATED_TEST_DIR), null);
+    assert.equal(visibleChatLine("This is an isolated test copy. External email, signature, calendar, campaign, and storage writes are off. Nothing was sent, booked, signed, or changed at a provider."), false);
+    assert.equal(visibleChatLine("Dear Avery Sample,\n\nThank you."), true);
   });
 
   it("refuses the damaged original, its backup, and the healthy sources while isolation is on", () => {
