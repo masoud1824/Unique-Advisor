@@ -1,14 +1,10 @@
 export type DripStep = { title: string; body: string; waitDays?: number };
 
 export const DRIP_INTERVALS = [
-  [1, "Every day"],
+  [1, "Daily"],
   [2, "Every 2 days"],
   [3, "Every 3 days"],
-  [4, "Every 4 days"],
-  [5, "Every 5 days"],
-  [6, "Every 6 days"],
   [7, "Every week"],
-  [14, "Every 2 weeks"],
   [30, "Every month"],
 ] as const;
 

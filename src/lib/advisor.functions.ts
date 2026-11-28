@@ -1580,15 +1580,20 @@ export const listDrips = createServerFn({ method: "POST" }).validator((input) =>
 	const gate = await gateAdvisor(data.slug, data.code, String(data.sessionToken || ""));
 	if (!gate.ok) return gate;
 	await ensureDripTable();
+	await ensureHiddenDrips();
 	const sent = data.readOnly ? { sent: 0, error: "" } : await sendDueDrips(gate);
 	const rows = await (await getSql())`select * from drip_campaigns where advisor_id = ${gate.row.id} order by id desc`;
+	const hidden = await (await getSql())`select template_id from hidden_platform_drips where advisor_id = ${gate.row.id}`;
+	const hiddenIds = new Set(hidden.map((row) => Number(row.template_id)));
 	const defaults = await (await getSql())`
-    select id, name, body from platform_templates where kind = 'drip' order by id desc limit 100
+    select id, name, body from platform_templates where kind = 'drip' order by id asc limit 100
   `;
 	return {
 		ok: true,
 		campaigns: rows.map(dripRow),
-		defaults: defaults.map((row) => ({ id: Number(row.id), name: row.name, body: row.body || "" })),
+		defaults: defaults
+			.filter((row) => !hiddenIds.has(Number(row.id)))
+			.map((row) => ({ id: Number(row.id), name: row.name, body: row.body || "" })),
 		sent: sent.sent,
 		warning: sent.error,
 	};
@@ -1617,6 +1622,28 @@ export const saveDrip = createServerFn({ method: "POST" }).validator((input) => 
 	}
 	const rows = await (await getSql())`select * from drip_campaigns where advisor_id = ${gate.row.id} order by id desc`;
 	return { ok: true, campaigns: rows.map(dripRow) };
+});
+
+async function ensureHiddenDrips() {
+	await (await getSql()).query(`create table if not exists hidden_platform_drips (
+    advisor_id integer not null,
+    template_id integer not null,
+    primary key (advisor_id, template_id)
+  )`);
+}
+
+export const hideLibraryDrip = createServerFn({ method: "POST" }).validator((input) => input).handler(async ({ data }): Promise<any> => {
+	const gate = await gateAdvisor(data.slug, data.code, String(data.sessionToken || ""));
+	if (!gate.ok) return gate;
+	await ensureHiddenDrips();
+	const id = Number(data.id);
+	if (!Number.isInteger(id) || id <= 0) return { ok: false, error: "Choose a campaign." };
+	await (await getSql())`
+    insert into hidden_platform_drips (advisor_id, template_id)
+    values (${gate.row.id}, ${id})
+    on conflict (advisor_id, template_id) do nothing
+  `;
+	return { ok: true };
 });
 
 export const startDrip = createServerFn({ method: "POST" }).validator((input) => input).handler(async ({ data }): Promise<any> => {
