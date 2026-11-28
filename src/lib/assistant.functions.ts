@@ -3467,23 +3467,19 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
     } catch { avoidTitle = ""; }
     const next = differentBirthdayCard(pool, { title: avoidTitle, image: avoidImage });
     if (!next) return { reply: "The other birthday cards use the same picture. Nothing was sent.", actions: [] as DeskAction[] };
-    const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Toronto", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
-    const today = `${parts.find((part) => part.type === "month")?.value}-${parts.find((part) => part.type === "day")?.value}`;
-    const people = await (await getSql())<{ full_name: string; birthday: string }>`select full_name, birthday from contacts where advisor_id = ${advisorId} and birthday <> ''`;
-    const names = people.filter((person) => {
-      const match = String(person.birthday || "").match(/(\d{2})-(\d{2})$/);
-      return match ? `${match[1]}-${match[2]}` === today : false;
-    }).map((person) => String(person.full_name || "").trim()).filter(Boolean);
-    const named = names.length ? names : [await earlierThankYouRecipient(advisorId, lastAssistant)].filter(Boolean);
-    const message = (named.length
-      ? named.map((name) => personalize(String(next.message || ""), name)).join("\n\n")
-      : String(next.message || "").replaceAll("[Contact Name]", "").replaceAll("[FirstName]", ""))
-      .split("\n").filter((line) => !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(line)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    const message = String(next.message || "")
+      .replace(/Dear\s+\[(?:Contact Name|FirstName)\][,:]?\s*/gi, "")
+      .replaceAll("[Contact Name]", "")
+      .replaceAll("[FirstName]", "")
+      .split("\n")
+      .filter((line) => !/[^\s@]+@[^\s@]+\.[^\s@]+/.test(line))
+      .join("\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
     const previewHtml = cardPreviewHtml(String(next.image || ""), message, next.title, "", "");
     const stored = await saveAction(advisorId, "card-preview", `${next.title} · not for sending`, { title: next.title, message, image: next.image || "", recipient: "" });
-    const instead = avoidTitle ? ` instead of ${avoidTitle}` : "";
     return {
-      reply: `Using ${next.title}${instead}. Nothing was sent.\n\n${message}`,
+      reply: `Using ${next.title}. Nothing was sent.\n\n${message}`,
       actions: [{ id: stored.actionId, kind: "card-preview", summary: `${next.title} · not for sending`, preview: message, previewHtml, previewImage: String(next.image || "") }],
     };
   }
