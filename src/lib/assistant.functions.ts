@@ -2710,19 +2710,58 @@ async function todaysBirthdayChatReply(advisorId: number) {
         /* the card was still sent */
       }
     }
-    return birthdayRequestReply({
-      today: [...plan.send, ...plan.already, ...plan.blocked.map((item) => ({ name: item.name }))].map((person) => person.name),
-      sent,
-      already: plan.already.map((person) => person.name),
-      blocked: [
-        ...plan.blocked,
-        ...notEmailed.filter((name) => !sent.includes(name)).map((name) => ({ name, reason: "the card was not emailed" })),
-      ],
-      error,
-    });
+    const actions: DeskAction[] = [];
+    if (card) {
+      const shown = [
+        ...plan.send,
+        ...plan.already,
+        ...people.filter((person) => plan.blocked.some((item) => item.name === person.name && !/unsubscribed/i.test(item.reason))),
+      ];
+      const seen = new Set<string>();
+      for (const person of shown) {
+        if (seen.has(person.contactId)) continue;
+        seen.add(person.contactId);
+        const message = personalize(card.message, person.name);
+        const summary = `${card.title} · ${person.name}`;
+        let id = actions.length + 1;
+        try {
+          const stored = await saveAction(advisorId, "card-preview", `${summary} · not for sending`, {
+            title: card.title,
+            message,
+            image: card.image || "",
+            recipient: person.name,
+          });
+          id = Number(stored.actionId || id);
+        } catch {
+          /* the card is still shown in this reply */
+        }
+        actions.push({
+          id,
+          kind: "card-preview",
+          summary,
+          preview: message,
+          previewHtml: cardPreviewHtml(card.image || "", message, card.title, "", person.name),
+          previewImage: card.image || "",
+        });
+      }
+    }
+    const reply = [
+      birthdayRequestReply({
+        today: [...plan.send, ...plan.already, ...plan.blocked.map((item) => ({ name: item.name }))].map((person) => person.name),
+        sent,
+        already: plan.already.map((person) => person.name),
+        blocked: [
+          ...plan.blocked,
+          ...notEmailed.filter((name) => !sent.includes(name)).map((name) => ({ name, reason: "the card was not emailed" })),
+        ],
+        error,
+      }),
+      actions.length && card ? `The ${card.title} card for each person is below.` : "",
+    ].filter(Boolean).join(" ");
+    return { reply, actions };
   } catch (error) {
     const detail = error instanceof Error ? error.message : "The birthday card could not be sent.";
-    return detail.slice(0, 280);
+    return { reply: detail.slice(0, 280), actions: [] as DeskAction[] };
   }
 }
 async function wantsCard(advisorId: number, tidy: unknown) {
@@ -2911,7 +2950,10 @@ async function fulfillSecretary(advisorId: number, slug: string, code: string, t
     }]);
   }
   if (await wantsCard(advisorId, tidy)) {
-    if (asksTodaysBirthdayCards(tidy)) return preparedWork(await todaysBirthdayChatReply(advisorId));
+    if (asksTodaysBirthdayCards(tidy)) {
+      const shown = await todaysBirthdayChatReply(advisorId);
+      return preparedWork(shown.reply, shown.actions);
+    }
     if (/\bfictional\b|\bsimulated\b/i.test(tidy)) {
       if (slug !== "masoud-zangeneh-2") return preparedWork("This fictional card demonstration is only for masoud-zangeneh-2. Nothing was sent.");
       const planned = planCardPreview({ request: tidy, sender: "desk@example.invalid", alreadySent: [...cardSimulationStore()] });
