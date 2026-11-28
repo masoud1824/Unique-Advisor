@@ -679,7 +679,11 @@ async function sendAdvisorCard(input: { advisorId: number; slug?: string; code?:
   const card = cards.find((item) => item.id.toLowerCase() === asked) || cards.find((item) => item.title.toLowerCase() === asked) || (asked ? cards.find((item) => item.title.toLowerCase().includes(asked)) : void 0);
   if (!card) return { ok: false as const, error: "That card is not in this advisor's e-cards.", cards: cards.map((item) => ({ id: item.id, title: item.title })) };
   if (contentHoldKind(String(input.request || ""))) {
-    return { ok: true as const, held: true, message: `Preview of the ${card.title} card.\n\n${String(input.args.message || card.message || "")}\n\n${holdNote("e-card")}` };
+    const request = String(input.request || "");
+    const who = String(input.args.contactName || input.args.recipient || namedPreviewRecipients(request)[0] || contactPhrase(request) || "").trim();
+    const raw = String(input.args.message || card.message || "");
+    const message = who ? personalize(raw, who) : raw;
+    return { ok: true as const, held: true, message: `Preview of the ${card.title} card${who ? ` for ${who}` : ""}.\n\n${message}\n\n${holdNote("e-card")}` };
   }
   const people = await peopleForMail(input.advisorId, input.args, input.request || "");
   if (!people.ok) return people;
@@ -3118,7 +3122,10 @@ async function fulfillSecretary(advisorId: number, slug: string, code: string, t
     }
     const people = await findNamedContacts(advisorId, name);
     if (people.length === 0) {
-      if (holdsDelivery(tidy)) return preparedWork(greetingDraft(tidy));
+      if (holdsDelivery(tidy)) {
+        const heldCard = picked && "card" in picked ? picked.card : undefined;
+        return preparedWork(greetingDraft(tidy, String(heldCard?.message || "")));
+      }
       return preparedWork(withDroppedRecipient(dropped, `I could not find ${name} in your contacts. Which contact should I use?`));
     }
     if (people.length > 1) return preparedWork(withDroppedRecipient(dropped, `Did you mean ${people.slice(0, 4).map((row) => row.full_name).join(" or ")}?`));

@@ -96,6 +96,7 @@ function isCalendarHold(allowed: string) {
 function isCardHold(text: string) {
   if (/\b(?:e-?cards?|greeting cards?)\b/i.test(text)) return true;
   if (/\b(?:thank(?:\s+you)?|birthday|holiday|welcome|anniversary)\s+cards?\b/i.test(text)) return true;
+  if (/\b(?:draft|write|compose|prepare|make)\b/i.test(text) && /\b(?:thank(?:\s*|-)?you|thanks)\b/i.test(text)) return true;
   return /\bcards?\b/i.test(text) && /\b(?:preview|show|prepare|change|replace|rewrite|update|edit|message)\b/i.test(text);
 }
 

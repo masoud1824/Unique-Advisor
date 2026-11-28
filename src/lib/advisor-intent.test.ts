@@ -367,6 +367,7 @@ describe("misheard advisor commands", () => {
     assert.equal(deskCommandAfterGrok(draft, "Show the saved contact for Manulife Canada"), draft);
     assert.equal(grokMayRewrite("Who needs a review this week?"), true);
     assert.equal(deskCommandAfterGrok("Draft a note for Casey Sample. Do not send.", "Write a note to Casey Sample"), "Write a note to Casey Sample. Do not send.");
+    assert.equal(deskCommandAfterGrok("Draft a short thank-you message to Avery Sample. Do not send.", "Preview the Thank You card. Do not send."), "Draft a short thank-you message to Avery Sample. Do not send.");
     const edited = reviseSectionBody("The goals are named. A change in income can make last year's target the wrong size. The next conversation should pick one goal.", follow);
     assert.equal(edited.ok, true);
     if (edited.ok) {

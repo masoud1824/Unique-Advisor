@@ -40,6 +40,8 @@ export function isCardAsk(text: string) {
   if (writtenCard(tidy)) return true;
   if (/\bgreeting\b/i.test(tidy) && /\b(?:for|to)\b/i.test(tidy)) return true;
   if (/\b(?:thank(?:\s+you)?|birthday|holiday|welcome|halloween|anniversary|norooz|nowruz|season'?s?|seasons|seasonal)\s+cards?\b/i.test(tidy)) return true;
+  if (/\b(?:draft|write|compose|prepare|make)\b/i.test(tidy) && /\b(?:thank(?:\s*|-)?you|thanks)\b/i.test(tidy)) return true;
+  if (/\b(?:draft|write|compose|prepare|make)\b/i.test(tidy) && /\b(?:birthday|holiday|anniversary)\s+(?:message|note|card|greeting)\b/i.test(tidy)) return true;
   return occasionCard(tidy);
 }
 
@@ -522,6 +524,7 @@ export function deskCommandAfterGrok(original: string, rewrite: string) {
   if (/\b(?:do not|don't|never)\s+send\b/i.test(heard) && !/\b(?:do not|don't|never)\s+send\b/i.test(kept)) {
     kept = `${kept.replace(/[.!\s]+$/g, "")}. Do not send.`;
   }
+  if (namedPeople(heard).length && !namedPeople(kept).length) return heard;
   if (!rewriteAllowed(heard, kept)) return heard;
   return kept;
 }
