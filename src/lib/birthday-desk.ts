@@ -194,17 +194,24 @@ export function birthdaySwitchOn(value: unknown) {
   return value === true || value === 1 || value === "1" || value === "t" || value === "true";
 }
 
+function isBirthdayCard(card: { title: string; message?: string }) {
+  const title = String(card.title || "");
+  if (!/\bbirthday\b/i.test(title)) return false;
+  if (/\b(?:anniversary|holiday|welcome|thank(?:\s*|-)?you|thanks)\b/i.test(title)) return false;
+  return String(card.message || "").trim().length > 0;
+}
+
 export function birthdayCardPool<T extends { title: string; message: string; image?: string }>(cards: T[]) {
-  const pool = cards.filter((card) => /\bbirthday\b/i.test(`${card.title} ${card.message}`) && String(card.message || "").trim());
   const seen = new Set<string>();
   const unique: T[] = [];
-  for (const card of pool) {
-    const key = `${card.title.trim().toLowerCase()}|${String(card.image || "")}`;
+  for (const card of cards) {
+    if (!isBirthdayCard(card)) continue;
+    const key = card.title.trim().toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(card);
   }
-  const rank = (card: T) => /birthday wishes/i.test(card.title) ? 0 : String(card.image || "") === "/cards/birthday.jpg" ? 2 : 1;
+  const rank = (card: T) => /birthday wishes/i.test(card.title) ? 0 : 1;
   return unique.sort((left, right) => rank(left) - rank(right) || left.title.localeCompare(right.title));
 }
 
@@ -214,16 +221,10 @@ function titleWasUsed(title: string, usedTitles: string[]) {
   return usedTitles.some((item) => item.trim().toLowerCase() === name);
 }
 
-/** The next birthday card this person has not already been sent. */
+/** The next unused card whose title is a birthday card. Other occasions stay out. */
 export function nextBirthdayCard<T extends { title: string; message: string; image?: string }>(cards: T[], usedTitles: string[]) {
-  const pool = birthdayCardPool(cards);
-  const unused = pool.filter((card) => !titleWasUsed(card.title, usedTitles));
-  if (!unused.length) return null;
-  if (usedTitles.some((item) => item.trim())) {
-    const different = unused.find((card) => card.image && card.image !== "/cards/birthday.jpg");
-    if (different) return different;
-  }
-  return unused[0];
+  const unused = birthdayCardPool(cards).filter((card) => !titleWasUsed(card.title, usedTitles));
+  return unused[0] || null;
 }
 
 export function birthdayCardFromList(cards: Array<{ title: string; message: string }>) {

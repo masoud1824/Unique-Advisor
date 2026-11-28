@@ -60,13 +60,15 @@ describe("today's birthday report", () => {
       { title: "Thank You", message: "Thank you." },
     ];
     assert.equal(nextBirthdayCard(cards, [])?.title, "Birthday Wishes");
-    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes"])?.title, "Garden Birthday");
+    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes"])?.title, "Birthday Note");
     assert.equal(nextBirthdayCard([
       { title: "Birthday Wishes", message: "Wishing you a good year.", image: "/cards/birthday.jpg" },
-      { title: "Birthday Note", message: "Happy birthday.", image: "/cards/anniversary.jpg" },
+      { title: "Milestone Anniversary", message: "Another year together.", image: "/cards/anniversary.jpg" },
+      { title: "Thank You", message: "Thank you.", image: "/cards/thankyou.jpg" },
+      { title: "Birthday Note", message: "Happy birthday.", image: "/cards/birthday.jpg" },
     ], ["Birthday Wishes"])?.title, "Birthday Note");
-    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes", "Garden Birthday"])?.title, "Birthday Note");
+    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes", "Birthday Note"])?.title, "Garden Birthday");
     assert.equal(nextBirthdayCard(cards, ["Birthday Wishes", "Birthday Note", "Garden Birthday"]), null);
-    assert.equal(nextBirthdayCard([{ title: "Hello", message: "Happy birthday, friend.", image: "/cards/other.jpg" }], ["Birthday Wishes"])?.title, "Hello");
+    assert.equal(nextBirthdayCard([{ title: "Hello", message: "Happy birthday, friend.", image: "/cards/other.jpg" }], ["Birthday Wishes"]), null);
   });
 });
