@@ -9,7 +9,7 @@ import { SIGNATURE_TEST } from "@/lib/signature-test-preview";
 import { asksForTestSignature, approvesExactPreview, signaturePreviewPayload, signaturePreviewWaiting } from "@/lib/signature-conversation";
 import { namedService, chooseSignatureWorkflow } from "@/lib/signature-workflow";
 import { modelContext, orchestrationControl, previewApprovalDecision } from "@/lib/orchestration";
-import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, shapedThankYou, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, asksCardLibrary, isThankYouToneEdit, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
+import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, shapedThankYou, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, asksCardLibrary, asksDifferentCard, isThankYouToneEdit, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
 import { assistantHistoryMessage, readCompletionMessage, takeSentences } from "@/lib/voice-stream";
 import { assistantClock, isTimeAgreement } from "@/lib/meeting-time";
 import { appointmentGrounding, calendarListingFromThread, calendarSpan, isCalendarListing, presentCalendar, refersToAppointment, type CalendarRecord } from "@/lib/calendar-span";
@@ -3450,6 +3450,35 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
     if (!pool.length) return { reply: birthday ? "There is no birthday card in the card library. Nothing was sent." : "There are no cards in the card library. Nothing was sent.", actions: [] as DeskAction[] };
     const lines = pool.map((card, index) => `${index + 1}. ${String(card.image || "").startsWith("/api/") ? `${card.title} (saved picture)` : card.title}`).join("\n");
     return { reply: `${birthday ? "Birthday cards" : "Cards"} in the library:\n\n${lines}\n\nNothing was sent.`, actions: [] as DeskAction[] };
+  }
+  if (asksDifferentCard(text)) {
+    const cards = await cardsForAdvisor(advisorId);
+    const pool = /\b(?:thank|holiday|anniversary|welcome)\b/i.test(text) && !/\bbirthday\b/i.test(text) ? cards : birthdayCardPool(cards);
+    if (!pool.length) return { reply: "There is no birthday card in the library. Nothing was sent.", actions: [] as DeskAction[] };
+    let avoid = "";
+    try {
+      const row = (await (await getSql())<{ payload: string }>`select payload from assistant_actions where advisor_id = ${advisorId} and kind in ('card-preview', 'card') order by id desc limit 1`)[0];
+      const payload = JSON.parse(String(row?.payload || "{}")) as { title?: string };
+      if (/\bbirthday\b/i.test(String(payload.title || ""))) avoid = String(payload.title || "");
+    } catch { avoid = ""; }
+    if (!avoid) {
+      const mentioned = pool.filter((card) => new RegExp(`\\b${card.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(lastAssistant));
+      if (mentioned.length === 1) avoid = mentioned[0].title;
+    }
+    const next = (avoid
+      ? pool.find((card) => card.title.trim().toLowerCase() !== avoid.trim().toLowerCase())
+      : pool[1]) || null;
+    if (!next || next.title.trim().toLowerCase() === avoid.trim().toLowerCase()) {
+      return { reply: `“${pool[0].title}” is the only birthday card in the library. Nothing was sent.`, actions: [] as DeskAction[] };
+    }
+    const message = String(next.message || "");
+    const previewHtml = cardPreviewHtml(String(next.image || ""), message, next.title, "", "");
+    const stored = await saveAction(advisorId, "card-preview", `${next.title} · not for sending`, { title: next.title, message, image: next.image || "", recipient: "" });
+    const instead = avoid ? ` instead of ${avoid}` : "";
+    return {
+      reply: `Using ${next.title}${instead}. Nothing was sent.\n\n${message}`,
+      actions: [{ id: stored.actionId, kind: "card-preview", summary: `${next.title} · not for sending`, preview: message, previewHtml, previewImage: String(next.image || "") }],
+    };
   }
   let requestText = text;
   if (isThankYouToneEdit(text)) {

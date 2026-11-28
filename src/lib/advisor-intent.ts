@@ -102,7 +102,7 @@ export function isDropboxListAsk(text: string) {
   return /\b(?:files?|folders?|list|show|what(?:'s| is)|open|see)\b/i.test(tidy);
 }
 
-const NOT_NAME = new Set(["using", "use", "fictional", "fiction", "test", "testing", "placeholder", "placeholders", "sample", "demo", "demonstrate", "demonstration", "onboarding", "intake", "checklist", "details", "detail", "prepare", "preparation", "request", "requests", "search", "save", "saved", "send", "schedule", "anything", "supplied", "looking", "creating", "without", "conversation", "record", "records", "draft", "drafts", "this", "these", "client", "clients", "contact", "contacts", "not", "do", "what", "when", "where", "who", "why", "how", "which", "is", "are", "was", "it", "that", "those", "time", "appointment", "appointments", "answer", "sentence", "changing", "summarize", "summary", "show", "list", "tell", "me", "available", "library", "catalogue", "catalog", "our"]);
+const NOT_NAME = new Set(["using", "use", "fictional", "fiction", "test", "testing", "placeholder", "placeholders", "sample", "demo", "demonstrate", "demonstration", "onboarding", "intake", "checklist", "details", "detail", "prepare", "preparation", "request", "requests", "search", "save", "saved", "send", "schedule", "anything", "supplied", "looking", "creating", "without", "conversation", "record", "records", "draft", "drafts", "this", "these", "client", "clients", "contact", "contacts", "not", "do", "what", "when", "where", "who", "why", "how", "which", "is", "are", "was", "it", "that", "those", "time", "appointment", "appointments", "answer", "sentence", "changing", "summarize", "summary", "show", "list", "tell", "me", "available", "library", "catalogue", "catalog", "our", "different", "existing", "another", "other"]);
 
 function plainWord(word: string) {
   return word.replace(/[.,!?;:]+$/g, "").replace(/-/g, "").toLowerCase();
@@ -148,8 +148,16 @@ export function asksCardLibrary(text: string) {
   return /\b(?:show|list|what|which|available|library|catalog|catalogue)\b/i.test(tidy);
 }
 
+/** “Use a different existing birthday card” changes the design. It does not name a person. */
+export function asksDifferentCard(text: string) {
+  const tidy = tidyHeard(text);
+  if (!/\bcards?\b/i.test(tidy)) return false;
+  if (namedPeople(tidy).length) return false;
+  return /\b(?:different|another|other)\b/i.test(tidy);
+}
+
 export function contactPhrase(text: string) {
-  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text)) return "";
+  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);
@@ -1188,7 +1196,7 @@ export function suppliedArticle(text: string) {
 /** Every person named on a card preview, including a draft addressed to someone. */
 export function namedPreviewRecipients(text: string) {
   const raw = String(text || "");
-  if (asksCardLibrary(raw)) return [];
+  if (asksCardLibrary(raw) || asksDifferentCard(raw)) return [];
   const cardish = /\b(?:e-?cards?|cards?|preview)\b/i.test(raw);
   const addressed = /\b(?:draft|write|compose|prepare|make)\b/i.test(raw) && /\b(?:to|for)\b/i.test(raw);
   if (!cardish && !addressed) return [];
