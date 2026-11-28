@@ -14,6 +14,45 @@ function msUntilZoneMidnight(timeZone: string) {
   return Math.min(Math.max(left, 1000), 24 * 60 * 60 * 1000);
 }
 type Row = { contactId: string; name: string; card: "accepted" | "delivered" | "failed" | "uncertain" | "not sent" | "unavailable" };
+
+export function DailyBirthdaySwitch({ on, disabled, onClick }: { on: boolean; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      disabled={disabled}
+      onClick={onClick}
+      className="mt-3"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 10,
+        borderRadius: 8,
+        padding: "10px 14px",
+        fontWeight: 600,
+        cursor: disabled ? "wait" : "pointer",
+        background: on ? "#1C3D36" : "#f3efe6",
+        color: on ? "#ffffff" : "#1a1916",
+        border: on ? "1.5px solid #1C3D36" : "1.5px solid #6B655C",
+      }}
+    >
+      Daily birthday cards
+      <span
+        style={{
+          borderRadius: 999,
+          padding: "2px 10px",
+          fontSize: "0.78rem",
+          letterSpacing: "0.04em",
+          textTransform: "uppercase",
+          background: on ? "#d8f3e4" : "#f3d6d0",
+          color: on ? "#145c38" : "#8a2b22",
+        }}
+      >
+        {on ? "On" : "Off"}
+      </span>
+    </button>
+  );
+}
 type Report = { date: string; timeZone: string; records: "read" | "unavailable"; daily: "on" | "off"; mailBlocked: boolean; people: Row[] };
 
 export function TodayBirthdays({ slug, code }: { slug: string; code: string; onSettings?: () => void }) {
@@ -89,9 +128,7 @@ export function TodayBirthdays({ slug, code }: { slug: string; code: string; onS
         {report ? `${report.date} in ${report.timeZone}. ` : ""}
         {status}
       </p>
-      <button type="button" className="ua-btn mt-3" disabled={!report || busy} onClick={() => void toggle()}>
-        {on ? "Turn daily birthday cards off" : "Turn daily birthday cards on"}
-      </button>
+      <DailyBirthdaySwitch on={on} disabled={!report || busy} onClick={() => void toggle()} />
       {error && <p className="mt-3 text-sm font-semibold" style={{ color: "#b42318" }}>{error}</p>}
       {report?.records === "unavailable" && <p className="mt-3 text-sm font-semibold">Birthday card records could not be read, so sent or not sent is unavailable.</p>}
       {report && report.people.length === 0 && <p className="mt-3 text-sm">No birthdays today.</p>}

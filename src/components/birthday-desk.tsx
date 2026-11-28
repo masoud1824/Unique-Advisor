@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { DailyBirthdaySwitch } from "@/components/today-birthdays";
 import { loadBirthdayDesk, previewBirthdayDeskPlan, saveBirthdayDesk, setDailyBirthdayDesk } from "@/lib/birthday-desk.functions";
 
 type Desk = Awaited<ReturnType<typeof loadBirthdayDesk>>;
@@ -34,9 +35,7 @@ export function BirthdayDesk({ slug, code, ping }: { slug: string; code: string;
     const result = await setDailyBirthdayDesk({ data: { slug, code, enabled: !desk?.storedEnabled } });
     if (!result.ok) { ping(result.error); return; }
     setDesk(result);
-    ping(result.storedEnabled
-      ? "Daily birthday cards are on. At 9:00 the saved card is sent once and is not sent again that year. Nothing was sent from this button."
-      : "Daily birthday cards are off. Nothing was sent.");
+    ping(result.storedEnabled ? "Daily birthday cards are on. Nothing was sent from this button." : "Daily birthday cards are off. Nothing was sent.");
   }
 
   async function previewPlan() {
@@ -52,9 +51,9 @@ export function BirthdayDesk({ slug, code, ping }: { slug: string; code: string;
       <h2>Birthday cards</h2>
       <p>{desk.readiness.note}</p>
       <p>Code ready: {desk.readiness.codeReady ? "yes" : "no"}. Scheduler ready: {desk.readiness.schedulerReady ? "yes" : "no"}. Provider ready: {desk.readiness.providerReady ? "yes" : "no"}.</p>
-      <p>Daily birthday cards: {desk.storedEnabled ? "on" : "off"}. The birthday card is taken from the saved cards. You are not asked to choose one.</p>
+      <p>The birthday card is taken from the saved cards.</p>
+      <DailyBirthdaySwitch on={desk.storedEnabled} onClick={() => void toggleDaily()} />
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "12px 0" }}>
-        <button type="button" onClick={() => void toggleDaily()}>{desk.storedEnabled ? "Turn daily birthday cards off" : "Turn daily birthday cards on"}</button>
         <button type="button" onClick={() => void save()}>Save settings</button>
         <button type="button" onClick={() => void previewPlan()}>Preview with a fake clock</button>
       </div>
