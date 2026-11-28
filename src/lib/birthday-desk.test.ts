@@ -122,6 +122,13 @@ describe("birthday settings stay off and advisor-scoped", () => {
     const other = await pg.query<{ card_title: string; enabled: boolean }>("select card_title, enabled from birthday_settings where advisor_id = 2");
     assert.equal(other.rows[0]?.card_title, "Other card");
     assert.equal(other.rows[0]?.enabled, false);
+    await pg.exec("delete from saved_cards where advisor_id = 1 and title = 'Birthday'");
+    const builtin = await setDailyBirthdayCards(sql, 1, true);
+    assert.equal(builtin.ok, true);
+    if (!builtin.ok) return;
+    assert.equal(builtin.storedEnabled, true);
+    assert.match(builtin.cardTitle, /good year ahead/);
+    await setDailyBirthdayCards(sql, 1, false);
   });
 
   it("previews with a fake clock and does not call a provider", async () => {

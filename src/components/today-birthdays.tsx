@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { loadTodaysBirthdays, setDailyBirthdayDesk } from "@/lib/birthday-desk.functions";
 
 function msUntilZoneMidnight(timeZone: string) {
@@ -59,13 +59,15 @@ export function TodayBirthdays({ slug, code }: { slug: string; code: string; onS
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const request = useRef(0);
 
   useEffect(() => {
     let gone = false;
     let midnight = 0;
     const load = () => {
+      const ticket = request.current;
       void loadTodaysBirthdays({ data: { slug, code } }).then((result) => {
-        if (gone) return;
+        if (gone || ticket !== request.current) return;
         if (!result?.ok) {
           setError("error" in result && result.error ? result.error : "Today's birthdays could not be read.");
           return;
@@ -101,15 +103,27 @@ export function TodayBirthdays({ slug, code }: { slug: string; code: string; onS
 
   async function toggle() {
     if (!report || busy) return;
-    setBusy(true);
-    const result = await setDailyBirthdayDesk({ data: { slug, code, enabled: report.daily !== "on" } });
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error || "Daily birthday cards were not changed. Nothing was sent.");
-      return;
-    }
+    const next = report.daily === "on" ? "off" : "on";
+    const ticket = ++request.current;
+    setReport({ ...report, daily: next });
     setError("");
-    setReport({ ...report, daily: result.storedEnabled ? "on" : "off" });
+    setBusy(true);
+    try {
+      const result = await setDailyBirthdayDesk({ data: { slug, code, enabled: next === "on" } });
+      if (ticket !== request.current) return;
+      if (!result.ok) {
+        setReport(report);
+        setError(result.error || "Daily birthday cards were not changed.");
+        return;
+      }
+      setReport({ ...report, daily: result.storedEnabled ? "on" : "off" });
+    } catch {
+      if (ticket !== request.current) return;
+      setReport(report);
+      setError("Daily birthday cards were not changed.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   const on = report?.daily === "on";

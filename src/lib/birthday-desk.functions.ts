@@ -10,6 +10,7 @@ import {
   readBirthdayDesk,
   saveBirthdaySettings,
   setDailyBirthdayCards,
+  birthdaySwitchOn,
 } from "@/lib/birthday-desk";
 
 type Sql = Awaited<ReturnType<typeof getSql>>;
@@ -163,7 +164,7 @@ export const loadTodaysBirthdays = createServerFn({ method: "POST" }).validator(
   let daily: "on" | "off" = "off";
   try {
     const flag = await sql.query<Record<string, unknown>>("select enabled from birthday_settings where advisor_id = $1 limit 1", [advisorId]);
-    daily = flag[0]?.enabled === true || flag[0]?.enabled === "t" ? "on" : "off";
+    daily = birthdaySwitchOn(flag[0]?.enabled) ? "on" : "off";
   } catch {
     daily = "off";
   }

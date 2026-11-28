@@ -8,6 +8,7 @@ import {
   type BirthdayPerson,
 } from "./birthday-job.ts";
 import { outboundBlocked } from "./outbound-guard.ts";
+import { CARDS } from "./catalog.ts";
 
 export type BirthdaySql = {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
@@ -82,7 +83,7 @@ export async function readBirthdayDesk(sql: BirthdaySql, advisorId: number) {
   );
   const missing = contacts.filter((contact) => !String(contact.birthday || "").trim());
   const dropbox = dropboxBirthdayReady();
-  const storedEnabled = row.enabled === true || row.enabled === "t";
+  const storedEnabled = birthdaySwitchOn(row.enabled);
   return {
     ok: true as const,
     advisorId,
@@ -189,6 +190,10 @@ export function birthdayTodayDeskReply(input: { names: string[]; daily: "on" | "
   return `${people} ${control} ${mail}`;
 }
 
+export function birthdaySwitchOn(value: unknown) {
+  return value === true || value === 1 || value === "1" || value === "t" || value === "true";
+}
+
 export function birthdayCardFromList(cards: Array<{ title: string; message: string }>) {
   const titled = cards.filter((card) => /\bbirthday\b/i.test(card.title) && String(card.message || "").trim());
   const pool = titled.length ? titled : cards.filter((card) => /\bbirthday\b/i.test(`${card.title} ${card.message}`) && String(card.message || "").trim());
@@ -204,7 +209,7 @@ export async function setDailyBirthdayCards(sql: BirthdaySql, advisorId: number,
     "select title, message from saved_cards where advisor_id = $1 order by id",
     [advisorId],
   );
-  const card = birthdayCardFromList(cards);
+  const card = birthdayCardFromList(cards) || birthdayCardFromList(CARDS.map((item) => ({ title: item.title, message: item.message })));
   if (!card) return { ok: false as const, error: "There is no birthday card in the saved cards. Nothing was sent." };
   const current = await readBirthdayDesk(sql, advisorId);
   const source = current.source === "dropbox" && current.sourceRef ? "dropbox" : "desk";
