@@ -21,6 +21,8 @@ describe("desk workflows", () => {
     assert.match(greetingDraft("Draft a birthday greeting for Avery Sample. Do not send it."), /Birthday Wishes for Avery Sample/);
     assert.match(greetingDraft("Draft a birthday greeting for Avery Sample. Do not send it."), /Nothing was sent/);
     assert.match(greetingDraft("Draft a birthday greeting for Avery Sample. Do not send it."), /Happy birthday, Avery Sample/);
+    assert.match(greetingDraft("Draft a short thank-you message to Avery Sample. Do not send.", "Dear [Contact Name],\n\nThank you."), /Dear Avery Sample,/);
+    assert.doesNotMatch(greetingDraft("Draft a short thank-you message to Avery Sample. Do not send.", "Dear [Contact Name],\n\nThank you."), /\[Contact Name\]/);
     assert.equal(isEletterAsk("Do not send the letter"), false);
     const calendar = "Show my existing Outlook appointments for Monday, November 16, 2026, in Toronto time.";
     assert.equal(isCalendarAsk(calendar), true);

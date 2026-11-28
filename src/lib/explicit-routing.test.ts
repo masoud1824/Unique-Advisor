@@ -117,6 +117,7 @@ describe("explicit constraints beat broad fixtures", () => {
     assert.equal(deliveryRequested(both), false);
     assert.deepEqual(namedPreviewRecipients(avery), ["Avery Sample"]);
     assert.deepEqual(namedPreviewRecipients(paraphrased), ["Avery Sample"]);
+    assert.deepEqual(namedPreviewRecipients("Draft a short thank-you message to Avery Sample. Do not send."), ["Avery Sample"]);
     assert.match(missingEmailNote("Avery Sample"), /no email saved/i);
   });
 

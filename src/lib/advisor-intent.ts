@@ -1117,10 +1117,13 @@ export function holdsDelivery(text: string) {
 export function greetingDraft(text: string, savedMessage = "") {
   const name = contactPhrase(text) || "there";
   const title = cardTitleHint(text) || "Greeting";
-  const saved = String(savedMessage || "").replace(/\s+/g, " ").trim();
-  const body = saved || (/\bbirthday\b/i.test(text)
-    ? `Happy birthday, ${name}. Wishing you a good year ahead.`
-    : `Hello ${name}.`);
+  const saved = String(savedMessage || "").trim();
+  const first = name.split(/\s+/)[0] || name;
+  const body = saved
+    ? saved.replaceAll("[Contact Name]", name).replaceAll("[FirstName]", first)
+    : (/\bbirthday\b/i.test(text)
+      ? `Happy birthday, ${name}. Wishing you a good year ahead.`
+      : `Hello ${name}.`);
   return `${title} for ${name}. Nothing was sent.\n\n${body}`;
 }
 
@@ -1144,11 +1147,16 @@ export function suppliedArticle(text: string) {
   return { title, body };
 }
 
-/** Every person named on a card preview, such as “for Casey Sample and Riley Sample”. */
+/** Every person named on a card preview, including a draft addressed to someone. */
 export function namedPreviewRecipients(text: string) {
   const raw = String(text || "");
-  if (!/\b(?:e-?cards?|cards?|preview)\b/i.test(raw)) return [];
-  return namedPeople(raw);
+  const cardish = /\b(?:e-?cards?|cards?|preview)\b/i.test(raw);
+  const addressed = /\b(?:draft|write|compose|prepare|make)\b/i.test(raw) && /\b(?:to|for)\b/i.test(raw);
+  if (!cardish && !addressed) return [];
+  const named = namedPeople(raw);
+  if (named.length) return named;
+  const one = contactPhrase(raw);
+  return one ? [one] : [];
 }
 
 /** A person named on a card preview, such as “for Casey Sample only”. */
