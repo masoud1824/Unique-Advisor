@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { birthdayCardReport, birthdayCardsToSend, birthdayRequestReply, claimKey, todaysBirthdayReport, type BirthdayPerson } from "./birthday-job.ts";
+import { nextBirthdayCard } from "./birthday-desk.ts";
 
 describe("today's birthday report", () => {
   it("uses the advisor date and a real claim, and does not guess a send", () => {
@@ -52,5 +53,13 @@ describe("today's birthday report", () => {
     assert.match(reply, /did not send it again/);
     assert.doesNotMatch(reply, /isolated test copy/);
     assert.doesNotMatch(reply, /does not send mail/);
+    const cards = [
+      { title: "Birthday Wishes", message: "Wishing you a good year." },
+      { title: "Birthday Note", message: "Happy birthday." },
+      { title: "Thank You", message: "Thank you." },
+    ];
+    assert.equal(nextBirthdayCard(cards, [])?.title, "Birthday Wishes");
+    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes"])?.title, "Birthday Note");
+    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes", "Birthday Note"]), null);
   });
 });

@@ -21,7 +21,7 @@ import { websiteButtonHtml } from "@/lib/advisor-website";
 import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistantSettings } from "@/lib/assistant-policy";
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
 import { CARDS, personalize } from "@/lib/catalog";
-import { readBirthdayDesk } from "@/lib/birthday-desk";
+import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool } from "@/lib/birthday-desk";
 import { birthdayCardsToSend, birthdayRequestReply, claimKey, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
 import { factsFromResponse, publicAssistantError, type ProviderCall } from "@/lib/assistant-diagnostics";
@@ -2667,96 +2667,150 @@ async function todaysBirthdayChatReply(advisorId: number) {
       timeZone: desk.timezone,
       feb29: desk.feb29,
     });
-    let card: { title: string; message: string; image?: string } | undefined;
+    let pool: Array<{ title: string; message: string; image?: string }> = [];
     try {
-      const cards = await cardsForAdvisor(advisorId);
-      card = cards.find((item) => /\bbirthday\b/i.test(item.title)) || cards.find((item) => /\bbirthday\b/i.test(item.message));
+      pool = birthdayCardPool(await cardsForAdvisor(advisorId));
     } catch {
-      card = undefined;
+      pool = [];
     }
-    if (!card) {
-      const builtin = CARDS.find((item) => /\bbirthday\b/i.test(item.title));
-      if (builtin) card = { title: builtin.title, message: builtin.message, image: builtin.image };
+    if (!pool.length) pool = birthdayCardPool(CARDS);
+    const usedByContact = new Map<string, string[]>();
+    const rememberCard = (contactId: string, title: string) => {
+      const clean = title.trim();
+      if (!contactId || !clean) return;
+      const list = usedByContact.get(contactId) || [];
+      if (!list.some((item) => item.toLowerCase() === clean.toLowerCase())) list.push(clean);
+      usedByContact.set(contactId, list);
+    };
+    try {
+      await query(`create table if not exists birthday_card_sent (
+        advisor_id integer not null,
+        contact_id text not null,
+        card_title text not null,
+        sent_at timestamptz not null default now(),
+        primary key (advisor_id, contact_id, card_title)
+      )`);
+      const history = await query<Record<string, unknown>>("select contact_id, card_title from birthday_card_sent where advisor_id = $1", [advisorId]);
+      for (const row of history) rememberCard(String(row.contact_id || ""), String(row.card_title || ""));
+    } catch {
+      /* older sends are still read from the message list */
+    }
+    try {
+      const mailed = await query<Record<string, unknown>>("select title, contact_name, contact_email from messages where advisor_id = $1 and kind = 'card'", [advisorId]);
+      for (const row of mailed) {
+        const title = String(row.title || "");
+        const email = String(row.contact_email || "").trim().toLowerCase();
+        const name = String(row.contact_name || "").trim().toLowerCase();
+        for (const person of people) {
+          if ((email && person.email.toLowerCase() === email) || (name && person.name.trim().toLowerCase() === name)) rememberCard(person.contactId, title);
+        }
+      }
+    } catch {
+      /* a missing message list does not invent a previous card */
+    }
+    const chosen: Array<{ person: BirthdayPerson; card: { title: string; message: string; image?: string }; earlier: string[] }> = [];
+    const noneLeft: string[] = [];
+    for (const person of [...plan.send, ...plan.already]) {
+      const earlier = usedByContact.get(person.contactId) || [];
+      const card = nextBirthdayCard(pool, earlier);
+      if (!card) {
+        noneLeft.push(person.name);
+        continue;
+      }
+      chosen.push({ person, card, earlier });
     }
     const sent: string[] = [];
     let error = "";
-    if (!card && plan.send.length) {
+    if (!pool.length && (plan.send.length || plan.already.length)) {
       error = "There is no birthday card in the card list. Nothing was sent.";
     }
     const notEmailed: string[] = [];
-    for (const person of card ? plan.send : []) {
+    for (const item of chosen) {
       const result = await sendRequestedCardMail({
         advisorId,
-        contacts: [{ id: Number(person.contactId), full_name: person.name, email: person.email }],
-        title: card.title,
-        message: card.message,
-        image: card.image,
+        contacts: [{ id: Number(item.person.contactId), full_name: item.person.name, email: item.person.email }],
+        title: item.card.title,
+        message: item.card.message,
+        image: item.card.image,
       });
       if (result.sent?.length) sent.push(...result.sent.filter((name) => !sent.includes(name)));
       if (!result.ok) {
         error = /isolated test copy/i.test(result.error) ? "Add the email address you send from in Settings." : result.error;
-        if (!sent.includes(person.name)) notEmailed.push(person.name);
+        if (!sent.includes(item.person.name)) notEmailed.push(item.person.name);
         continue;
       }
-      if (!sent.includes(person.name)) sent.push(person.name);
+      if (!sent.includes(item.person.name)) sent.push(item.person.name);
+      rememberCard(item.person.contactId, item.card.title);
       try {
         await query(
+          `insert into birthday_card_sent (advisor_id, contact_id, card_title)
+           values ($1, $2, $3)
+           on conflict (advisor_id, contact_id, card_title) do nothing`,
+          [advisorId, item.person.contactId, item.card.title],
+        );
+        await query(
           `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
-           values ($1, $2, $3, $4, 'accepted', '', 'sent because the advisor asked')
+           values ($1, $2, $3, $4, 'accepted', '', $5)
            on conflict (claim_key) do update set status = 'accepted', detail = excluded.detail, updated_at = now()`,
-          [claimKey(advisorId, person.contactId, plan.year), advisorId, person.contactId, plan.year],
+          [claimKey(advisorId, item.person.contactId, plan.year), advisorId, item.person.contactId, plan.year, `card:${item.card.title}`],
         );
       } catch {
-        /* the card was still sent */
+        /* the card was still sent, and the message row keeps the title */
       }
     }
     const actions: DeskAction[] = [];
-    if (card) {
-      const shown = [
-        ...plan.send,
-        ...plan.already,
-        ...people.filter((person) => plan.blocked.some((item) => item.name === person.name && !/unsubscribed/i.test(item.reason))),
-      ];
-      const seen = new Set<string>();
-      for (const person of shown) {
-        if (seen.has(person.contactId)) continue;
-        seen.add(person.contactId);
-        const message = personalize(card.message, person.name);
-        const summary = `${card.title} · ${person.name}`;
-        let id = actions.length + 1;
-        try {
-          const stored = await saveAction(advisorId, "card-preview", `${summary} · not for sending`, {
-            title: card.title,
-            message,
-            image: card.image || "",
-            recipient: person.name,
-          });
-          id = Number(stored.actionId || id);
-        } catch {
-          /* the card is still shown in this reply */
-        }
-        actions.push({
-          id,
-          kind: "card-preview",
-          summary,
-          preview: message,
-          previewHtml: cardPreviewHtml(card.image || "", message, card.title, "", person.name),
-          previewImage: card.image || "",
+    const seen = new Set<string>();
+    for (const item of chosen) {
+      if (seen.has(item.person.contactId)) continue;
+      seen.add(item.person.contactId);
+      const message = personalize(item.card.message, item.person.name);
+      const summary = `${item.card.title} · ${item.person.name}`;
+      let id = actions.length + 1;
+      try {
+        const stored = await saveAction(advisorId, "card-preview", `${summary} · not for sending`, {
+          title: item.card.title,
+          message,
+          image: item.card.image || "",
+          recipient: item.person.name,
         });
+        id = Number(stored.actionId || id);
+      } catch {
+        /* the card is still shown in this reply */
       }
+      actions.push({
+        id,
+        kind: "card-preview",
+        summary,
+        preview: message,
+        previewHtml: cardPreviewHtml(item.card.image || "", message, item.card.title, "", item.person.name),
+        previewImage: item.card.image || "",
+      });
     }
+    const groups = new Map<string, string[]>();
+    for (const item of chosen) {
+      if (!sent.includes(item.person.name)) continue;
+      const list = groups.get(item.card.title) || [];
+      list.push(item.person.name);
+      groups.set(item.card.title, list);
+    }
+    const sentLines = [...groups].map(([title, names]) => `Sent the ${title} card to ${names.join(", ")}.`);
+    const cardNames = [...groups.keys()];
+    const earlierNames = [...new Set(chosen.filter((item) => sent.includes(item.person.name)).flatMap((item) => item.earlier))];
     const reply = [
       birthdayRequestReply({
         today: [...plan.send, ...plan.already, ...plan.blocked.map((item) => ({ name: item.name }))].map((person) => person.name),
-        sent,
-        already: plan.already.map((person) => person.name),
+        sent: [],
+        already: [],
         blocked: [
           ...plan.blocked,
+          ...noneLeft.map((name) => ({ name, reason: "every birthday card was already sent" })),
           ...notEmailed.filter((name) => !sent.includes(name)).map((name) => ({ name, reason: "the card was not emailed" })),
         ],
         error,
       }),
-      actions.length && card ? `The ${card.title} card for each person is below.` : "",
+      ...sentLines,
+      earlierNames.length && cardNames.length ? `${earlierNames.join(", ")} ${earlierNames.length === 1 ? "was" : "were"} already sent, so this request uses a different birthday card. That choice is remembered.` : "",
+      actions.length ? `The card for each person is below.` : "",
     ].filter(Boolean).join(" ");
     return { reply, actions };
   } catch (error) {
