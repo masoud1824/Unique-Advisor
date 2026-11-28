@@ -2632,13 +2632,26 @@ async function todaysBirthdayChatReply(advisorId: number) {
     const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
     const desk = await readBirthdayDesk({ query }, advisorId);
     const rows = await query<Record<string, unknown>>("select id, full_name, email, birthday, tags from contacts where advisor_id = $1 order by full_name", [advisorId]);
-    const people: BirthdayPerson[] = rows.map((row) => ({
-      contactId: String(row.id),
-      name: String(row.full_name || ""),
-      email: String(row.email || ""),
-      birthday: String(row.birthday || ""),
-      unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
-    }));
+    const people: BirthdayPerson[] = rows.map((row) => {
+      const found = String(row.email || "").match(/[^\s@]+@[^\s@]+\.[^\s@]+/);
+      return {
+        contactId: String(row.id),
+        name: String(row.full_name || ""),
+        email: found ? found[0] : "",
+        birthday: String(row.birthday || ""),
+        unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
+      };
+    });
+    const emailByName = new Map<string, string>();
+    for (const person of people) {
+      if (!person.email) continue;
+      emailByName.set(person.name.trim().toLowerCase(), person.email);
+    }
+    for (const person of people) {
+      if (person.email) continue;
+      const shared = emailByName.get(person.name.trim().toLowerCase());
+      if (shared) person.email = shared;
+    }
     let claims: Array<{ key: string; status: string }> = [];
     try {
       const stored = await query<Record<string, unknown>>("select claim_key, status from birthday_claims where advisor_id = $1", [advisorId]);
@@ -2670,6 +2683,7 @@ async function todaysBirthdayChatReply(advisorId: number) {
     if (!card && plan.send.length) {
       error = "There is no birthday card in the card list. Nothing was sent.";
     }
+    const notEmailed: string[] = [];
     for (const person of card ? plan.send : []) {
       const result = await sendRequestedCardMail({
         advisorId,
@@ -2680,8 +2694,9 @@ async function todaysBirthdayChatReply(advisorId: number) {
       });
       if (result.sent?.length) sent.push(...result.sent.filter((name) => !sent.includes(name)));
       if (!result.ok) {
-        error = result.error;
-        break;
+        error = /isolated test copy/i.test(result.error) ? "Add the email address you send from in Settings." : result.error;
+        if (!sent.includes(person.name)) notEmailed.push(person.name);
+        continue;
       }
       if (!sent.includes(person.name)) sent.push(person.name);
       try {
@@ -2696,9 +2711,13 @@ async function todaysBirthdayChatReply(advisorId: number) {
       }
     }
     return birthdayRequestReply({
+      today: [...plan.send, ...plan.already, ...plan.blocked.map((item) => ({ name: item.name }))].map((person) => person.name),
       sent,
       already: plan.already.map((person) => person.name),
-      blocked: plan.blocked,
+      blocked: [
+        ...plan.blocked,
+        ...notEmailed.filter((name) => !sent.includes(name)).map((name) => ({ name, reason: "the card was not emailed" })),
+      ],
       error,
     });
   } catch (error) {

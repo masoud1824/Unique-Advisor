@@ -41,10 +41,16 @@ describe("today's birthday report", () => {
     });
     assert.deepEqual(repeat.send.map((person) => person.name), ["Cal Sample"]);
     assert.deepEqual(repeat.already.map((person) => person.name), ["Ada Sample"]);
-    const reply = birthdayRequestReply({ sent: ["Cal Sample"], already: ["Ada Sample"], blocked: [] });
+    const reply = birthdayRequestReply({
+      today: ["Ada Sample", "Cal Sample"],
+      sent: ["Cal Sample"],
+      already: ["Ada Sample"],
+      blocked: [],
+    });
+    assert.match(reply, /Ada Sample, Cal Sample have a birthday today/);
     assert.match(reply, /Sent the birthday card to Cal Sample/);
     assert.match(reply, /did not send it again/);
-    assert.doesNotMatch(reply, /Daily birthday cards are off/);
+    assert.doesNotMatch(reply, /isolated test copy/);
     assert.doesNotMatch(reply, /does not send mail/);
   });
 });

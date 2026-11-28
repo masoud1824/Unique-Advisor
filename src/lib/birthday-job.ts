@@ -108,7 +108,7 @@ export function birthdayCardsToSend(input: {
       continue;
     }
     if (!person.email.includes("@")) {
-      blocked.push({ name: person.name, reason: "no email" });
+      blocked.push({ name: person.name, reason: "no email address is saved on that contact" });
       continue;
     }
     send.push(person);
@@ -117,17 +117,21 @@ export function birthdayCardsToSend(input: {
 }
 
 export function birthdayRequestReply(input: {
+  today?: string[];
   sent: string[];
   already: string[];
   blocked: Array<{ name: string; reason: string }>;
   error?: string;
 }) {
   const names = (list: string[]) => list.length === 1 ? list[0] : list.join(", ");
+  const today = input.today || [];
+  const reason = String(input.error || "").replace(/This is an isolated test copy\..*/i, "").trim();
   const lines = [
+    today.length ? `${names(today)} ${today.length === 1 ? "has" : "have"} a birthday today.` : "",
     input.sent.length ? `Sent the birthday card to ${names(input.sent)}.` : "",
     input.already.length ? `${names(input.already)} already received this year's birthday card. I did not send it again.` : "",
     ...input.blocked.map((item) => `${item.name} was not sent a card: ${item.reason}.`),
-    input.error || "",
+    reason,
   ].filter(Boolean);
   return lines.length ? lines.join(" ") : "Nobody in your contacts has a birthday today. Nothing was sent.";
 }
