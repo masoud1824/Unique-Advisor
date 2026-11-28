@@ -615,10 +615,12 @@ function withAudienceHtml(html: string, audience: string) {
 function cardPreviewHtml(image: string, message: string, name: string, website = "", recipient = "") {
   const safeImage = image.startsWith("/") || image.startsWith("data:image/") ? image : "";
   const picture = safeImage ? `<tr><td><img src="${escapePreview(safeImage)}" alt="" style="display:block;width:100%;max-width:640px;height:auto"></td></tr>` : "";
-  const note = escapePreview(message).replace(/\n/g, "<br>");
+  const thankYou = /\bthank(?:\s*|-)?you\b/i.test(name);
+  const note = escapePreview(thankYou ? message.replace(/^[^\n]*@[^\n]*\n+/, "") : message).replace(/\n/g, "<br>");
   const button = websiteButtonHtml(website);
-  const who = recipient ? `To: ${escapePreview(recipient)}` : `For ${escapePreview(name)}`;
-  return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${picture}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr><tr><td style="padding:0 24px 22px;font-family:Georgia,serif;font-size:14px;color:#1a1916">${button}<div style="margin-top:12px;color:#6b655c">${who}</div></td></tr></table></td></tr></table></body></html>`;
+  const person = thankYou ? "" : String(recipient || "").replace(/<[^>]*>/g, "").replace(/[^\s@]+@[^\s@]+\.[^\s@]+/g, "").replace(/\s+/g, " ").trim();
+  const who = person ? `<div style="margin-top:12px;color:#6b655c">To: ${escapePreview(person)}</div>` : "";
+  return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${picture}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr><tr><td style="padding:0 24px 22px;font-family:Georgia,serif;font-size:14px;color:#1a1916">${button}${who}</td></tr></table></td></tr></table></body></html>`;
 }
 async function deliveryBlockFor(advisorId: number, person: { id: number; full_name: string }, dropped = "") {
   const row = (await (await getSql())<{ full_name: string; email: string; tags: string }>`
@@ -3439,8 +3441,9 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
       const blocked = await deliveryBlockFor(advisorId, { id: Number(person.id), full_name: String(person.full_name || askedName) }, "");
       blocks.push({ name: person.full_name, email, personalized, emailLine, blocked: blocked.includes("Unsubscribed") ? blocked : "" });
     }
-    shown = blocks.map((block) => `${block.emailLine}\n\n${block.personalized}`).join("\n\n");
-    recipient = blocks.map((block) => block.email ? `${block.name} <${block.email}>` : block.name).join("; ");
+    const thankYou = /\bthank(?:\s*|-)?you\b/i.test(chosen.design.title);
+    shown = blocks.map((block) => thankYou ? block.personalized : `${block.emailLine}\n\n${block.personalized}`).join("\n\n");
+    recipient = thankYou ? "" : blocks.map((block) => block.name).join("; ");
     const missing = blocks.filter((block) => !block.email).map((block) => missingEmailNote(block.name));
     const unsubscribed = blocks.map((block) => block.blocked).filter(Boolean);
     recipientNote = [
