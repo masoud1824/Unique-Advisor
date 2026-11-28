@@ -1604,7 +1604,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 	const [customTitle, setCustomTitle] = useState("");
 	const [customMessage, setCustomMessage] = useState("Dear [Contact Name],\n\n");
 	const [customImage, setCustomImage] = useState("");
-	const [editingCard, setEditingCard] = useState<{ id?: number; previousTitle: string } | null>(null);
+	const [editingCard, setEditingCard] = useState<{ id?: number; sourceKey: string; previousTitle: string } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [stockCards, setStockCards] = useState(CARDS);
 	const hidden = new Set(desk.hiddenCardIds);
@@ -1613,6 +1613,16 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 	const chosen = desk.contacts.filter((contact) => selected.includes(contact.id));
 	const previewContact = chosen[0];
 	const previewText = personalize(message, previewContact?.fullName || "[Contact Name]");
+	function cardOverride(sourceKey: string, title: string) {
+		const cards = desk.cards || [];
+		return cards.find((item) => item.sourceKey === sourceKey) || cards.find((item) => !item.sourceKey && item.title === title);
+	}
+	function hidesAsCopy(card: { sourceKey?: string; title: string }) {
+		const key = String(card.sourceKey || "");
+		if (key.startsWith("builtin:") || key.startsWith("shared:")) return true;
+		if (!key && (stock.some((item) => item.title === card.title) || sharedCards.some((item) => item.name === card.title))) return true;
+		return false;
+	}
 	function savedPicture(cardTitle: string, fallback: string) {
 		const saved = (desk.cards || []).find((item) => item.title === cardTitle && item.image);
 		return saved?.image || fallback;
@@ -1668,11 +1678,11 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 		setCustomImage("");
 		setUpload(true);
 	}
-	function openEdit(card: { id?: number; title: string; message: string; image: string }) {
+	function openEdit(card: { id?: number; sourceKey: string; title: string; message: string; image: string }) {
 		setTitle(card.title);
 		setMessage(card.message);
 		setImage(card.image);
-		setEditingCard({ id: card.id, previousTitle: card.title });
+		setEditingCard({ id: card.id, sourceKey: card.sourceKey, previousTitle: card.title });
 		setCustomTitle(card.title);
 		setCustomMessage(card.message);
 		setCustomImage(card.image || "");
@@ -1725,15 +1735,20 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 			}), /* @__PURE__ */ jsxs("div", {
 				className: "ua-card-gallery",
 				children: [
-					stock.map((card) => /* @__PURE__ */ jsxs("div", {
-						className: `ua-cardart ${title === card.title ? "selected" : ""}`,
+					stock.map((card) => {
+						const saved = cardOverride(`builtin:${card.id}`, card.title);
+						const shownTitle = saved?.title || card.title;
+						const shownMessage = saved?.body || savedNote(card.title, card.message);
+						const shownImage = saved?.image || savedPicture(card.title, card.image);
+						return /* @__PURE__ */ jsxs("div", {
+						className: `ua-cardart ${title === shownTitle ? "selected" : ""}`,
 						children: [/* @__PURE__ */ jsxs("button", {
 							type: "button",
 							className: "block w-full text-left",
 							onClick: () => {
-								setTitle(card.title);
-								setMessage(savedNote(card.title, card.message));
-								setImage(savedPicture(card.title, card.image));
+								setTitle(shownTitle);
+								setMessage(shownMessage);
+								setImage(shownImage);
 								setWash((card.id in WASH ? WASH[card.id as keyof typeof WASH] : undefined) ?? WASH.birthday);
 							},
 							children: [
@@ -1751,8 +1766,8 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 									children: "Dear [Contact Name]"
 								}),
 								/* @__PURE__ */ jsx("img", {
-									src: savedPicture(card.title, card.image),
-									alt: card.title,
+									src: shownImage,
+									alt: shownTitle,
 									style: {
 										width: "100%",
 										height: "auto",
@@ -1767,11 +1782,11 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 									},
 									children: [/* @__PURE__ */ jsx("h3", {
 										className: "font-semibold",
-										children: card.title
+										children: shownTitle
 									}), /* @__PURE__ */ jsx("p", {
 										className: "text-sm",
 										style: { color: "#5a6a7a" },
-										children: savedNote(card.title, card.message).split("\n").map((line) => line.trim()).filter((line) => line && !/^dear\b/i.test(line))[0] || "A note from the practice"
+										children: shownMessage.split("\n").map((line) => line.trim()).filter((line) => line && !/^dear\b/i.test(line))[0] || "A note from the practice"
 									})]
 								}),
 								/* @__PURE__ */ jsx(AdvisorFooter, { desk })
@@ -1781,7 +1796,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 							children: [/* @__PURE__ */ jsx("button", {
 								type: "button",
 								className: "ua-btn-line",
-								onClick: () => openEdit({ title: card.title, message: savedNote(card.title, card.message), image: savedPicture(card.title, card.image) }),
+								onClick: () => openEdit({ id: saved?.id, sourceKey: `builtin:${card.id}`, title: shownTitle, message: shownMessage, image: shownImage }),
 								children: "Edit"
 							}), /* @__PURE__ */ jsx("button", {
 							type: "button",
@@ -1790,17 +1805,22 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 							children: "Delete"
 							})]
 						})]
-					}, card.id)),
-					sharedCards.filter((card) => !hidden.has(`shared-${card.id}`)).map((card) => /* @__PURE__ */ jsxs("div", {
-						className: `ua-cardart ${title === card.name ? "selected" : ""}`,
+					}, card.id);
+					}),
+					sharedCards.filter((card) => !hidden.has(`shared-${card.id}`)).map((card) => {
+						const saved = cardOverride(`shared:${card.id}`, card.name);
+						const shownTitle = saved?.title || card.name;
+						const shownMessage = saved?.body || (card.body.includes("[Contact Name]") ? card.body : `Dear [Contact Name],\n\n${card.body || card.name}`);
+						const shownImage = saved?.image || card.image;
+						return /* @__PURE__ */ jsxs("div", {
+						className: `ua-cardart ${title === shownTitle ? "selected" : ""}`,
 						children: [/* @__PURE__ */ jsxs("button", {
 							type: "button",
 							className: "block w-full text-left",
 							onClick: () => {
-								const note = card.body.includes("[Contact Name]") ? card.body : `Dear [Contact Name],\n\n${card.body || card.name}`;
-								setTitle(card.name);
-								setMessage(note);
-								setImage(card.image);
+								setTitle(shownTitle);
+								setMessage(shownMessage);
+								setImage(shownImage);
 							},
 							children: [
 								/* @__PURE__ */ jsx("div", {
@@ -1816,9 +1836,9 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 									},
 									children: "Dear [Contact Name]"
 								}),
-								card.image ? /* @__PURE__ */ jsx("img", {
-									src: card.image,
-									alt: card.name,
+								shownImage ? /* @__PURE__ */ jsx("img", {
+									src: shownImage,
+									alt: shownTitle,
 									style: {
 										width: "100%",
 										height: "auto",
@@ -1829,7 +1849,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 									style: { background: "linear-gradient(135deg,#0f4c81,#1a6bb5)" },
 									children: /* @__PURE__ */ jsx("span", {
 										className: "text-lg font-semibold",
-										children: card.name
+										children: shownTitle
 									})
 								}),
 								/* @__PURE__ */ jsxs("div", {
@@ -1840,11 +1860,11 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 									},
 									children: [/* @__PURE__ */ jsx("h3", {
 										className: "font-semibold",
-										children: card.name
+										children: shownTitle
 									}), /* @__PURE__ */ jsx("p", {
 										className: "text-sm",
 										style: { color: "#5a6a7a" },
-										children: card.body.split("\n")[2] || "A note from the practice"
+										children: shownMessage.split("\n").map((line) => line.trim()).filter((line) => line && !/^dear\b/i.test(line))[0] || "A note from the practice"
 									})]
 								}),
 								/* @__PURE__ */ jsx(AdvisorFooter, { desk })
@@ -1855,9 +1875,11 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 								type: "button",
 								className: "ua-btn-line",
 								onClick: () => openEdit({
-									title: card.name,
-									message: card.body.includes("[Contact Name]") ? card.body : `Dear [Contact Name],\n\n${card.body || card.name}`,
-									image: card.image
+									id: saved?.id,
+									sourceKey: `shared:${card.id}`,
+									title: shownTitle,
+									message: shownMessage,
+									image: shownImage
 								}),
 								children: "Edit"
 							}), /* @__PURE__ */ jsx("button", {
@@ -1867,8 +1889,9 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 							children: "Delete"
 							})]
 						})]
-					}, `shared-${card.id}`)),
-					desk.cards.filter((card) => !stock.some((item) => item.title === card.title) && !sharedCards.some((item) => item.name === card.title)).map((card) => /* @__PURE__ */ jsxs("div", {
+					}, `shared-${card.id}`);
+					}),
+					desk.cards.filter((card) => !hidesAsCopy(card)).map((card) => /* @__PURE__ */ jsxs("div", {
 						className: `ua-cardart ${title === card.title ? "selected" : ""}`,
 						children: [/* @__PURE__ */ jsxs("button", {
 							type: "button",
@@ -1928,6 +1951,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 								className: "ua-btn-line",
 								onClick: () => openEdit({
 									id: card.id,
+									sourceKey: card.sourceKey || `saved:${card.id}`,
 									title: card.title,
 									message: card.body.includes("[Contact Name]") ? card.body : `Dear [Contact Name],\n\n${card.body}`,
 									image: card.image ?? ""
@@ -2098,7 +2122,9 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 						slug: desk.slug,
 						code,
 						id: editingCard?.id,
+						sourceKey: editingCard?.sourceKey || "",
 						previousTitle: editingCard?.previousTitle || "",
+						editing: Boolean(editingCard),
 						title: customTitle,
 						message: customMessage,
 						image: customImage.startsWith("data:image/") ? customImage : "",

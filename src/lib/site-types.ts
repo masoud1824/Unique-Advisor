@@ -64,6 +64,7 @@ export type SavedPiece = {
   subject: string;
   body: string;
   image?: string;
+  sourceKey?: string;
 };
 
 export type ArchivedMessage = {

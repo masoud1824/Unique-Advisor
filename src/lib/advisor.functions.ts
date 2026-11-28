@@ -845,8 +845,9 @@ export const loadDesk = createServerFn({ method: "POST" }).validator((input) => 
       order by created_at desc
       limit 5000
     `;
+	await sql.query("alter table saved_cards add column if not exists source_key text not null default ''");
 	const cards = await sql`
-      select id, title, message, (image_data <> '') as has_image from saved_cards
+      select id, title, message, source_key, (image_data <> '') as has_image from saved_cards
       where advisor_id = ${id}
       order by created_at desc
       limit 50
@@ -869,7 +870,8 @@ export const loadDesk = createServerFn({ method: "POST" }).validator((input) => 
 		title: card.title,
 		subject: "",
 		body: card.message,
-		image: card.has_image === true || String(card.has_image) === "t" || String(card.has_image) === "true" ? `/api/cards/${Number(card.id)}?v=2` : ""
+		image: card.has_image === true || String(card.has_image) === "t" || String(card.has_image) === "true" ? `/api/cards/${Number(card.id)}?v=2` : "",
+		sourceKey: String(card.source_key || "")
 	}));
 	const savedLetters = letters.map((letter) => ({
 		id: Number(letter.id),
@@ -1091,30 +1093,45 @@ export const saveCard = createServerFn({ method: "POST" }).validator((input) => 
 	};
 	const image = typeof data.image === "string" && data.image.startsWith("data:image/") ? data.image : "";
 	const clearImage = data.clearImage === true;
-	const id = Number(data.id);
+	const sourceKey = String(data.sourceKey || "").trim().slice(0, 80);
 	const previousTitle = String(data.previousTitle || "").trim();
 	const sql = await getSql();
-	let cardId = Number.isInteger(id) && id > 0 ? id : 0;
+	await sql.query("alter table saved_cards add column if not exists source_key text not null default ''");
+	let cardId = Number.isInteger(Number(data.id)) && Number(data.id) > 0 ? Number(data.id) : 0;
 	if (cardId) {
 		const owned = await sql`select id from saved_cards where id = ${cardId} and advisor_id = ${gate.row.id}`;
-		if (!owned[0]) return { ok: false, error: "That card was not found." };
-	} else if (previousTitle) {
+		if (!owned[0]) cardId = 0;
+	}
+	if (!cardId && sourceKey) {
+		const keyed = await sql`select id from saved_cards where advisor_id = ${gate.row.id} and source_key = ${sourceKey} order by id desc limit 1`;
+		cardId = Number(keyed[0]?.id || 0);
+	}
+	if (!cardId && previousTitle) {
 		const same = await sql`select id from saved_cards where advisor_id = ${gate.row.id} and title = ${previousTitle} order by id desc limit 1`;
 		cardId = Number(same[0]?.id || 0);
 	}
+	const storedKey = sourceKey || (cardId ? `saved:${cardId}` : "");
 	if (cardId) {
 		if (image) {
-			await sql`update saved_cards set title = ${title}, message = ${message}, image_data = ${image} where id = ${cardId} and advisor_id = ${gate.row.id}`;
+			await sql`update saved_cards set title = ${title}, message = ${message}, image_data = ${image}, source_key = ${storedKey} where id = ${cardId} and advisor_id = ${gate.row.id}`;
 		} else if (clearImage) {
-			await sql`update saved_cards set title = ${title}, message = ${message}, image_data = ${""} where id = ${cardId} and advisor_id = ${gate.row.id}`;
+			await sql`update saved_cards set title = ${title}, message = ${message}, image_data = ${""}, source_key = ${storedKey} where id = ${cardId} and advisor_id = ${gate.row.id}`;
 		} else {
-			await sql`update saved_cards set title = ${title}, message = ${message} where id = ${cardId} and advisor_id = ${gate.row.id}`;
+			await sql`update saved_cards set title = ${title}, message = ${message}, source_key = ${storedKey} where id = ${cardId} and advisor_id = ${gate.row.id}`;
 		}
-		return { ok: true };
+		return { ok: true, id: cardId };
+	}
+	if (data.editing) {
+		const inserted = await sql`
+      insert into saved_cards (advisor_id, title, message, image_data, source_key)
+      values (${gate.row.id}, ${title}, ${message}, ${image}, ${storedKey || previousTitle})
+      returning id
+    `;
+		return { ok: true, id: Number(inserted[0]?.id || 0) };
 	}
 	await sql`
-      insert into saved_cards (advisor_id, title, message, image_data)
-      values (${gate.row.id}, ${title}, ${message}, ${image})
+      insert into saved_cards (advisor_id, title, message, image_data, source_key)
+      values (${gate.row.id}, ${title}, ${message}, ${image}, ${""})
     `;
 	return { ok: true };
 });
