@@ -1604,6 +1604,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 	const [customTitle, setCustomTitle] = useState("");
 	const [customMessage, setCustomMessage] = useState("Dear [Contact Name],\n\n");
 	const [customImage, setCustomImage] = useState("");
+	const [editingCard, setEditingCard] = useState<{ id?: number; previousTitle: string } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [stockCards, setStockCards] = useState(CARDS);
 	const hidden = new Set(desk.hiddenCardIds);
@@ -1612,6 +1613,10 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 	const chosen = desk.contacts.filter((contact) => selected.includes(contact.id));
 	const previewContact = chosen[0];
 	const previewText = personalize(message, previewContact?.fullName || "[Contact Name]");
+	function savedPicture(cardTitle: string, fallback: string) {
+		const saved = (desk.cards || []).find((item) => item.title === cardTitle && item.image);
+		return saved?.image || fallback;
+	}
 	function savedNote(cardTitle: string, fallback: string) {
 		const saved = (desk.cards || []).find((item) => item.title === cardTitle && String(item.body || "").trim());
 		return saved ? String(saved.body) : fallback;
@@ -1656,6 +1661,23 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 			await reload();
 		});
 	}
+	function openAdd() {
+		setEditingCard(null);
+		setCustomTitle("");
+		setCustomMessage("Dear [Contact Name],\n\n");
+		setCustomImage("");
+		setUpload(true);
+	}
+	function openEdit(card: { id?: number; title: string; message: string; image: string }) {
+		setTitle(card.title);
+		setMessage(card.message);
+		setImage(card.image);
+		setEditingCard({ id: card.id, previousTitle: card.title });
+		setCustomTitle(card.title);
+		setCustomMessage(card.message);
+		setCustomImage(card.image || "");
+		setUpload(true);
+	}
 	async function keep() {
 		const targets = desk.contacts.filter((contact) => selected.includes(contact.id));
 		if (targets.length === 0) return ping("Choose at least one contact.");
@@ -1690,11 +1712,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 			}), /* @__PURE__ */ jsx("button", {
 				type: "button",
 				className: "ua-btn",
-				onClick: () => {
-					setCustomMessage("Dear [Contact Name],\n\n");
-					setCustomImage("");
-					setUpload(true);
-				},
+				onClick: () => openAdd(),
 				children: "+ Add a card"
 			})]
 		}),
@@ -1703,7 +1721,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 			children: [/* @__PURE__ */ jsx("p", {
 				className: "mb-5 text-sm",
 				style: { color: "#5a6a7a" },
-				children: "Select a card, edit the note, choose who should receive it, then press Send. Delete removes a card from this gallery only."
+				children: "Select a card, edit the note, choose who should receive it, then press Send. Edit saves the card. Delete removes it from this gallery only."
 			}), /* @__PURE__ */ jsxs("div", {
 				className: "ua-card-gallery",
 				children: [
@@ -1715,7 +1733,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 							onClick: () => {
 								setTitle(card.title);
 								setMessage(savedNote(card.title, card.message));
-								setImage(card.image);
+								setImage(savedPicture(card.title, card.image));
 								setWash((card.id in WASH ? WASH[card.id as keyof typeof WASH] : undefined) ?? WASH.birthday);
 							},
 							children: [
@@ -1733,7 +1751,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 									children: "Dear [Contact Name]"
 								}),
 								/* @__PURE__ */ jsx("img", {
-									src: card.image,
+									src: savedPicture(card.title, card.image),
 									alt: card.title,
 									style: {
 										width: "100%",
@@ -1758,11 +1776,19 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 								}),
 								/* @__PURE__ */ jsx(AdvisorFooter, { desk })
 							]
-						}), /* @__PURE__ */ jsx("button", {
+						}), /* @__PURE__ */ jsxs("div", {
+							className: "m-3 flex gap-2",
+							children: [/* @__PURE__ */ jsx("button", {
+								type: "button",
+								className: "ua-btn-line",
+								onClick: () => openEdit({ title: card.title, message: savedNote(card.title, card.message), image: savedPicture(card.title, card.image) }),
+								children: "Edit"
+							}), /* @__PURE__ */ jsx("button", {
 							type: "button",
-							className: "ua-btn-line m-3",
+							className: "ua-btn-line",
 							onClick: () => drop("builtin", card.id, card.title),
 							children: "Delete"
+							})]
 						})]
 					}, card.id)),
 					sharedCards.filter((card) => !hidden.has(`shared-${card.id}`)).map((card) => /* @__PURE__ */ jsxs("div", {
@@ -1823,14 +1849,26 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 								}),
 								/* @__PURE__ */ jsx(AdvisorFooter, { desk })
 							]
-						}), /* @__PURE__ */ jsx("button", {
+						}), /* @__PURE__ */ jsxs("div", {
+							className: "m-3 flex gap-2",
+							children: [/* @__PURE__ */ jsx("button", {
+								type: "button",
+								className: "ua-btn-line",
+								onClick: () => openEdit({
+									title: card.name,
+									message: card.body.includes("[Contact Name]") ? card.body : `Dear [Contact Name],\n\n${card.body || card.name}`,
+									image: card.image
+								}),
+								children: "Edit"
+							}), /* @__PURE__ */ jsx("button", {
 							type: "button",
-							className: "ua-btn-line m-3",
+							className: "ua-btn-line",
 							onClick: () => drop("builtin", `shared-${card.id}`, card.name),
 							children: "Delete"
+							})]
 						})]
 					}, `shared-${card.id}`)),
-					desk.cards.map((card) => /* @__PURE__ */ jsxs("div", {
+					desk.cards.filter((card) => !stock.some((item) => item.title === card.title) && !sharedCards.some((item) => item.name === card.title)).map((card) => /* @__PURE__ */ jsxs("div", {
 						className: `ua-cardart ${title === card.title ? "selected" : ""}`,
 						children: [/* @__PURE__ */ jsxs("button", {
 							type: "button",
@@ -1883,11 +1921,24 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 								}),
 								/* @__PURE__ */ jsx(AdvisorFooter, { desk })
 							]
-						}), /* @__PURE__ */ jsx("button", {
+						}), /* @__PURE__ */ jsxs("div", {
+							className: "m-3 flex gap-2",
+							children: [/* @__PURE__ */ jsx("button", {
+								type: "button",
+								className: "ua-btn-line",
+								onClick: () => openEdit({
+									id: card.id,
+									title: card.title,
+									message: card.body.includes("[Contact Name]") ? card.body : `Dear [Contact Name],\n\n${card.body}`,
+									image: card.image ?? ""
+								}),
+								children: "Edit"
+							}), /* @__PURE__ */ jsx("button", {
 							type: "button",
-							className: "ua-btn-line m-3",
+							className: "ua-btn-line",
 							onClick: () => drop("saved", String(card.id), card.title),
 							children: "Delete"
+							})]
 						})]
 					}, card.id))
 				]
@@ -2046,17 +2097,23 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 					saveCard({ data: {
 						slug: desk.slug,
 						code,
+						id: editingCard?.id,
+						previousTitle: editingCard?.previousTitle || "",
 						title: customTitle,
 						message: customMessage,
-						image: customImage
+						image: customImage.startsWith("data:image/") ? customImage : "",
+						clearImage: customImage === ""
 					} }).then(async (result) => {
 						setBusy(false);
 						if (!result.ok) return ping(result.error);
 						setUpload(false);
+						setEditingCard(null);
 						setCustomTitle("");
 						setCustomMessage("Dear [Contact Name],\n\n");
 						setCustomImage("");
-						ping("E-card added to the gallery");
+						setTitle(customTitle);
+						setMessage(customMessage);
+						ping(editingCard ? "E-card saved" : "E-card added to the gallery");
 						await reload();
 					});
 				},
@@ -2064,7 +2121,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 				children: [
 					/* @__PURE__ */ jsx("h2", {
 						className: "mb-4 text-xl font-semibold",
-						children: "Add a card"
+						children: editingCard ? "Edit card" : "Add a card"
 					}),
 					/* @__PURE__ */ jsx("input", {
 						required: true,
@@ -2118,6 +2175,7 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 							className: "ua-btn-line",
 							onClick: () => {
 								setCustomImage("");
+								setEditingCard(null);
 								setUpload(false);
 							},
 							children: "Cancel"

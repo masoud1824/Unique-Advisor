@@ -1090,7 +1090,29 @@ export const saveCard = createServerFn({ method: "POST" }).validator((input) => 
 		error: "Keep the card under 800 characters."
 	};
 	const image = typeof data.image === "string" && data.image.startsWith("data:image/") ? data.image : "";
-	await (await getSql())`
+	const clearImage = data.clearImage === true;
+	const id = Number(data.id);
+	const previousTitle = String(data.previousTitle || "").trim();
+	const sql = await getSql();
+	let cardId = Number.isInteger(id) && id > 0 ? id : 0;
+	if (cardId) {
+		const owned = await sql`select id from saved_cards where id = ${cardId} and advisor_id = ${gate.row.id}`;
+		if (!owned[0]) return { ok: false, error: "That card was not found." };
+	} else if (previousTitle) {
+		const same = await sql`select id from saved_cards where advisor_id = ${gate.row.id} and title = ${previousTitle} order by id desc limit 1`;
+		cardId = Number(same[0]?.id || 0);
+	}
+	if (cardId) {
+		if (image) {
+			await sql`update saved_cards set title = ${title}, message = ${message}, image_data = ${image} where id = ${cardId} and advisor_id = ${gate.row.id}`;
+		} else if (clearImage) {
+			await sql`update saved_cards set title = ${title}, message = ${message}, image_data = ${""} where id = ${cardId} and advisor_id = ${gate.row.id}`;
+		} else {
+			await sql`update saved_cards set title = ${title}, message = ${message} where id = ${cardId} and advisor_id = ${gate.row.id}`;
+		}
+		return { ok: true };
+	}
+	await sql`
       insert into saved_cards (advisor_id, title, message, image_data)
       values (${gate.row.id}, ${title}, ${message}, ${image})
     `;
