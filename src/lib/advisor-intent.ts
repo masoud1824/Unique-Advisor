@@ -489,7 +489,7 @@ export function heardCommand(heard: HeardJob) {
 }
 
 export function rewriteAllowed(original: string, rewrite: string) {
-  if (isOnboardingDemo(original)) return false;
+  if (isOnboardingDemo(original) || isPronounShorten(original)) return false;
   const parts = splitSecretaryTasks(original);
   if (parts.length > 1) {
     const wanted = parts.map((part) => taskKind(part)).filter(Boolean);
@@ -520,7 +520,7 @@ export function grokMayRewrite(text: string) {
   if (isEletterAsk(tidy) && eletterFromRequest(tidy)?.body) return false;
   if (asksExplicitWebFormSearch(tidy) || isNewNewsletterDraft(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy) || isNewsletterArticleAdd(tidy)) return false;
   if (isBareRefusal(tidy) || agreesToSendCard(tidy) || declinesCard(tidy)) return false;
-  if (isCardAsk(tidy)) return false;
+  if (isCardAsk(tidy) || isPronounShorten(tidy)) return false;
   if (splitSecretaryTasks(tidy).length > 1) return false;
   return true;
 }
@@ -772,6 +772,7 @@ export function freshDraft(text: string) {
 
 export function isRevisionAsk(text: string) {
   const tidy = tidyHeard(text);
+  if (isPronounShorten(tidy)) return false;
   if (isCalendarAsk(tidy)) return false;
   if (/^(?:yes|yeah|yep|no|nope|cancel|stop)\b[.!]?$/i.test(tidy)) return false;
   if (isTaskSwitch(tidy)) return false;
@@ -1232,8 +1233,16 @@ export function newsletterMoveTarget(text: string) {
   return { name, to, sourceIndex, relative };
 }
 
+/** “Shorten it” means the note just shown, not a newsletter article. */
+export function isPronounShorten(text: string) {
+  const tidy = tidyHeard(text).replace(/^[“"']+\s*|\s*[”"']+$/g, "");
+  if (/\b(?:newsletter|article|section|story|part)\b/i.test(tidy)) return false;
+  return /\b(?:shorten|condense|trim)\b/i.test(tidy) && /\b(?:it|this|that)\b/i.test(tidy);
+}
+
 export function isNewsletterArticleRevision(text: string) {
   const tidy = tidyHeard(text);
+  if (isPronounShorten(tidy)) return false;
   if (!/\b(?:shorten|shorter|condense|rewrite|reword|rephrase|trim)\b/i.test(tidy)) return false;
   if (/\b(?:article|part|section|story)\b/i.test(tidy)) return true;
   if (!/\bto\s+(?:\d+|one|two|three|four|a|an|single)\s+sentences?\b/i.test(tidy)) return false;
@@ -1249,7 +1258,8 @@ export function newsletterArticleTarget(text: string) {
   const numbered = tidy.match(/\b(?:article|part|section|story)\s+#?\s*(\d+)\b/i)
     || tidy.match(/\b(\d+)(?:st|nd|rd|th)?\s+(?:article|part|section|story)\b/i);
   const index = specific ? words.indexOf(specific[1].toLowerCase()) : numbered ? Math.max(0, Number(numbered[1]) - 1) : null;
-  const quoted = tidy.match(/[“"]([^"”]{2,80})[”"]/);
+  const quotedRaw = tidy.match(/[“"]([^"”]{2,80})[”"]/);
+  const quoted = quotedRaw && !/\b(?:shorten|condense|trim|rewrite|reword)\b/i.test(quotedRaw[1]) ? quotedRaw : null;
   const titled = tidy.match(/\b(?:titled|called|named)\s+([^.,]{2,80})/i);
   const loose = tidy.match(/\b(?:article|part|section|story)\s+#?\s*\d+\s*[,:\-–—]?\s+([A-Za-z][^.\n]{2,80})/i);
   const name = (quoted?.[1] || titled?.[1] || loose?.[1] || "")
@@ -1953,6 +1963,13 @@ export function pieceChange(text: string) {
 
 export function editedPiece(text: string, lastAssistant = "") {
   const tidy = tidyHeard(text);
+  if (isPronounShorten(tidy)) {
+    const previous = String(lastAssistant || "");
+    if (/I read the saved newsletter|saved copy #/i.test(previous)) return "newsletter" as const;
+    if (/e-letter template|preview of the e-letter/i.test(previous)) return "e-letter" as const;
+    if (/\bnot started\b/i.test(previous) && /\bcampaign\b/i.test(previous)) return "campaign" as const;
+    return "e-card" as const;
+  }
   if (/\bnewsletter\b/i.test(tidy)) return "newsletter" as const;
   if (/\be-?cards?\b|\bcards?\b/i.test(tidy) && !/\bnewsletter\b/i.test(tidy)) return "e-card" as const;
   if (/\b(?:e-?letters?|letters?|notes?)\b/i.test(tidy)) return "e-letter" as const;
@@ -1994,11 +2011,16 @@ export function adjustPieceText(body: string, change: string, instruction: strin
   const source = String(body || "").replace(/\s*\[\[book:[a-f0-9]+\]\]\s*/gi, "\n\n").trim();
   if (!source) return { ok: false as const, body: "", note: "I do not have that wording in front of me. Show it again, then tell me the change." };
   if (change === "shorter") {
-    const parts = source.split(/(?<=[.!?])\s+/).map((item) => item.trim()).filter(Boolean);
-    const keep = Math.max(1, Math.ceil(parts.length * 0.6));
+    const signature = source.match(/\n+Warmly,\s*\n[\s\S]*$/);
+    const body = signature ? source.slice(0, signature.index).trim() : source;
+    const parts = body.split(/(?<=[.!?])\s+/).map((item) => item.trim()).filter(Boolean);
+    const asked = tidyHeard(instruction).match(/\b(\d+|one|two|three|four|a|an|single)\s+sentences?\b/i);
+    const counts: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, a: 1, an: 1, single: 1 };
+    const keep = asked ? Math.max(1, counts[asked[1].toLowerCase()] || Number(asked[1]) || 1) : Math.max(1, Math.ceil(parts.length * 0.6));
     const next = parts.slice(0, keep).join(" ");
-    if (next === source) return { ok: false as const, body: source, note: "That is already one sentence, so I did not shorten it. Tell me which words to cut." };
-    return { ok: true as const, body: next, note: "I made it shorter. The earlier approval no longer applies. Nothing was sent." };
+    const signed = signature ? `${next}\n\n${signature[0].trim()}` : next;
+    if (signed === source) return { ok: false as const, body: source, note: "That is already one sentence, so I did not shorten it. Tell me which words to cut." };
+    return { ok: true as const, body: signed, note: "I made it shorter. The earlier approval no longer applies. Nothing was sent." };
   }
   const detail = pieceDetail(instruction, change);
   if (change === "longer" || change === "add") {
@@ -2028,6 +2050,7 @@ export function nextTemplate<T extends { id: string; name: string }>(list: reado
 
 export function taskKind(text: string) {
   const tidy = tidyHeard(text);
+  if (isPronounShorten(tidy)) return "e-card";
   if (isNewsletterHold(tidy) || contentHoldKind(tidy) === "newsletter") return "newsletter";
   if (isOnboardingDemo(tidy)) return "onboarding";
   const held = contentHoldKind(tidy);
