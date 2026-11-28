@@ -20,6 +20,7 @@ import { dbSource } from "@/lib/db";
 import { websiteButtonHtml } from "@/lib/advisor-website";
 import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistantSettings } from "@/lib/assistant-policy";
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
+import { CARDS, personalize } from "@/lib/catalog";
 import { readBirthdayDesk } from "@/lib/birthday-desk";
 import { birthdayCardsToSend, birthdayRequestReply, claimKey, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
@@ -2626,69 +2627,84 @@ async function keepOnlyPending(advisorId: number, kind: string, actionId: number
   await (await getSql())`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and kind = ${kind} and status = 'pending' and id <> ${actionId}`;
 }
 async function todaysBirthdayChatReply(advisorId: number) {
-  const sql = await getSql();
-  const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
-  const desk = await readBirthdayDesk({ query }, advisorId);
-  const rows = await query<Record<string, unknown>>("select id, full_name, email, birthday, tags from contacts where advisor_id = $1 order by full_name", [advisorId]);
-  const people: BirthdayPerson[] = rows.map((row) => ({
-    contactId: String(row.id),
-    name: String(row.full_name || ""),
-    email: String(row.email || ""),
-    birthday: String(row.birthday || ""),
-    unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
-  }));
-  let claims: Array<{ key: string; status: string }> = [];
   try {
-    const stored = await query<Record<string, unknown>>("select claim_key, status from birthday_claims where advisor_id = $1", [advisorId]);
-    claims = stored.map((row) => ({ key: String(row.claim_key || ""), status: String(row.status || "") }));
-  } catch {
-    claims = [];
-  }
-  const plan = birthdayCardsToSend({
-    advisorId,
-    people,
-    claims,
-    now: new Date(),
-    timeZone: desk.timezone,
-    feb29: desk.feb29,
-  });
-  const cards = await cardsForAdvisor(advisorId);
-  const card = cards.find((item) => /\bbirthday\b/i.test(item.title)) || cards.find((item) => /\bbirthday\b/i.test(item.message));
-  const sent: string[] = [];
-  let error = "";
-  if (!card && plan.send.length) {
-    error = "There is no birthday card in the card list. Nothing was sent.";
-  }
-  for (const person of card ? plan.send : []) {
-    const result = await sendRequestedCardMail({
-      advisorId,
-      contacts: [{ id: Number(person.contactId), full_name: person.name, email: person.email }],
-      title: card.title,
-      message: card.message,
-      image: card.image,
-    });
-    if (!result.ok) {
-      error = result.error;
-      break;
-    }
-    sent.push(person.name);
+    const sql = await getSql();
+    const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
+    const desk = await readBirthdayDesk({ query }, advisorId);
+    const rows = await query<Record<string, unknown>>("select id, full_name, email, birthday, tags from contacts where advisor_id = $1 order by full_name", [advisorId]);
+    const people: BirthdayPerson[] = rows.map((row) => ({
+      contactId: String(row.id),
+      name: String(row.full_name || ""),
+      email: String(row.email || ""),
+      birthday: String(row.birthday || ""),
+      unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
+    }));
+    let claims: Array<{ key: string; status: string }> = [];
     try {
-      await query(
-        `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
-         values ($1, $2, $3, $4, 'accepted', '', 'sent because the advisor asked')
-         on conflict (claim_key) do update set status = 'accepted', detail = excluded.detail, updated_at = now()`,
-        [claimKey(advisorId, person.contactId, plan.year), advisorId, person.contactId, plan.year],
-      );
+      const stored = await query<Record<string, unknown>>("select claim_key, status from birthday_claims where advisor_id = $1", [advisorId]);
+      claims = stored.map((row) => ({ key: String(row.claim_key || ""), status: String(row.status || "") }));
     } catch {
-      /* the card was still sent */
+      claims = [];
     }
+    const plan = birthdayCardsToSend({
+      advisorId,
+      people,
+      claims,
+      now: new Date(),
+      timeZone: desk.timezone,
+      feb29: desk.feb29,
+    });
+    let card: { title: string; message: string; image?: string } | undefined;
+    try {
+      const cards = await cardsForAdvisor(advisorId);
+      card = cards.find((item) => /\bbirthday\b/i.test(item.title)) || cards.find((item) => /\bbirthday\b/i.test(item.message));
+    } catch {
+      card = undefined;
+    }
+    if (!card) {
+      const builtin = CARDS.find((item) => /\bbirthday\b/i.test(item.title));
+      if (builtin) card = { title: builtin.title, message: builtin.message, image: builtin.image };
+    }
+    const sent: string[] = [];
+    let error = "";
+    if (!card && plan.send.length) {
+      error = "There is no birthday card in the card list. Nothing was sent.";
+    }
+    for (const person of card ? plan.send : []) {
+      const result = await sendRequestedCardMail({
+        advisorId,
+        contacts: [{ id: Number(person.contactId), full_name: person.name, email: person.email }],
+        title: card.title,
+        message: card.message,
+        image: card.image,
+      });
+      if (result.sent?.length) sent.push(...result.sent.filter((name) => !sent.includes(name)));
+      if (!result.ok) {
+        error = result.error;
+        break;
+      }
+      if (!sent.includes(person.name)) sent.push(person.name);
+      try {
+        await query(
+          `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
+           values ($1, $2, $3, $4, 'accepted', '', 'sent because the advisor asked')
+           on conflict (claim_key) do update set status = 'accepted', detail = excluded.detail, updated_at = now()`,
+          [claimKey(advisorId, person.contactId, plan.year), advisorId, person.contactId, plan.year],
+        );
+      } catch {
+        /* the card was still sent */
+      }
+    }
+    return birthdayRequestReply({
+      sent,
+      already: plan.already.map((person) => person.name),
+      blocked: plan.blocked,
+      error,
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "The birthday card could not be sent.";
+    return detail.slice(0, 280);
   }
-  return birthdayRequestReply({
-    sent,
-    already: plan.already.map((person) => person.name),
-    blocked: plan.blocked,
-    error,
-  });
 }
 async function wantsCard(advisorId: number, tidy: unknown) {
   const line = String(tidy || "");

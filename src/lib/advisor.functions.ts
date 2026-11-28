@@ -1660,13 +1660,13 @@ export const deleteDrip = createServerFn({ method: "POST" }).validator((input) =
 });
 
 function isMicrosoftMailbox(email, host) {
-	const domain = email.split("@")[1]?.toLowerCase() ?? "";
+	const domain = String(email || "").split("@")[1]?.toLowerCase() ?? "";
 	return [
 		"outlook.com",
 		"hotmail.com",
 		"live.com",
 		"msn.com"
-	].includes(domain) || /outlook|office365|office\.com/.test(host);
+	].includes(domain) || /outlook|office365|office\.com/.test(String(host || ""));
 }
 async function readMailAccount(advisorId) {
 	const row = (await (await getSql())`
@@ -1715,10 +1715,10 @@ async function readMailAccount(advisorId) {
 	};
 }
 function mailHost(email, host) {
-	const saved = host.trim().toLowerCase();
+	const saved = String(host || "").trim().toLowerCase();
 	if (saved === "smtp.gmail.com") return saved;
 	if (saved === "smtp.office365.com" || saved === "smtp-mail.outlook.com") return "";
-	const domain = email.split("@")[1]?.toLowerCase() ?? "";
+	const domain = String(email || "").split("@")[1]?.toLowerCase() ?? "";
 	const gmail = domain === "gmail.com" || domain === "googlemail.com";
 	if ([
 		"outlook.com",
@@ -1880,30 +1880,39 @@ export async function sendRequestedCardMail(input: {
 	message: string;
 	image?: string;
 }) {
-	const ready = await readMailAccount(input.advisorId);
-	if (!ready.ok) return { ok: false as const, error: String(ready.error || "No mailbox is connected.") };
-	const image = await cardImage(input.image || "");
-	const imageUrl = cardPublicUrl(input.image || "");
-	const signature = signatureWithWebsite(await savedCardContact(input.advisorId), "");
-	const sql = await getSql();
-	const sent: string[] = [];
-	for (const contact of input.contacts) {
-		const note = personalize(input.message, contact.full_name).replaceAll("{{name}}", contact.full_name);
-		try {
-			await sendFromAdvisor(ready.account, contact.email, input.title, note, image, imageUrl, signature, true);
-		} catch (error) {
-			const detail = error instanceof Error ? error.message : "Mail server refused the message.";
-			return { ok: false as const, error: `Could not send from ${ready.account.fromEmail}. ${detail}`.slice(0, 280), sent };
+	try {
+		const ready = await readMailAccount(input.advisorId);
+		if (!ready.ok) return { ok: false as const, error: String(ready.error || "No mailbox is connected.") };
+		const image = await cardImage(input.image || "");
+		const imageUrl = cardPublicUrl(input.image || "");
+		const signature = signatureWithWebsite(await savedCardContact(input.advisorId), "");
+		const sql = await getSql();
+		const sent: string[] = [];
+		for (const contact of input.contacts) {
+			const note = personalize(String(input.message || ""), contact.full_name || "").replaceAll("{{name}}", contact.full_name || "");
+			try {
+				await sendFromAdvisor(ready.account, contact.email, input.title, note, image, imageUrl, signature, true);
+			} catch (error) {
+				const detail = error instanceof Error ? error.message : "Mail server refused the message.";
+				return { ok: false as const, error: `Could not send from ${ready.account.fromEmail}. ${detail}`.slice(0, 280), sent };
+			}
+			const text = signature ? `${note}\n\n${signature}` : note;
+			try {
+				await sql`
+          insert into messages (advisor_id, kind, title, subject, body, contact_name, contact_email)
+          values (${input.advisorId}, ${"card"}, ${input.title}, ${""}, ${text}, ${contact.full_name}, ${contact.email})
+        `;
+				await writeContactLog(input.advisorId, contact.id, "card", `${input.title} sent`);
+			} catch {
+				/* the card was already handed to the mailbox */
+			}
+			sent.push(contact.full_name);
 		}
-		const text = signature ? `${note}\n\n${signature}` : note;
-		await sql`
-      insert into messages (advisor_id, kind, title, subject, body, contact_name, contact_email)
-      values (${input.advisorId}, ${"card"}, ${input.title}, ${""}, ${text}, ${contact.full_name}, ${contact.email})
-    `;
-		await writeContactLog(input.advisorId, contact.id, "card", `${input.title} sent`);
-		sent.push(contact.full_name);
+		return { ok: true as const, names: sent };
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : "The birthday card could not be sent.";
+		return { ok: false as const, error: detail.slice(0, 280), sent: [] as string[] };
 	}
-	return { ok: true as const, names: sent };
 }
 async function sendNewsletter(account, to, subject, html, text, logo) {
 	if (previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
