@@ -7,7 +7,7 @@ import { isSignatureAsk } from "./signature-request.ts";
 
 export { isSignatureAsk };
 
-const SKIP = new Set(["a", "an", "the", "thank", "you", "thanks", "card", "cards", "ecard", "ecards", "please", "send", "to", "with", "for", "zoom", "meeting", "book", "booked", "look", "at", "massage", "message", "and", "give", "greeting", "greetings", "birthday", "holiday", "holidays", "welcome", "halloween", "season", "seasons", "seasonal", "anniversary", "norooz", "nowruz"]);
+const SKIP = new Set(["a", "an", "the", "thank", "you", "thanks", "card", "cards", "ecard", "ecards", "please", "send", "to", "with", "for", "in", "our", "my", "zoom", "meeting", "book", "booked", "look", "at", "massage", "message", "and", "give", "greeting", "greetings", "birthday", "holiday", "holidays", "welcome", "halloween", "season", "seasons", "seasonal", "anniversary", "norooz", "nowruz"]);
 
 export function tidyHeard(text: string) {
   return text
@@ -102,7 +102,7 @@ export function isDropboxListAsk(text: string) {
   return /\b(?:files?|folders?|list|show|what(?:'s| is)|open|see)\b/i.test(tidy);
 }
 
-const NOT_NAME = new Set(["using", "use", "fictional", "fiction", "test", "testing", "placeholder", "placeholders", "sample", "demo", "demonstrate", "demonstration", "onboarding", "intake", "checklist", "details", "detail", "prepare", "preparation", "request", "requests", "search", "save", "saved", "send", "schedule", "anything", "supplied", "looking", "creating", "without", "conversation", "record", "records", "draft", "drafts", "this", "these", "client", "clients", "contact", "contacts", "not", "do", "what", "when", "where", "who", "why", "how", "which", "is", "are", "was", "it", "that", "those", "time", "appointment", "appointments", "answer", "sentence", "changing", "summarize", "summary", "show", "list", "tell"]);
+const NOT_NAME = new Set(["using", "use", "fictional", "fiction", "test", "testing", "placeholder", "placeholders", "sample", "demo", "demonstrate", "demonstration", "onboarding", "intake", "checklist", "details", "detail", "prepare", "preparation", "request", "requests", "search", "save", "saved", "send", "schedule", "anything", "supplied", "looking", "creating", "without", "conversation", "record", "records", "draft", "drafts", "this", "these", "client", "clients", "contact", "contacts", "not", "do", "what", "when", "where", "who", "why", "how", "which", "is", "are", "was", "it", "that", "those", "time", "appointment", "appointments", "answer", "sentence", "changing", "summarize", "summary", "show", "list", "tell", "me", "available", "library", "catalogue", "catalog", "our"]);
 
 function plainWord(word: string) {
   return word.replace(/[.,!?;:]+$/g, "").replace(/-/g, "").toLowerCase();
@@ -138,8 +138,18 @@ export function asksTodaysBirthdayCards(text: string) {
   return /\b(?:all|everyone|anybody|anyone|people|contacts|clients|who|whose)\b/i.test(tidy);
 }
 
+/** “Show me the birthday cards in the library” lists designs. It does not name a person. */
+export function asksCardLibrary(text: string) {
+  const tidy = tidyHeard(text);
+  if (!/\bcards?\b/i.test(tidy)) return false;
+  if (namedPeople(tidy).length) return false;
+  if (/\b(?:send|email|mail)\b/i.test(withoutNegatedDelivery(tidy))) return false;
+  if (/\b(?:draft|write|compose|prepare)\b/i.test(tidy)) return false;
+  return /\b(?:show|list|what|which|available|library|catalog|catalogue)\b/i.test(tidy);
+}
+
 export function contactPhrase(text: string) {
-  if (asksTodaysBirthdayCards(text)) return "";
+  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);
@@ -1178,6 +1188,7 @@ export function suppliedArticle(text: string) {
 /** Every person named on a card preview, including a draft addressed to someone. */
 export function namedPreviewRecipients(text: string) {
   const raw = String(text || "");
+  if (asksCardLibrary(raw)) return [];
   const cardish = /\b(?:e-?cards?|cards?|preview)\b/i.test(raw);
   const addressed = /\b(?:draft|write|compose|prepare|make)\b/i.test(raw) && /\b(?:to|for)\b/i.test(raw);
   if (!cardish && !addressed) return [];
