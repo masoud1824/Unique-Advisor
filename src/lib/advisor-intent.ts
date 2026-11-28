@@ -42,7 +42,15 @@ export function isCardAsk(text: string) {
   if (/\b(?:thank(?:\s+you)?|birthday|holiday|welcome|halloween|anniversary|norooz|nowruz|season'?s?|seasons|seasonal)\s+cards?\b/i.test(tidy)) return true;
   if (/\b(?:draft|write|compose|prepare|make)\b/i.test(tidy) && /\b(?:thank(?:\s*|-)?you|thanks)\b/i.test(tidy)) return true;
   if (/\b(?:draft|write|compose|prepare|make)\b/i.test(tidy) && /\b(?:birthday|holiday|anniversary)\s+(?:message|note|card|greeting)\b/i.test(tidy)) return true;
+  if (isThankYouToneEdit(tidy)) return true;
   return occasionCard(tidy);
+}
+
+/** “Make it warmer and sign it Masoud” revises the thank-you. It is not a feature list. */
+export function isThankYouToneEdit(text: string) {
+  const tidy = tidyHeard(text);
+  if (/\b(?:newsletter|e-?letter|campaign|article|form|birthday)\b/i.test(tidy)) return false;
+  return /\bwarm(?:er)?\b/i.test(tidy) && /\bsign\b/i.test(tidy);
 }
 
 export function ruleCardPhrases(rules: Array<{ text?: string; on?: boolean }> | undefined) {

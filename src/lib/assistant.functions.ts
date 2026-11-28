@@ -9,7 +9,7 @@ import { SIGNATURE_TEST } from "@/lib/signature-test-preview";
 import { asksForTestSignature, approvesExactPreview, signaturePreviewPayload, signaturePreviewWaiting } from "@/lib/signature-conversation";
 import { namedService, chooseSignatureWorkflow } from "@/lib/signature-workflow";
 import { modelContext, orchestrationControl, previewApprovalDecision } from "@/lib/orchestration";
-import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, shapedThankYou, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
+import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, shapedThankYou, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, isThankYouToneEdit, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
 import { assistantHistoryMessage, readCompletionMessage, takeSentences } from "@/lib/voice-stream";
 import { assistantClock, isTimeAgreement } from "@/lib/meeting-time";
 import { appointmentGrounding, calendarListingFromThread, calendarSpan, isCalendarListing, presentCalendar, refersToAppointment, type CalendarRecord } from "@/lib/calendar-span";
@@ -3411,12 +3411,46 @@ async function storeCardMessage(advisorId: number, title: string, message: strin
   const again = await rememberedCardMessage(advisorId, title, "");
   return again.message === message ? again : null;
 }
+async function earlierThankYouRecipient(advisorId: number, lastAssistant: string) {
+  const dear = String(lastAssistant || "").match(/\bDear\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/u);
+  if (dear) return dear[1].replace(/[,.]+$/g, "");
+  try {
+    const sql = await getSql();
+    const previews = await sql<{ payload: string }>`select payload from assistant_actions where advisor_id = ${advisorId} and kind = 'card-preview' order by id desc limit 8`;
+    for (const row of previews) {
+      let payload: { title?: string; recipient?: string; message?: string } = {};
+      try { payload = JSON.parse(String(row.payload || "{}")); } catch { payload = {}; }
+      if (!/thank/i.test(String(payload.title || ""))) continue;
+      const who = String(payload.recipient || "").split(";")[0].trim();
+      if (who) return who;
+      const named = String(payload.message || "").match(/\bDear\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/u);
+      if (named) return named[1].replace(/[,.]+$/g, "");
+    }
+    const said = await sql<{ content: string }>`select content from assistant_messages where advisor_id = ${advisorId} and role = 'user' order by id desc limit 30`;
+    for (const row of said) {
+      const line = String(row.content || "");
+      if (!/\bthank/i.test(line)) continue;
+      const who = namedPreviewRecipients(line)[0] || contactPhrase(line);
+      if (who) return who;
+    }
+  } catch {
+    /* the signed note can still be shown */
+  }
+  return "";
+}
 async function holdCard(advisorId: number, slug: string, code: string, text: string, lastAssistant = "") {
   const correction = resolveCardCorrection(text);
   if (correction?.kind === "ambiguous" || correction?.kind === "cancelled") {
     return { reply: correction.reply, actions: [] as DeskAction[] };
   }
-  const chosen = chooseCardDesign(`${text}\n${lastAssistant}`, CARDS);
+  let requestText = text;
+  if (isThankYouToneEdit(text)) {
+    const who = await earlierThankYouRecipient(advisorId, lastAssistant);
+    requestText = who
+      ? `Draft a short thank-you message to ${who}. Do not send. ${text}`
+      : `Draft a short thank-you message. Do not send. ${text}`;
+  }
+  const chosen = chooseCardDesign(`${requestText}\n${lastAssistant}`, CARDS);
   if (!chosen.ok) return { reply: chosen.error, actions: [] };
   const saved = await rememberedCardMessage(advisorId, chosen.design.title, chosen.design.message);
   let message = String(saved.message || chosen.design.message || "");
@@ -3429,7 +3463,7 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
     message = String(stored.message || message);
     changed = true;
   }
-  let askedNames = namedPreviewRecipients(text);
+  let askedNames = namedPreviewRecipients(requestText);
   if (correction?.kind === "all") askedNames = correction.names;
   else if (correction?.kind === "use") askedNames = [correction.name];
   else if (coordinatedAudience(text).mode === "choice") {
@@ -3452,8 +3486,8 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
       }
       const person = people[0];
       const email = String(person.email || "").trim();
-      const personalized = /\bthank/i.test(text)
-        ? shapedThankYou(personalize(message, String(person.full_name || askedName)), text, String(person.full_name || askedName))
+      const personalized = (/\bthank/i.test(`${text}\n${requestText}`) || isThankYouToneEdit(text))
+        ? shapedThankYou(personalize(message, String(person.full_name || askedName)), `${text}\n${requestText}`, String(person.full_name || askedName))
         : personalize(message, String(person.full_name || askedName));
       if (/\[Contact Name\]|\[FirstName\]/.test(personalized)) {
         return { reply: `The ${chosen.design.title} preview still has a placeholder, so I did not show it for ${askedName}. Nothing was sent.`, actions: [] };

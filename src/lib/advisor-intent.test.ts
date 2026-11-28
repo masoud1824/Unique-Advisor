@@ -373,10 +373,16 @@ describe("misheard advisor commands", () => {
     assert.equal(grokMayRewrite(warmer), false);
     assert.equal(rewriteAllowed(warmer, "Here is a warmer version signed by Masoud for Avery Sample."), false);
     assert.equal(deskCommandAfterGrok(warmer, "Here is a warmer version signed by Masoud for Avery Sample."), warmer);
-    const note = shapedThankYou("Dear [Contact Name],\n\nThank you.", warmer, "Avery Sample");
+    const signed = "Make it warmer and sign it Masoud";
+    assert.equal(isCardAsk(signed), true);
+    assert.equal(taskKind(signed), "e-card");
+    assert.equal(contentHoldKind(signed), "e-card");
+    assert.equal(grokMayRewrite(signed), false);
+    assert.equal(orchestrationControl(signed).conversational, false);
+    const note = shapedThankYou("Dear [Contact Name],\n\nThank you.", signed, "Avery Sample");
     assert.match(note, /Dear Avery Sample/);
     assert.match(note, /Warmly,\nMasoud/);
-    assert.doesNotMatch(note, /Ready to try|Useful Links|Equitable/);
+    assert.doesNotMatch(note, /Ready to try|Ready whenever|Useful Links|Equitable/);
     const edited = reviseSectionBody("The goals are named. A change in income can make last year's target the wrong size. The next conversation should pick one goal.", follow);
     assert.equal(edited.ok, true);
     if (edited.ok) {
