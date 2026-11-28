@@ -9,7 +9,7 @@ import { SIGNATURE_TEST } from "@/lib/signature-test-preview";
 import { asksForTestSignature, approvesExactPreview, signaturePreviewPayload, signaturePreviewWaiting } from "@/lib/signature-conversation";
 import { namedService, chooseSignatureWorkflow } from "@/lib/signature-workflow";
 import { modelContext, orchestrationControl, previewApprovalDecision } from "@/lib/orchestration";
-import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
+import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
 import { assistantHistoryMessage, readCompletionMessage, takeSentences } from "@/lib/voice-stream";
 import { assistantClock, isTimeAgreement } from "@/lib/meeting-time";
 import { appointmentGrounding, calendarListingFromThread, calendarSpan, isCalendarListing, presentCalendar, refersToAppointment, type CalendarRecord } from "@/lib/calendar-span";
@@ -20,7 +20,8 @@ import { dbSource } from "@/lib/db";
 import { websiteButtonHtml } from "@/lib/advisor-website";
 import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistantSettings } from "@/lib/assistant-policy";
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
-import { CARDS, personalize } from "@/lib/catalog";
+import { birthdayTodayDeskReply, readBirthdayDesk } from "@/lib/birthday-desk";
+import { todaysBirthdayReport, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
 import { factsFromResponse, publicAssistantError, type ProviderCall } from "@/lib/assistant-diagnostics";
 import { getSql } from "@/lib/db";
@@ -2624,6 +2625,39 @@ async function keepOnlyPending(advisorId: number, kind: string, actionId: number
   await ensureLinkTables();
   await (await getSql())`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and kind = ${kind} and status = 'pending' and id <> ${actionId}`;
 }
+async function todaysBirthdayChatReply(advisorId: number) {
+  const sql = await getSql();
+  const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
+  const desk = await readBirthdayDesk({ query }, advisorId);
+  const rows = await query<Record<string, unknown>>("select id, full_name, email, birthday, tags from contacts where advisor_id = $1 order by full_name", [advisorId]);
+  const people: BirthdayPerson[] = rows.map((row) => ({
+    contactId: String(row.id),
+    name: String(row.full_name || ""),
+    email: String(row.email || ""),
+    birthday: String(row.birthday || ""),
+    unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
+  }));
+  let claims: Array<{ key: string; status: string }> = [];
+  try {
+    const stored = await query<Record<string, unknown>>("select claim_key, status from birthday_claims where advisor_id = $1", [advisorId]);
+    claims = stored.map((row) => ({ key: String(row.claim_key || ""), status: String(row.status || "") }));
+  } catch {
+    claims = [];
+  }
+  const report = todaysBirthdayReport({
+    advisorId,
+    people,
+    claims,
+    now: new Date(),
+    timeZone: desk.timezone,
+    feb29: desk.feb29,
+  });
+  return birthdayTodayDeskReply({
+    names: report.people.map((person) => person.name),
+    daily: desk.storedEnabled ? "on" : "off",
+    mailBlocked: outboundBlocked(),
+  });
+}
 async function wantsCard(advisorId: number, tidy: unknown) {
   const line = String(tidy || "");
   if (refersToAppointment(line)) return false;
@@ -2810,6 +2844,7 @@ async function fulfillSecretary(advisorId: number, slug: string, code: string, t
     }]);
   }
   if (await wantsCard(advisorId, tidy)) {
+    if (asksTodaysBirthdayCards(tidy)) return preparedWork(await todaysBirthdayChatReply(advisorId));
     if (/\bfictional\b|\bsimulated\b/i.test(tidy)) {
       if (slug !== "masoud-zangeneh-2") return preparedWork("This fictional card demonstration is only for masoud-zangeneh-2. Nothing was sent.");
       const planned = planCardPreview({ request: tidy, sender: "desk@example.invalid", alreadySent: [...cardSimulationStore()] });

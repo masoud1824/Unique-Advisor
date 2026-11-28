@@ -176,6 +176,24 @@ export async function pauseBirthdayCheck(sql: BirthdaySql, advisorId: number) {
   return { ok: true as const, ...desk, sent: false as const };
 }
 
+export function birthdayTodayDeskReply(input: { names: string[]; daily: "on" | "off"; mailBlocked: boolean }) {
+  const people = input.names.length === 0
+    ? "Nobody in your contacts has a birthday today."
+    : input.names.length === 1
+      ? `${input.names[0]} has a birthday today.`
+      : `${input.names.join(", ")} have a birthday today.`;
+  const control = input.daily === "on"
+    ? "Daily birthday cards are on. At 9:00 the saved card goes to each of those contacts once and is not sent again that year."
+    : "Daily birthday cards are off. The dashboard button turns them on. This message did not turn them on.";
+  const mail = input.mailBlocked ? "This desk does not send mail, so no card was emailed." : "Nothing was sent from this message.";
+  return `${people} ${control} ${mail}`;
+}
+
+export async function setDailyBirthdayCards(sql: BirthdaySql, advisorId: number, enabled: boolean) {
+  if (!enabled) return pauseBirthdayCheck(sql, advisorId);
+  return saveBirthdaySettings(sql, advisorId, { enabled: true });
+}
+
 export function previewBirthdayDesk(input: {
   advisorId: number;
   settings: BirthdaySettings;

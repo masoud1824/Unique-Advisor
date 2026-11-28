@@ -121,7 +121,15 @@ function keptNameWords(tail: string) {
   return words.slice(0, 3).join(" ");
 }
 
+export function asksTodaysBirthdayCards(text: string) {
+  const tidy = tidyHeard(text);
+  if (!/\bbirthday/i.test(tidy) || !/\btoday\b/i.test(tidy)) return false;
+  if (namedPeople(tidy).length) return false;
+  return /\b(?:all|everyone|anybody|anyone|people|contacts|clients|who|whose)\b/i.test(tidy);
+}
+
 export function contactPhrase(text: string) {
+  if (asksTodaysBirthdayCards(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);

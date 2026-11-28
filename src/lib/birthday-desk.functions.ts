@@ -2,12 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { gateAdvisor } from "@/lib/advisor-db";
 import { getSql } from "@/lib/db";
 import { todaysBirthdayReport, zonedParts, type BirthdayPerson } from "@/lib/birthday-job";
+import { outboundBlocked } from "@/lib/outbound-guard";
 import {
   confirmBirthdayCard,
   pauseBirthdayCheck,
   previewBirthdayDesk,
   readBirthdayDesk,
   saveBirthdaySettings,
+  setDailyBirthdayCards,
 } from "@/lib/birthday-desk";
 
 type Sql = Awaited<ReturnType<typeof getSql>>;
@@ -117,6 +119,13 @@ export const previewBirthdayDeskPlan = createServerFn({ method: "POST" }).valida
   };
 });
 
+export const setDailyBirthdayDesk = createServerFn({ method: "POST" }).validator((input: unknown) => input).handler(async ({ data }) => {
+  const body = data as { slug?: string; code?: string; enabled?: boolean };
+  const gate = await gateAdvisor(body.slug || "", body.code || "");
+  if (!gate.ok) return gate;
+  return setDailyBirthdayCards(asBirthdaySql(await getSql()), Number(gate.row.id), body.enabled === true);
+});
+
 export const loadTodaysBirthdays = createServerFn({ method: "POST" }).validator((input: unknown) => input).handler(async ({ data }) => {
   const body = data as { slug?: string; code?: string; now?: string };
   const gate = await gateAdvisor(body.slug || "", body.code || "");
@@ -151,11 +160,20 @@ export const loadTodaysBirthdays = createServerFn({ method: "POST" }).validator(
     records = "unavailable";
   }
   const report = todaysBirthdayReport({ advisorId, people, claims: records === "read" ? claims : [], now, timeZone, feb29 });
+  let daily: "on" | "off" = "off";
+  try {
+    const flag = await sql.query<Record<string, unknown>>("select enabled from birthday_settings where advisor_id = $1 limit 1", [advisorId]);
+    daily = flag[0]?.enabled === true || flag[0]?.enabled === "t" ? "on" : "off";
+  } catch {
+    daily = "off";
+  }
   return {
     ok: true as const,
     date: report.date,
     timeZone: report.timeZone,
     records,
+    daily,
+    mailBlocked: outboundBlocked(),
     people: report.people.map((person) => ({ ...person, card: records === "read" ? person.card : "unavailable" as const })),
   };
 });

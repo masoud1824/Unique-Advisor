@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { confirmBirthdayDesk, loadBirthdayDesk, pauseBirthdayDesk, previewBirthdayDeskPlan, saveBirthdayDesk } from "@/lib/birthday-desk.functions";
+import { confirmBirthdayDesk, loadBirthdayDesk, previewBirthdayDeskPlan, saveBirthdayDesk, setDailyBirthdayDesk } from "@/lib/birthday-desk.functions";
 
 type Desk = Awaited<ReturnType<typeof loadBirthdayDesk>>;
 
@@ -41,11 +41,13 @@ export function BirthdayDesk({ slug, code, ping }: { slug: string; code: string;
     ping("This saved card is confirmed. The 9:00 check is not turned on by confirming. Nothing was sent.");
   }
 
-  async function pause() {
-    const result = await pauseBirthdayDesk({ data: { slug, code } });
+  async function toggleDaily() {
+    const result = await setDailyBirthdayDesk({ data: { slug, code, enabled: !desk?.storedEnabled } });
     if (!result.ok) { ping(result.error); return; }
     setDesk(result);
-    ping("Birthday check paused. Nothing was sent.");
+    ping(result.storedEnabled
+      ? "Daily birthday cards are on. At 9:00 the saved card is sent once and is not sent again that year. Nothing was sent from this button."
+      : "Daily birthday cards are off. Nothing was sent.");
   }
 
   async function previewPlan() {
@@ -55,22 +57,19 @@ export function BirthdayDesk({ slug, code, ping }: { slug: string; code: string;
     setPreview(`${result.offNotice} Preview only. Nothing was changed or sent. Pretend clock: ${result.pretendNotice} Sample card wording, not a send: ${sample} No provider was called.`);
   }
 
-  async function turnOn() {
-    const result = await saveBirthdayDesk({ data: { slug, code, source, sourceRef, timezone, feb29, cardTitle, enabled: true } });
-    if (!result.ok) { ping(result.error); return; }
-    setDesk(result);
-    ping(result.storedEnabled
-      ? "The 9:00 check is on for the confirmed saved card. Nothing was sent from this screen."
-      : "The 9:00 check was not turned on. Nothing was sent.");
-  }
-
   if (!desk) return <p>Opening birthday settings…</p>;
   return (
     <section style={{ padding: 16, maxWidth: 760 }}>
       <h2>Birthday cards</h2>
       <p>{desk.readiness.note}</p>
       <p>Code ready: {desk.readiness.codeReady ? "yes" : "no"}. Scheduler ready: {desk.readiness.schedulerReady ? "yes" : "no"}. Provider ready: {desk.readiness.providerReady ? "yes" : "no"}.</p>
-      <p>Saved automation: {desk.storedEnabled ? "marked on" : "off"}. {desk.needsConfirmation ? "The card needs confirmation again." : "The saved card matches the confirmed version."}</p>
+      <p>Daily birthday cards: {desk.storedEnabled ? "on" : "off"}. {desk.needsConfirmation ? "Confirm the saved card before they can be turned on." : "The saved card matches the confirmed version."}</p>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "12px 0" }}>
+        <button type="button" onClick={() => void toggleDaily()}>{desk.storedEnabled ? "Turn daily birthday cards off" : "Turn daily birthday cards on"}</button>
+        <button type="button" onClick={() => void save()}>Save settings</button>
+        <button type="button" onClick={() => void confirm()}>Confirm this card</button>
+        <button type="button" onClick={() => void previewPlan()}>Preview with a fake clock</button>
+      </div>
       <label>People
         <select aria-label="Birthday source" value={source} onChange={(event) => setSource(event.target.value as "desk" | "dropbox" | "")}>
           <option value="desk">Unique Advisor contacts</option>
@@ -101,13 +100,6 @@ export function BirthdayDesk({ slug, code, ping }: { slug: string; code: string;
           {desk.cards.map((card) => <option key={card.id} value={card.message}>{card.title}</option>)}
         </select>
       </label>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "12px 0" }}>
-        <button type="button" onClick={() => void save()}>Save settings</button>
-        <button type="button" onClick={() => void confirm()}>Confirm this card</button>
-        <button type="button" onClick={() => void pause()}>Pause</button>
-        <button type="button" onClick={() => void previewPlan()}>Preview with a fake clock</button>
-        <button type="button" onClick={() => void turnOn()}>Turn the 9:00 check on</button>
-      </div>
       {preview && <p>{preview}</p>}
       <h3>Missing birthday dates</h3>
       {desk.missingDates.length === 0 ? <p>Every contact has a birthday date.</p> : (

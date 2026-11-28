@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { birthdayTodayDeskReply } from "./birthday-desk.ts";
 import { birthdayCardReport, claimKey, todaysBirthdayReport, type BirthdayPerson } from "./birthday-job.ts";
 
 describe("today's birthday report", () => {
@@ -29,5 +30,10 @@ describe("today's birthday report", () => {
     assert.equal(birthdayCardReport("delivered"), "delivered");
     const nextDay = todaysBirthdayReport({ advisorId: 7, people, claims: [], now: new Date("2026-11-24T15:00:00Z"), timeZone: "America/Toronto", feb29: "skip" });
     assert.equal(nextDay.people.length, 0);
+    const reply = birthdayTodayDeskReply({ names: ["Ada Sample", "Cal Sample"], daily: "off", mailBlocked: true });
+    assert.match(reply, /Ada Sample, Cal Sample have a birthday today/);
+    assert.match(reply, /Daily birthday cards are off/);
+    assert.match(reply, /no card was emailed/);
+    assert.doesNotMatch(reply, /all have/);
   });
 });

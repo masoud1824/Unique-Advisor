@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { loadTodaysBirthdays } from "@/lib/birthday-desk.functions";
+import { loadTodaysBirthdays, setDailyBirthdayDesk } from "@/lib/birthday-desk.functions";
 
 function msUntilZoneMidnight(timeZone: string) {
   const parts = new Intl.DateTimeFormat("en-US", {
@@ -14,11 +14,12 @@ function msUntilZoneMidnight(timeZone: string) {
   return Math.min(Math.max(left, 1000), 24 * 60 * 60 * 1000);
 }
 type Row = { contactId: string; name: string; card: "accepted" | "delivered" | "failed" | "uncertain" | "not sent" | "unavailable" };
-type Report = { date: string; timeZone: string; records: "read" | "unavailable"; people: Row[] };
+type Report = { date: string; timeZone: string; records: "read" | "unavailable"; daily: "on" | "off"; mailBlocked: boolean; people: Row[] };
 
 export function TodayBirthdays({ slug, code, onSettings }: { slug: string; code: string; onSettings?: () => void }) {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     let gone = false;
@@ -31,7 +32,14 @@ export function TodayBirthdays({ slug, code, onSettings }: { slug: string; code:
           return;
         }
         setError("");
-        setReport({ date: result.date, timeZone: result.timeZone, records: result.records, people: result.people });
+        setReport({
+          date: result.date,
+          timeZone: result.timeZone,
+          records: result.records,
+          daily: result.daily,
+          mailBlocked: result.mailBlocked,
+          people: result.people,
+        });
         window.clearTimeout(midnight);
         midnight = window.setTimeout(load, msUntilZoneMidnight(result.timeZone));
       }).catch(() => {
@@ -52,13 +60,38 @@ export function TodayBirthdays({ slug, code, onSettings }: { slug: string; code:
     };
   }, [slug, code]);
 
+  async function toggle() {
+    if (!report || busy) return;
+    setBusy(true);
+    const result = await setDailyBirthdayDesk({ data: { slug, code, enabled: report.daily !== "on" } });
+    setBusy(false);
+    if (!result.ok) {
+      setError(result.error || "Daily birthday cards were not changed. Nothing was sent.");
+      return;
+    }
+    setError("");
+    setReport({ ...report, daily: result.storedEnabled ? "on" : "off" });
+  }
+
+  const on = report?.daily === "on";
+  const status = !report
+    ? ""
+    : on
+      ? report.mailBlocked
+        ? "Daily birthday cards are on. At 9:00 this desk looks. Mail is not sent from this copy, and a card is not marked sent twice."
+        : "Daily birthday cards are on. At 9:00 the saved card is sent once. It is not sent again that year."
+      : "Daily birthday cards are off. Nothing is sent until you turn them on.";
+
   return (
     <section className="ua-panel mb-6 p-6" data-todays-birthdays>
       <h2 className="text-lg font-semibold">Today's birthdays</h2>
       <p className="mt-1 text-sm" style={{ color: "#5a6a7a" }}>
         {report ? `${report.date} in ${report.timeZone}. ` : ""}
-        This reports saved contacts and birthday-card records. It does not send a card.
+        {status}
       </p>
+      <button type="button" className="ua-btn mt-3" disabled={!report || busy} onClick={() => void toggle()}>
+        {on ? "Turn daily birthday cards off" : "Turn daily birthday cards on"}
+      </button>
       {error && <p className="mt-3 text-sm font-semibold" style={{ color: "#b42318" }}>{error}</p>}
       {report?.records === "unavailable" && <p className="mt-3 text-sm font-semibold">Birthday card records could not be read, so sent or not sent is unavailable.</p>}
       {report && report.people.length === 0 && <p className="mt-3 text-sm">No birthdays today.</p>}
@@ -72,7 +105,7 @@ export function TodayBirthdays({ slug, code, onSettings }: { slug: string; code:
           ))}
         </ul>
       )}
-      {onSettings && <button type="button" className="ua-btn-line mt-3" onClick={onSettings}>Birthday settings</button>}
+      {onSettings && <button type="button" className="ua-btn-line mt-3" onClick={onSettings}>Choose the birthday card</button>}
     </section>
   );
 }
