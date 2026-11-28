@@ -2667,13 +2667,23 @@ async function todaysBirthdayChatReply(advisorId: number) {
       timeZone: desk.timezone,
       feb29: desk.feb29,
     });
-    let pool: Array<{ title: string; message: string; image?: string }> = [];
+    let pool: Array<{ title: string; message: string; image?: string }> = CARDS.map((card) => ({ title: card.title, message: card.message, image: card.image }));
     try {
-      pool = birthdayCardPool(await cardsForAdvisor(advisorId));
+      const saved = await query<Record<string, unknown>>("select id, title, message, (image_data <> '') as has_image from saved_cards where advisor_id = $1 order by id", [advisorId]);
+      for (const row of saved) {
+        const hasImage = row.has_image === true || String(row.has_image) === "t" || String(row.has_image) === "true";
+        pool.push({ title: String(row.title || ""), message: String(row.message || ""), image: hasImage ? `/api/cards/${Number(row.id)}?v=2` : "" });
+      }
     } catch {
-      pool = [];
+      /* catalog cards still count */
     }
-    if (!pool.length) pool = birthdayCardPool(CARDS);
+    try {
+      const shared = await query<Record<string, unknown>>("select id, name, body from platform_templates where kind = 'card' order by id");
+      for (const row of shared) pool.push({ title: String(row.name || ""), message: String(row.body || ""), image: `/api/platform-cards/${Number(row.id)}?v=2` });
+    } catch {
+      /* shared cards are optional */
+    }
+    pool = birthdayCardPool(pool);
     const usedByContact = new Map<string, string[]>();
     const rememberCard = (contactId: string, title: string) => {
       const clean = title.trim();
@@ -2694,6 +2704,21 @@ async function todaysBirthdayChatReply(advisorId: number) {
       for (const row of history) rememberCard(String(row.contact_id || ""), String(row.card_title || ""));
     } catch {
       /* older sends are still read from the message list */
+    }
+    try {
+      const shown = await query<Record<string, unknown>>("select payload from assistant_actions where advisor_id = $1 and kind = 'card-preview' order by id asc limit 200", [advisorId]);
+      for (const row of shown) {
+        let payload: { title?: unknown; recipient?: unknown } = {};
+        try { payload = JSON.parse(String(row.payload || "{}")); } catch { payload = {}; }
+        const title = String(payload.title || "");
+        const recipient = String(payload.recipient || "").trim().toLowerCase();
+        if (!title || !recipient) continue;
+        for (const person of people) {
+          if (person.name.trim().toLowerCase() === recipient) rememberCard(person.contactId, title);
+        }
+      }
+    } catch {
+      /* a missing preview list does not repeat a card that was saved below */
     }
     try {
       const mailed = await query<Record<string, unknown>>("select title, contact_name, contact_email from messages where advisor_id = $1 and kind = 'card'", [advisorId]);
@@ -2718,6 +2743,17 @@ async function todaysBirthdayChatReply(advisorId: number) {
         continue;
       }
       chosen.push({ person, card, earlier });
+      rememberCard(person.contactId, card.title);
+      try {
+        await query(
+          `insert into birthday_card_sent (advisor_id, contact_id, card_title)
+           values ($1, $2, $3)
+           on conflict (advisor_id, contact_id, card_title) do nothing`,
+          [advisorId, person.contactId, card.title],
+        );
+      } catch {
+        /* the next request still reads the preview and the message list */
+      }
     }
     const sent: string[] = [];
     let error = "";

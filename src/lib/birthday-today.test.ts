@@ -54,12 +54,15 @@ describe("today's birthday report", () => {
     assert.doesNotMatch(reply, /isolated test copy/);
     assert.doesNotMatch(reply, /does not send mail/);
     const cards = [
-      { title: "Birthday Wishes", message: "Wishing you a good year." },
-      { title: "Birthday Note", message: "Happy birthday." },
+      { title: "Birthday Wishes", message: "Wishing you a good year.", image: "/cards/birthday.jpg" },
+      { title: "Birthday Note", message: "Happy birthday.", image: "/cards/birthday.jpg" },
+      { title: "Garden Birthday", message: "Have a bright birthday.", image: "/cards/garden.jpg" },
       { title: "Thank You", message: "Thank you." },
     ];
     assert.equal(nextBirthdayCard(cards, [])?.title, "Birthday Wishes");
-    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes"])?.title, "Birthday Note");
-    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes", "Birthday Note"]), null);
+    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes"])?.title, "Garden Birthday");
+    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes", "Garden Birthday"])?.title, "Birthday Note");
+    assert.equal(nextBirthdayCard(cards, ["Birthday Wishes", "Birthday Note", "Garden Birthday"]), null);
+    assert.equal(nextBirthdayCard([{ title: "Hello", message: "Happy birthday, friend.", image: "/cards/other.jpg" }], ["Birthday Wishes"])?.title, "Hello");
   });
 });
