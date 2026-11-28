@@ -324,9 +324,10 @@ export async function graphSendMail(input: {
   image?: Buffer | null;
   inline?: { name: string; contentType: string; contentId: string; bytes: Buffer }[];
   files?: { name: string; contentType: string; bytes: Buffer }[];
+  requested?: boolean;
 }) {
-  if (outboundBlocked()) throw new Error(OUTBOUND_BLOCKED);
-  if (previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
+  if (!input.requested && outboundBlocked()) throw new Error(OUTBOUND_BLOCKED);
+  if (!input.requested && previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
   const attachments = [
     ...(input.image
       ? [

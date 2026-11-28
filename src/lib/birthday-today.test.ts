@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { birthdayTodayDeskReply } from "./birthday-desk.ts";
-import { birthdayCardReport, claimKey, todaysBirthdayReport, type BirthdayPerson } from "./birthday-job.ts";
+import { birthdayCardReport, birthdayCardsToSend, birthdayRequestReply, claimKey, todaysBirthdayReport, type BirthdayPerson } from "./birthday-job.ts";
 
 describe("today's birthday report", () => {
   it("uses the advisor date and a real claim, and does not guess a send", () => {
@@ -30,10 +29,22 @@ describe("today's birthday report", () => {
     assert.equal(birthdayCardReport("delivered"), "delivered");
     const nextDay = todaysBirthdayReport({ advisorId: 7, people, claims: [], now: new Date("2026-11-24T15:00:00Z"), timeZone: "America/Toronto", feb29: "skip" });
     assert.equal(nextDay.people.length, 0);
-    const reply = birthdayTodayDeskReply({ names: ["Ada Sample", "Cal Sample"], daily: "off", mailBlocked: true });
-    assert.match(reply, /Ada Sample, Cal Sample have a birthday today/);
-    assert.match(reply, /Daily birthday cards are off/);
-    assert.match(reply, /no card was emailed/);
-    assert.doesNotMatch(reply, /all have/);
+    const due = birthdayCardsToSend({ advisorId: 7, people, claims: [], now, timeZone: "America/Toronto", feb29: "skip" });
+    assert.deepEqual(due.send.map((person) => person.name), ["Ada Sample", "Cal Sample"]);
+    const repeat = birthdayCardsToSend({
+      advisorId: 7,
+      people,
+      claims: [{ key: claimKey(7, "1", "2026"), status: "accepted" }],
+      now,
+      timeZone: "America/Toronto",
+      feb29: "skip",
+    });
+    assert.deepEqual(repeat.send.map((person) => person.name), ["Cal Sample"]);
+    assert.deepEqual(repeat.already.map((person) => person.name), ["Ada Sample"]);
+    const reply = birthdayRequestReply({ sent: ["Cal Sample"], already: ["Ada Sample"], blocked: [] });
+    assert.match(reply, /Sent the birthday card to Cal Sample/);
+    assert.match(reply, /did not send it again/);
+    assert.doesNotMatch(reply, /Daily birthday cards are off/);
+    assert.doesNotMatch(reply, /does not send mail/);
   });
 });

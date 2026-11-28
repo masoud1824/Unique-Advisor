@@ -83,6 +83,55 @@ export function personHasBirthday(person: BirthdayPerson, local: ZonedParts, feb
   return parts.month === local.month && parts.day === local.day;
 }
 
+export function birthdayCardsToSend(input: {
+  advisorId: number;
+  people: BirthdayPerson[];
+  claims: Array<{ key: string; status: string }>;
+  now: Date;
+  timeZone: string;
+  feb29: Feb29Policy;
+}) {
+  const local = zonedParts(input.now, input.timeZone);
+  const claims = new Map(input.claims.map((claim) => [claim.key, claim.status]));
+  const send: BirthdayPerson[] = [];
+  const already: BirthdayPerson[] = [];
+  const blocked: Array<{ name: string; reason: string }> = [];
+  for (const person of input.people) {
+    if (!personHasBirthday(person, local, input.feb29)) continue;
+    const status = claims.get(claimKey(input.advisorId, person.contactId, local.year));
+    if (status === "accepted" || status === "delivered") {
+      already.push(person);
+      continue;
+    }
+    if (person.unsubscribed) {
+      blocked.push({ name: person.name, reason: "unsubscribed" });
+      continue;
+    }
+    if (!person.email.includes("@")) {
+      blocked.push({ name: person.name, reason: "no email" });
+      continue;
+    }
+    send.push(person);
+  }
+  return { year: local.year, send, already, blocked };
+}
+
+export function birthdayRequestReply(input: {
+  sent: string[];
+  already: string[];
+  blocked: Array<{ name: string; reason: string }>;
+  error?: string;
+}) {
+  const names = (list: string[]) => list.length === 1 ? list[0] : list.join(", ");
+  const lines = [
+    input.sent.length ? `Sent the birthday card to ${names(input.sent)}.` : "",
+    input.already.length ? `${names(input.already)} already received this year's birthday card. I did not send it again.` : "",
+    ...input.blocked.map((item) => `${item.name} was not sent a card: ${item.reason}.`),
+    input.error || "",
+  ].filter(Boolean);
+  return lines.length ? lines.join(" ") : "Nobody in your contacts has a birthday today. Nothing was sent.";
+}
+
 export function claimKey(advisorId: number, contactId: string, year: string) {
   return `${advisorId}:${contactId}:birthday:${year}`;
 }

@@ -1832,8 +1832,8 @@ async function deliver(account, to, subject, text, image, html, logo = null) {
 		],
 	});
 }
-async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "", signature = "") {
-	if (previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
+async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "", signature = "", requested = false) {
+	if (!requested && previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
 	const linked = imageUrl.length > 0;
 	const html = messageHtml(text, linked ? imageUrl : image ? "cid:card" : "", signature);
 	const attachment = linked ? null : image;
@@ -1841,7 +1841,7 @@ async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "",
 	if (account.kind === "microsoft") {
 		const { accessTokenForAdvisor, graphSendMail } = await import("@/lib/microsoft-mail");
 		const token = await accessTokenForAdvisor(account.advisorId);
-		await graphSendMail({ accessToken: token, to, subject, html, image: attachment });
+		await graphSendMail({ accessToken: token, to, subject, html, image: attachment, requested });
 		return;
 	}
 	try {
@@ -1849,6 +1849,39 @@ async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "",
 	} catch (error) {
 		throw new Error(mailFailure(error, account.host));
 	}
+}
+
+export async function sendRequestedCardMail(input: {
+	advisorId: number;
+	contacts: Array<{ id: number; full_name: string; email: string }>;
+	title: string;
+	message: string;
+	image?: string;
+}) {
+	const ready = await readMailAccount(input.advisorId);
+	if (!ready.ok) return { ok: false as const, error: String(ready.error || "No mailbox is connected.") };
+	const image = await cardImage(input.image || "");
+	const imageUrl = cardPublicUrl(input.image || "");
+	const signature = signatureWithWebsite(await savedCardContact(input.advisorId), "");
+	const sql = await getSql();
+	const sent: string[] = [];
+	for (const contact of input.contacts) {
+		const note = personalize(input.message, contact.full_name).replaceAll("{{name}}", contact.full_name);
+		try {
+			await sendFromAdvisor(ready.account, contact.email, input.title, note, image, imageUrl, signature, true);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : "Mail server refused the message.";
+			return { ok: false as const, error: `Could not send from ${ready.account.fromEmail}. ${detail}`.slice(0, 280), sent };
+		}
+		const text = signature ? `${note}\n\n${signature}` : note;
+		await sql`
+      insert into messages (advisor_id, kind, title, subject, body, contact_name, contact_email)
+      values (${input.advisorId}, ${"card"}, ${input.title}, ${""}, ${text}, ${contact.full_name}, ${contact.email})
+    `;
+		await writeContactLog(input.advisorId, contact.id, "card", `${input.title} sent`);
+		sent.push(contact.full_name);
+	}
+	return { ok: true as const, names: sent };
 }
 async function sendNewsletter(account, to, subject, html, text, logo) {
 	if (previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);

@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { connectionSetupBlocked, externalSideEffectsBlocked, ISOLATED_EXTERNAL_BLOCK, isolatedProviderNotice } from "@/lib/isolated-test-desk";
 import { modelTransportOpen, outboundBlocked, OUTBOUND_BLOCKED } from "@/lib/outbound-guard";
-import { archiveMessages, listDrips, saveDrip, sendApprovedAdvisorMail, startDrip } from "@/lib/advisor.functions";
+import { archiveMessages, listDrips, saveDrip, sendApprovedAdvisorMail, sendRequestedCardMail, startDrip } from "@/lib/advisor.functions";
 import { createCalendarEvent, createZoomMeeting, ensureLinkTables, accessToken, readCalendars, readDropbox, readZoom, saveDropboxNote, storedAdvisorLink, storedMailboxLink } from "@/lib/advisor-links";
 import { bookZoom, advisorZone, confirmPendingZoom, clearPendingZoom, findNamedContacts, listUpcomingMeetings, meetingReply } from "@/lib/zoom-bookings";
 import { missingSignatureProviderMessage, prepareSignature, signatureIntent } from "@/lib/signature-request";
@@ -20,8 +20,8 @@ import { dbSource } from "@/lib/db";
 import { websiteButtonHtml } from "@/lib/advisor-website";
 import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistantSettings } from "@/lib/assistant-policy";
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
-import { birthdayTodayDeskReply, readBirthdayDesk } from "@/lib/birthday-desk";
-import { todaysBirthdayReport, type BirthdayPerson } from "@/lib/birthday-job";
+import { readBirthdayDesk } from "@/lib/birthday-desk";
+import { birthdayCardsToSend, birthdayRequestReply, claimKey, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
 import { factsFromResponse, publicAssistantError, type ProviderCall } from "@/lib/assistant-diagnostics";
 import { getSql } from "@/lib/db";
@@ -2644,7 +2644,7 @@ async function todaysBirthdayChatReply(advisorId: number) {
   } catch {
     claims = [];
   }
-  const report = todaysBirthdayReport({
+  const plan = birthdayCardsToSend({
     advisorId,
     people,
     claims,
@@ -2652,10 +2652,42 @@ async function todaysBirthdayChatReply(advisorId: number) {
     timeZone: desk.timezone,
     feb29: desk.feb29,
   });
-  return birthdayTodayDeskReply({
-    names: report.people.map((person) => person.name),
-    daily: desk.storedEnabled ? "on" : "off",
-    mailBlocked: outboundBlocked(),
+  const cards = await cardsForAdvisor(advisorId);
+  const card = cards.find((item) => /\bbirthday\b/i.test(item.title)) || cards.find((item) => /\bbirthday\b/i.test(item.message));
+  const sent: string[] = [];
+  let error = "";
+  if (!card && plan.send.length) {
+    error = "There is no birthday card in the card list. Nothing was sent.";
+  }
+  for (const person of card ? plan.send : []) {
+    const result = await sendRequestedCardMail({
+      advisorId,
+      contacts: [{ id: Number(person.contactId), full_name: person.name, email: person.email }],
+      title: card.title,
+      message: card.message,
+      image: card.image,
+    });
+    if (!result.ok) {
+      error = result.error;
+      break;
+    }
+    sent.push(person.name);
+    try {
+      await query(
+        `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
+         values ($1, $2, $3, $4, 'accepted', '', 'sent because the advisor asked')
+         on conflict (claim_key) do update set status = 'accepted', detail = excluded.detail, updated_at = now()`,
+        [claimKey(advisorId, person.contactId, plan.year), advisorId, person.contactId, plan.year],
+      );
+    } catch {
+      /* the card was still sent */
+    }
+  }
+  return birthdayRequestReply({
+    sent,
+    already: plan.already.map((person) => person.name),
+    blocked: plan.blocked,
+    error,
   });
 }
 async function wantsCard(advisorId: number, tidy: unknown) {
