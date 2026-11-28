@@ -189,9 +189,34 @@ export function birthdayTodayDeskReply(input: { names: string[]; daily: "on" | "
   return `${people} ${control} ${mail}`;
 }
 
+export function birthdayCardFromList(cards: Array<{ title: string; message: string }>) {
+  const titled = cards.filter((card) => /\bbirthday\b/i.test(card.title) && String(card.message || "").trim());
+  const pool = titled.length ? titled : cards.filter((card) => /\bbirthday\b/i.test(`${card.title} ${card.message}`) && String(card.message || "").trim());
+  if (!pool.length) return null;
+  const rank = (card: { title: string }) => /birthday wishes/i.test(card.title) ? 3 : /^birthday$/i.test(card.title.trim()) ? 2 : /\bbirthday\b/i.test(card.title) ? 1 : 0;
+  return [...pool].sort((left, right) => rank(right) - rank(left) || left.title.localeCompare(right.title))[0];
+}
+
 export async function setDailyBirthdayCards(sql: BirthdaySql, advisorId: number, enabled: boolean) {
   if (!enabled) return pauseBirthdayCheck(sql, advisorId);
-  return saveBirthdaySettings(sql, advisorId, { enabled: true });
+  await ensureRow(sql, advisorId);
+  const cards = await sql.query<{ title: string; message: string }>(
+    "select title, message from saved_cards where advisor_id = $1 order by id",
+    [advisorId],
+  );
+  const card = birthdayCardFromList(cards);
+  if (!card) return { ok: false as const, error: "There is no birthday card in the saved cards. Nothing was sent." };
+  const current = await readBirthdayDesk(sql, advisorId);
+  const source = current.source === "dropbox" && current.sourceRef ? "dropbox" : "desk";
+  await sql.query(
+    `update birthday_settings
+     set source = $2, card_title = $3, enabled = true, confirmed_version = template_version, updated_at = now()
+     where advisor_id = $1`,
+    [advisorId, source, String(card.message).trim().slice(0, 500)],
+  );
+  const saved = await readBirthdayDesk(sql, advisorId);
+  const { ok: _savedOk, ...desk } = saved;
+  return { ok: true as const, ...desk, reconfirm: false, sent: false as const };
 }
 
 export function previewBirthdayDesk(input: {

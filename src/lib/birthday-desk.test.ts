@@ -6,11 +6,13 @@ import { PGlite } from "@electric-sql/pglite";
 import { advisorRibbonLanguage, displayedDeskLanguage, RIBBON_LANGUAGE_FALLBACK, visibleAnnouncements } from "./news-ribbon.ts";
 import {
   BIRTHDAY_AUTOMATION_OFF,
+  birthdayCardFromList,
   confirmBirthdayCard,
   pauseBirthdayCheck,
   previewBirthdayDesk,
   readBirthdayDesk,
   saveBirthdaySettings,
+  setDailyBirthdayCards,
 } from "./birthday-desk.ts";
 
 const dir = await mkdtemp(join("/opt/ua-release/data", "birthday-desk-test-"));
@@ -98,6 +100,28 @@ describe("birthday settings stay off and advisor-scoped", () => {
     assert.equal(cross.ok, false);
     const other = await pg.query<{ card_title: string }>("select card_title from birthday_settings where advisor_id = 2");
     assert.equal(other.rows[0]?.card_title, "Other card");
+  });
+
+  it("turns daily cards on from the birthday card in the list and does not ask which card", async () => {
+    const detected = birthdayCardFromList([
+      { title: "Thank You", message: "Thank you." },
+      { title: "Birthday", message: "Happy birthday, {{name}}." },
+    ]);
+    assert.equal(detected?.title, "Birthday");
+    const on = await setDailyBirthdayCards(sql, 1, true);
+    assert.equal(on.ok, true);
+    if (!on.ok) return;
+    assert.equal(on.storedEnabled, true);
+    assert.equal(on.cardTitle, "Happy birthday, {{name}}.");
+    assert.equal(on.needsConfirmation, false);
+    assert.equal(on.sent, false);
+    const off = await setDailyBirthdayCards(sql, 1, false);
+    assert.equal(off.ok, true);
+    if (!off.ok) return;
+    assert.equal(off.storedEnabled, false);
+    const other = await pg.query<{ card_title: string; enabled: boolean }>("select card_title, enabled from birthday_settings where advisor_id = 2");
+    assert.equal(other.rows[0]?.card_title, "Other card");
+    assert.equal(other.rows[0]?.enabled, false);
   });
 
   it("previews with a fake clock and does not call a provider", async () => {

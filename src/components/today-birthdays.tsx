@@ -16,7 +16,7 @@ function msUntilZoneMidnight(timeZone: string) {
 type Row = { contactId: string; name: string; card: "accepted" | "delivered" | "failed" | "uncertain" | "not sent" | "unavailable" };
 type Report = { date: string; timeZone: string; records: "read" | "unavailable"; daily: "on" | "off"; mailBlocked: boolean; people: Row[] };
 
-export function TodayBirthdays({ slug, code, onSettings }: { slug: string; code: string; onSettings?: () => void }) {
+export function TodayBirthdays({ slug, code }: { slug: string; code: string; onSettings?: () => void }) {
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -105,7 +105,6 @@ export function TodayBirthdays({ slug, code, onSettings }: { slug: string; code:
           ))}
         </ul>
       )}
-      {onSettings && <button type="button" className="ua-btn-line mt-3" onClick={onSettings}>Choose the birthday card</button>}
     </section>
   );
 }
