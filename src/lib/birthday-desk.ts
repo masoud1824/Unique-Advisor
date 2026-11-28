@@ -217,20 +217,37 @@ export function birthdayCardPool<T extends { title: string; message: string; ima
   return unique.sort((left, right) => rank(left) - rank(right) || left.title.localeCompare(right.title));
 }
 
-function titleWasUsed(card: { title: string; image?: string }, usedTitles: string[]) {
-  const title = card.title.trim().toLowerCase();
-  const image = String(card.image || "").trim().toLowerCase();
-  const used = usedTitles.map((item) => item.trim().toLowerCase()).filter(Boolean);
-  if (!title) return true;
-  if (used.includes(title)) return true;
-  if (image && used.includes(`${title}|${image}`)) return true;
-  if (image && used.includes(image)) return true;
-  return false;
+function cardTitle(card: { title: string }) {
+  return card.title.trim().toLowerCase();
 }
 
-/** The next birthday card this person has not already been sent. */
+function cardImage(card: { image?: string }) {
+  return String(card.image || "").trim().toLowerCase();
+}
+
+/** The next birthday card this person has not already been sent. The same picture is the same card. */
 export function nextBirthdayCard<T extends { title: string; message: string; image?: string }>(cards: T[], usedTitles: string[]) {
-  const unused = birthdayCardPool(cards).filter((card) => !titleWasUsed(card, usedTitles));
+  const pool = birthdayCardPool(cards);
+  const used = new Set(usedTitles.map((item) => item.trim().toLowerCase()).filter(Boolean));
+  const usedImages = new Set<string>();
+  for (const item of used) {
+    const mark = item.lastIndexOf("|");
+    if (mark > 0) usedImages.add(item.slice(mark + 1));
+  }
+  for (const card of pool) {
+    const title = cardTitle(card);
+    const image = cardImage(card);
+    if (used.has(title) || (image && used.has(`${title}|${image}`)) || (image && used.has(image))) {
+      if (image) usedImages.add(image);
+    }
+  }
+  const unused = pool.filter((card) => {
+    const title = cardTitle(card);
+    const image = cardImage(card);
+    if (!title || used.has(title)) return false;
+    if (image && (usedImages.has(image) || used.has(image) || used.has(`${title}|${image}`))) return false;
+    return true;
+  });
   return unused[0] || null;
 }
 

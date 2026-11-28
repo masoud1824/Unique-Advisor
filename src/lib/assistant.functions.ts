@@ -2704,7 +2704,9 @@ async function todaysBirthdayChatReply(advisorId: number) {
       const detail = String(row.detail || "");
       const status = String(row.status || "");
       if (detail.startsWith("card:")) {
-        for (const title of detail.slice(5).split("|")) rememberCard(contactId, title);
+        const raw = detail.slice(5);
+        const parts = raw.includes("\n") ? raw.split("\n") : raw.split("|");
+        for (const title of parts) rememberCard(contactId, title);
       } else if (status === "accepted" || status === "delivered") {
         rememberCard(contactId, pool[0]?.title || "Birthday Wishes");
       }
@@ -2764,7 +2766,8 @@ async function todaysBirthdayChatReply(advisorId: number) {
       }
       chosen.push({ person, card, earlier });
       rememberCard(person.contactId, card.title);
-      const usedTitles = [...earlier, card.title].filter((title, index, list) => list.findIndex((item) => item.toLowerCase() === title.toLowerCase()) === index);
+      if (card.image) rememberCard(person.contactId, `${card.title}|${card.image}`);
+      const usedTitles = [...(usedByContact.get(person.contactId) || [])];
       try {
         await query(
           `insert into birthday_card_sent (advisor_id, contact_id, card_title)
@@ -2772,11 +2775,19 @@ async function todaysBirthdayChatReply(advisorId: number) {
            on conflict (advisor_id, contact_id, card_title) do nothing`,
           [advisorId, person.contactId, card.title],
         );
+        if (card.image) {
+          await query(
+            `insert into birthday_card_sent (advisor_id, contact_id, card_title)
+             values ($1, $2, $3)
+             on conflict (advisor_id, contact_id, card_title) do nothing`,
+            [advisorId, person.contactId, `${card.title}|${card.image}`],
+          );
+        }
         await query(
           `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
            values ($1, $2, $3, $4, 'accepted', '', $5)
            on conflict (claim_key) do update set detail = excluded.detail, updated_at = now()`,
-          [claimKey(advisorId, person.contactId, plan.year), advisorId, person.contactId, plan.year, `card:${usedTitles.join("|")}`],
+          [claimKey(advisorId, person.contactId, plan.year), advisorId, person.contactId, plan.year, `card:${usedTitles.join("\n")}`],
         );
       } catch {
         /* the next request still reads the preview and the message list */
@@ -2815,7 +2826,7 @@ async function todaysBirthdayChatReply(advisorId: number) {
           `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
            values ($1, $2, $3, $4, 'accepted', '', $5)
            on conflict (claim_key) do update set status = 'accepted', detail = excluded.detail, updated_at = now()`,
-          [claimKey(advisorId, item.person.contactId, plan.year), advisorId, item.person.contactId, plan.year, `card:${[...item.earlier, item.card.title].join("|")}`],
+          [claimKey(advisorId, item.person.contactId, plan.year), advisorId, item.person.contactId, plan.year, `card:${[...item.earlier, item.card.title, item.card.image ? `${item.card.title}|${item.card.image}` : ""].filter(Boolean).join("\n")}`],
         );
       } catch {
         /* the card was still sent, and the message row keeps the title */
