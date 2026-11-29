@@ -1741,10 +1741,12 @@ async function readMailAccount(advisorId) {
 		error: "Outlook no longer uses a mailbox password. Connect Microsoft Email in Settings."
 	};
 	const host = mailHost(row.mail_from, row.mail_host);
-	if (!row.mail_from || !row.mail_pass || !host) return {
-		ok: false,
-		error: "Add the email address you send from in Settings."
-	};
+	if (!row.mail_from || !row.mail_pass || !host) {
+		const saved = String(row.mail_from || "").trim();
+		if (saved && !row.mail_pass) return { ok: false, error: `The sending address ${saved} is saved, but its mailbox password is missing. Add that password in Settings.` };
+		if (saved && row.mail_pass && !host) return { ok: false, error: `The sending address ${saved} is saved, but its mail server is missing. Add the mail server in Settings.` };
+		return { ok: false, error: "The mailbox you send from is not saved. In Settings, save the sending address and its mailbox password. The test address is only who receives the card." };
+	}
 	return {
 		ok: true,
 		account: {
@@ -1764,13 +1766,14 @@ function mailHost(email, host) {
 	if (saved === "smtp.office365.com" || saved === "smtp-mail.outlook.com") return "";
 	const domain = String(email || "").split("@")[1]?.toLowerCase() ?? "";
 	const gmail = domain === "gmail.com" || domain === "googlemail.com";
+	const icloud = domain === "me.com" || domain === "icloud.com" || domain === "mac.com";
 	if ([
 		"outlook.com",
 		"hotmail.com",
 		"live.com",
 		"msn.com"
 	].includes(domain)) return "";
-	if (!saved) return gmail ? "smtp.gmail.com" : "";
+	if (!saved) return gmail ? "smtp.gmail.com" : icloud ? "smtp.mail.me.com" : "";
 	return saved;
 }
 function mailFailure(error, host) {
