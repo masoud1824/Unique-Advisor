@@ -156,8 +156,20 @@ export function asksDifferentCard(text: string) {
   return /\b(?:different|another|other)\b/i.test(tidy);
 }
 
+const ADDRESS = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+
+/** “Send this selected card only to my test email: masoudz@me.com” is an address, not a contact. */
+export function explicitCardEmail(text: string) {
+  const raw = String(text || "");
+  const found = raw.match(ADDRESS);
+  if (!found) return "";
+  const tidy = tidyHeard(raw);
+  if (!/\b(?:card|e-?card)\b/i.test(tidy) || !/\b(?:send|email|mail)\b/i.test(tidy)) return "";
+  return found[0].replace(/[\]).,;]+$/g, "").toLowerCase();
+}
+
 export function contactPhrase(text: string) {
-  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text)) return "";
+  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);
