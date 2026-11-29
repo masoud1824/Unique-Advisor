@@ -687,6 +687,8 @@ async function sendSelectedCardToEmail(advisorId: number, email: string) {
   const name = (!named || /@/.test(named) ? dear?.[1]?.replace(/[,.]+$/g, "") : named) || "";
   const person = await replaceSavedEmail(advisorId, email, name);
   const who = person.full_name || name;
+  const saved = who ? `${who}'s saved email is now ${email}. ` : "";
+  if (outboundBlocked()) return `${saved}The card is addressed only to ${email}. This desk does not send mail, so it was not emailed.`;
   const message = card.message.replace(/^(?:[^\n]*@[^\n]*\n+)+/, "").trim();
   const result = await sendRequestedCardMail({
     advisorId,
@@ -695,9 +697,14 @@ async function sendSelectedCardToEmail(advisorId: number, email: string) {
     message,
     image: card.image,
   });
-  const saved = who ? `${who}'s saved email is now ${email}. ` : "";
-  if (!result.ok) return `${saved}${result.error} The card was not sent.`;
-  return `${saved}The ${card.title} card was sent only to ${email}.`;
+  const savedLine = who ? `${who}'s saved email is now ${email}. ` : "";
+  if (!result.ok) {
+    const missing = /settings|mailbox you send from/i.test(String(result.error || ""));
+    return missing
+      ? `${savedLine}The card is addressed only to ${email}. It was not emailed.`
+      : `${savedLine}${result.error} The card was not sent.`;
+  }
+  return `${savedLine}The ${card.title} card was sent only to ${email}.`;
 }
 async function cardSendAction(advisorId: number, card: { id: string; title: string; message?: string; image?: string }, people: Array<{ id: number; full_name: string }>) {
   await stagePreparedCard(advisorId, card, people);
