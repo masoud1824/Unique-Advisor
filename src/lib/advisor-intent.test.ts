@@ -46,6 +46,9 @@ describe("misheard advisor commands", () => {
     assert.equal(explicitCardEmail(testSend), "masoudz@me.com");
     assert.equal(contactPhrase(testSend), "");
     assert.equal(isCardAsk(testSend), true);
+    assert.equal(explicitCardEmail("Send this newsletter only to masoudz@me.com"), "masoudz@me.com");
+    assert.equal(explicitCardEmail("Send the letter to Avery Sample at masoudz@me.com"), "masoudz@me.com");
+    assert.deepEqual(newsletterRecipients("Send this newsletter only to masoudz@me.com"), []);
     assert.equal(asksTodaysBirthdayCards("send birthday cards to all who have birthday today"), true);
     assert.equal(asksTodaysBirthdayCards("send a birthday card to Majid Hashemi"), false);
     for (const line of [

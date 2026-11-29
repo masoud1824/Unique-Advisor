@@ -636,6 +636,32 @@ function withDroppedRecipient(dropped: string, reply: string) {
   if (!dropped || String(reply || "").includes(dropped)) return reply;
   return `I cancelled the request for ${dropped}. ${reply}`;
 }
+async function replaceSavedEmail(advisorId: number, email: string, hintName = "") {
+  const sql = await getSql();
+  const pick = async (name: string) => {
+    const wanted = name.trim();
+    if (!wanted || wanted.includes("@")) return null;
+    const rows = await findNamedContacts(advisorId, wanted);
+    const exact = rows.filter((row) => String(row.full_name || "").toLowerCase() === wanted.toLowerCase());
+    const hit = exact[0] || (rows.length === 1 ? rows[0] : null);
+    return hit ? { id: Number(hit.id), full_name: String(hit.full_name || wanted) } : null;
+  };
+  let person = await pick(hintName);
+  if (!person) {
+    const recent = await sql<{ payload: string }>`select payload from assistant_actions where advisor_id = ${advisorId} and kind in ('card-preview', 'card', 'eletter-preview', 'eletter', 'newsletter-preview', 'newsletter', 'campaign-preview', 'campaign') order by id desc limit 8`;
+    for (const row of recent) {
+      let payload: { recipient?: string; contactName?: string; message?: string } = {};
+      try { payload = JSON.parse(String(row.payload || "{}")); } catch { payload = {}; }
+      const named = String(payload.recipient || payload.contactName || "").split(/[;<]/)[0].replace(/<[^>]*>/g, "").trim();
+      const dear = String(payload.message || "").match(/\bDear\s+((?!\[)[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/u);
+      person = await pick((!named || named.includes("@") ? dear?.[1]?.replace(/[,.]+$/g, "") : named) || "");
+      if (person) break;
+    }
+  }
+  if (!person?.id) return { id: 0, full_name: "" };
+  await sql`update contacts set email = ${email} where id = ${person.id} and advisor_id = ${advisorId}`;
+  return person;
+}
 async function sendSelectedCardToEmail(advisorId: number, email: string) {
   const sql = await getSql();
   let card: { title: string; message: string; image: string; recipient: string } | null = null;
@@ -659,16 +685,19 @@ async function sendSelectedCardToEmail(advisorId: number, email: string) {
   const named = String(card.recipient || "").split(/[;<]/)[0].replace(/<[^>]*>/g, "").trim();
   const dear = card.message.match(/\bDear\s+((?!\[)[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/u);
   const name = (!named || /@/.test(named) ? dear?.[1]?.replace(/[,.]+$/g, "") : named) || "";
+  const person = await replaceSavedEmail(advisorId, email, name);
+  const who = person.full_name || name;
   const message = card.message.replace(/^(?:[^\n]*@[^\n]*\n+)+/, "").trim();
   const result = await sendRequestedCardMail({
     advisorId,
-    contacts: [{ id: 0, full_name: name, email }],
+    contacts: [{ id: person.id, full_name: who, email }],
     title: card.title,
     message,
     image: card.image,
   });
-  if (!result.ok) return `${result.error} The card was not sent.`;
-  return `The ${card.title} card was sent only to ${email}.`;
+  const saved = who ? `${who}'s saved email is now ${email}. ` : "";
+  if (!result.ok) return `${saved}${result.error} The card was not sent.`;
+  return `${saved}The ${card.title} card was sent only to ${email}.`;
 }
 async function cardSendAction(advisorId: number, card: { id: string; title: string; message?: string; image?: string }, people: Array<{ id: number; full_name: string }>) {
   await stagePreparedCard(advisorId, card, people);
@@ -3011,7 +3040,9 @@ async function fulfillSecretary(advisorId: number, slug: string, code: string, t
     if (paused) return preparedWork(paused);
     const topics = newsletterTopics(tidy);
     if (topics.length === 0) return preparedWork(isNewsletterDelivery(tidy) ? "What should the articles be about?" : "What should the articles be about? Nothing was saved or sent.");
-    const recipients = newsletterRecipients(tidy);
+    const typed = explicitCardEmail(tidy);
+    const typedPerson = typed ? await replaceSavedEmail(advisorId, typed, "") : { id: 0, full_name: "" };
+    const recipients = newsletterRecipients(tidy).length ? newsletterRecipients(tidy) : typedPerson.full_name ? [typedPerson.full_name] : [];
     const audience = campaignAudience(tidy);
     if (!isNewsletterDelivery(tidy)) {
       const saved = await saveUnsentNewsletter(advisorId, tidy);
@@ -3072,11 +3103,13 @@ async function fulfillSecretary(advisorId: number, slug: string, code: string, t
       saved = pick.match.letter;
     }
     const letter = saved ? { title: saved.title, body: saved.body } : eletterFromRequest(tidy);
+    const typed = explicitCardEmail(tidy);
+    const typedPerson = typed ? await replaceSavedEmail(advisorId, typed, "") : { id: 0, full_name: "" };
     const named = eletterRecipients(tidy);
     const choice = audienceChoice(tidy);
     if (choice) return preparedWork(choice);
     const topics = newsletterTopics(tidy);
-    const recipients = named.length ? named : newsletterRecipients(tidy);
+    const recipients = named.length ? named : newsletterRecipients(tidy).length ? newsletterRecipients(tidy) : typedPerson.full_name ? [typedPerson.full_name] : [];
     const audience = campaignAudience(tidy);
     if (!letter && topics.length === 0) return null;
     if (recipients.length === 0 && !audience.tag) return preparedWork("Who should I send the letter to?");
@@ -3251,17 +3284,20 @@ async function fulfillSecretary(advisorId: number, slug: string, code: string, t
     const asked = tidy.toLowerCase();
     const match = catalog.filter((name) => asked.includes(name.toLowerCase())).sort((left, right) => right.length - left.length)[0];
     if (!match) return preparedWork(`Which campaign? ${catalog.join(", ") || "There is no campaign on this desk yet."}`);
+    const typed = explicitCardEmail(tidy);
+    const typedPerson = typed ? await replaceSavedEmail(advisorId, typed, "") : { id: 0, full_name: "" };
     const audience = campaignAudience(tidy);
+    const names = audience.names.length ? audience.names : typedPerson.full_name ? [typedPerson.full_name] : [];
     const every = dripDays(tidy) || 7;
-    const prepared = await proposeCampaign({ advisorId, slug, code, args: { campaign: match, frequency: String(every), contactName: audience.names.join(" and "), tag: audience.tag }, request: tidy });
+    const prepared = await proposeCampaign({ advisorId, slug, code, args: { campaign: match, frequency: String(every), contactName: names.join(" and "), tag: audience.tag }, request: tidy });
     if (!prepared.ok) return preparedWork(String(prepared.error || "The campaign was not prepared."));
     if (!("pending" in prepared) || prepared.pending !== true) {
       const held = "message" in prepared ? String(prepared.message || "") : "";
       return preparedWork(held || "The campaign is not ready to start. Nothing was started.");
     }
     await keepOnlyPending(advisorId, "campaign", Number(prepared.actionId));
-    const names = audience.names.length ? audience.names : String(prepared.summary || "").split("\xB7").pop()?.trim().split(",").map((item) => item.trim()).filter(Boolean) || [];
-    return preparedWork(`${campaignConfirmLine(match, names, dripLabel(every).toLowerCase())} Nothing was started.`, [{
+    const shownNames = names.length ? names : String(prepared.summary || "").split("\xB7").pop()?.trim().split(",").map((item) => item.trim()).filter(Boolean) || [];
+    return preparedWork(`${campaignConfirmLine(match, shownNames, dripLabel(every).toLowerCase())} Nothing was started.`, [{
       id: Number(prepared.actionId),
       kind: "campaign",
       summary: String(prepared.summary || match),

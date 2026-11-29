@@ -158,13 +158,15 @@ export function asksDifferentCard(text: string) {
 
 const ADDRESS = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 
-/** “Send this selected card only to my test email: masoudz@me.com” is an address, not a contact. */
+/** A typed address on a send is the recipient. It is not a contact name and it is not a Settings field. */
 export function explicitCardEmail(text: string) {
   const raw = String(text || "");
   const found = raw.match(ADDRESS);
   if (!found) return "";
   const tidy = tidyHeard(raw);
-  if (!/\b(?:card|e-?card)\b/i.test(tidy) || !/\b(?:send|email|mail)\b/i.test(tidy)) return "";
+  const piece = /\b(?:cards?|e-?cards?|e-?letters?|letters?|notes?|newsletters?|campaigns?|drips?)\b/i.test(tidy);
+  const send = /\b(?:send|email|mail)\b/i.test(tidy);
+  if (!piece || !send) return "";
   return found[0].replace(/[\]).,;]+$/g, "").toLowerCase();
 }
 
@@ -1488,7 +1490,7 @@ export function newsletterRecipients(text: string) {
   return found[1]
     .split(/\s*,\s*|\s+\band\b\s+/i)
     .map((part) => part.replace(/[.?!]+$/g, "").trim())
-    .filter((part) => part.length > 1 && !/^(?:me|them|everyone|all)$/i.test(part))
+    .filter((part) => part.length > 1 && !part.includes("@") && !/^(?:me|them|everyone|all|my|test|email)$/i.test(part) && !/\btest email\b/i.test(part))
     .slice(0, 8);
 }
 
@@ -1619,8 +1621,9 @@ export function eletterRecipients(text: string) {
   const found = tidy.match(/\b(?:e-?letter|letter|note|email)\s+to\s+(.+)/i);
   if (!found) return [];
   const chunk = found[1].split(LETTER_STOP)[0] || "";
-  const one = chunk.replace(/[.?!]+$/g, "").replace(/^(?:please\s+)/i, "").trim();
-  return one ? [one] : [];
+  const one = chunk.replace(ADDRESS, " ").replace(/[.?!\[\]:]+/g, " ").replace(/\b(?:my\s+)?test\s+email\b/ig, " ").replace(/\s+/g, " ").trim();
+  if (!one || one.includes("@")) return [];
+  return [one];
 }
 
 function letterSubject(point: string) {
