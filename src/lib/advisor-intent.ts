@@ -148,9 +148,19 @@ export function asksTodaysBirthdayCards(text: string) {
   return /\b(?:all|everyone|anybody|anyone|people|contacts|clients|who|whose)\b/i.test(tidy);
 }
 
+/** “Show today’s birthdays and whether each birthday card has been sent.” It does not send. */
+export function asksBirthdayStatus(text: string) {
+  const tidy = tidyHeard(text);
+  if (!/\bbirthday/i.test(tidy) || !/\btoday/i.test(tidy)) return false;
+  if (namedPeople(tidy).length) return false;
+  if (/\b(?:send|email|mail)\b/i.test(withoutNegatedDelivery(tidy))) return false;
+  return /\b(?:show|list|whether|sent|status|who|whose)\b/i.test(tidy);
+}
+
 /** “Show me the birthday cards in the library” lists designs. It does not name a person. */
 export function asksCardLibrary(text: string) {
   const tidy = tidyHeard(text);
+  if (asksBirthdayStatus(tidy) || asksSendRecord(tidy)) return false;
   if (!/\bcards?\b/i.test(tidy)) return false;
   if (namedPeople(tidy).length) return false;
   if (/\b(?:send|email|mail)\b/i.test(withoutNegatedDelivery(tidy))) return false;
@@ -181,7 +191,7 @@ export function explicitCardEmail(text: string) {
 }
 
 export function contactPhrase(text: string) {
-  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text) || asksSendRecord(text)) return "";
+  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text) || asksSendRecord(text) || asksBirthdayStatus(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);
@@ -557,7 +567,7 @@ export function grokMayRewrite(text: string) {
   const tidy = tidyHeard(text);
   if (!tidy) return false;
   if (asksToShowRecentLetter(tidy)) return false;
-  if (asksSendRecord(tidy)) return false;
+  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy)) return false;
   if (askedSavedLetterName(tidy)) return false;
   if (isNewsletterAsk(tidy)) return false;
   if (isEletterAsk(tidy) && eletterFromRequest(tidy)?.body) return false;
