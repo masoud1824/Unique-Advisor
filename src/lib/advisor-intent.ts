@@ -19,7 +19,19 @@ export function tidyHeard(text: string) {
     .trim();
 }
 
-/** “Was that card sent? Show me the send record.” asks for the record. It does not send. */
+/** The person named in the card greeting. The advisor is not used when the card names a client. */
+export function cardRecipientName(message: string, recipient = "", advisorName = "") {
+  const dears = [...String(message || "").matchAll(/\bDear\s+((?!\[)[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/gu)]
+    .map((item) => item[1].replace(/[,.]+$/g, "").trim())
+    .filter(Boolean);
+  const advisor = advisorName.trim().toLowerCase();
+  const clients = dears.filter((name) => name.toLowerCase() !== advisor);
+  if (clients.length) return clients[0];
+  if (dears.length === 1) return dears[0];
+  const named = String(recipient || "").split(/[;<]/)[0].replace(/<[^>]*>/g, "").trim();
+  if (!named || named.includes("@") || named.toLowerCase() === advisor) return dears[0] || "";
+  return named;
+}
 export function asksSendRecord(text: string) {
   const tidy = tidyHeard(text);
   if (/\bsend record\b/i.test(tidy)) return true;
