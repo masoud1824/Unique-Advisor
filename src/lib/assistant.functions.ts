@@ -3918,6 +3918,8 @@ async function revisePreparedPiece(advisorId: number, slug: string, code: string
 async function directAdvisorCommand(advisorId: number, slug: string, code: string, chatId: number, text: string, onDelta?: (text: string) => void, preferredId = 0) {
   const command = prepareDeskCommand(text);
   const tidy = tidyHeard(command);
+  if (asksSendRecord(command) || asksSendRecord(text)) return replyWith(advisorId, chatId, await cardSendRecord(advisorId), onDelta);
+  if (asksBirthdayStatus(command) || asksBirthdayStatus(text)) return replyWith(advisorId, chatId, await birthdayStatusReply(advisorId), onDelta);
   const thread = await advisorThread(advisorId, chatId);
   const lastAssistant = [...thread].reverse().find((turn) => turn.role === "assistant")?.content || "";
   if (isFormWebAgreement(tidy, lastAssistant)) {

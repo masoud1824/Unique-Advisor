@@ -541,7 +541,7 @@ export function heardCommand(heard: HeardJob) {
 }
 
 export function rewriteAllowed(original: string, rewrite: string) {
-  if (isOnboardingDemo(original) || isPronounShorten(original)) return false;
+  if (isOnboardingDemo(original) || isPronounShorten(original) || asksSendRecord(original) || asksBirthdayStatus(original)) return false;
   const parts = splitSecretaryTasks(original);
   if (parts.length > 1) {
     const wanted = parts.map((part) => taskKind(part)).filter(Boolean);
@@ -609,6 +609,7 @@ export function deskKeepsTurn(text: string, lastAssistant = "") {
   const tidy = tidyHeard(text);
   const last = String(lastAssistant || "");
   if (!tidy) return false;
+  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy)) return true;
   if (isTextEdit(tidy) || isRevisionAsk(tidy) || asksForPlan(tidy) || asksToResume(tidy) || blocksLookup(tidy)) return false;
   const askingCard = /which e-card should i send/i.test(last)
     || (/did you mean\b/i.test(last) && /\bcard\b/i.test(last))

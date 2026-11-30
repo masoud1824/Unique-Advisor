@@ -54,6 +54,9 @@ describe("misheard advisor commands", () => {
     const record = "Was that card sent? Show me the send record.";
     assert.equal(asksSendRecord(record), true);
     assert.equal(isCardAsk(record), false);
+    assert.equal(grokMayRewrite(record), false);
+    assert.equal(deskKeepsTurn(record, "Which contact should I send the e-card to?"), true);
+    assert.equal(rewriteAllowed(record, "Send the e-card"), false);
     assert.equal(contactPhrase(record), "");
     assert.equal(explicitCardEmail("Send this newsletter only to masoudz@me.com"), "masoudz@me.com");
     assert.equal(explicitCardEmail("Send the letter to Avery Sample at masoudz@me.com"), "masoudz@me.com");
