@@ -2739,8 +2739,7 @@ async function birthdayStatusReply(advisorId: number, when: "yesterday" | "today
   const due = people.filter((person) => personHasBirthday(person, { year, month, day, hour: "12", minute: "00", date }, desk.feb29));
   const label = when === "yesterday" ? "Yesterday's birthdays" : "Today's birthdays";
   if (!due.length) return when === "yesterday" ? "Nobody in your contacts had a birthday yesterday. Nothing was sent." : "Nobody in your contacts has a birthday today. Nothing was sent.";
-  const cards = birthdayCardPool(await cardsForAdvisor(advisorId));
-  const titles = [...new Set(cards.map((card) => card.title.trim()).filter(Boolean))];
+  const birthdayTitles = new Set(birthdayCardPool(await cardsForAdvisor(advisorId)).map((card) => card.title.trim().toLowerCase()).filter(Boolean));
   let mailed: Array<Record<string, unknown>> = [];
   try {
     mailed = await query<Record<string, unknown>>("select title, contact_name, contact_email from messages where advisor_id = $1 and kind = 'card'", [advisorId]);
@@ -2748,18 +2747,17 @@ async function birthdayStatusReply(advisorId: number, when: "yesterday" | "today
     mailed = [];
   }
   const lines = due.map((person) => {
-    const mine = mailed.filter((row) => {
+    const sent = [...new Set(mailed.flatMap((row) => {
       const name = String(row.contact_name || "").trim().toLowerCase();
       const email = String(row.contact_email || "").trim().toLowerCase();
-      return name === person.name.trim().toLowerCase() || (email && person.email.toLowerCase() === email);
-    });
-    const bits = (titles.length ? titles : ["Birthday card"]).map((title) => {
-      const sent = mine.some((row) => String(row.title || "").trim().toLowerCase() === title.toLowerCase());
-      return `- ${title}: ${sent ? "sent" : "not sent"}`;
-    });
-    return `${person.name}\n${bits.join("\n")}`;
+      const title = String(row.title || "").trim();
+      const theirs = name === person.name.trim().toLowerCase() || (email && person.email.toLowerCase() === email);
+      const birthday = birthdayTitles.has(title.toLowerCase()) || /\bbirthday\b/i.test(title);
+      return theirs && birthday && title ? [title] : [];
+    }))];
+    return sent.length ? `${person.name}: ${sent.join(", ")} sent` : `${person.name}: not sent`;
   });
-  return `${label}:\n\n${lines.join("\n\n")}\n\nThis did not send a card.`;
+  return `${label}, ${date}:\n\n${lines.join("\n")}`;
 }
 async function todaysBirthdayChatReply(advisorId: number) {
   try {
