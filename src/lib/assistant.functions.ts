@@ -3754,11 +3754,19 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
       .join("\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
-    const list = pool.map((card, index) => `${index + 1}. ${card.title}`).join("\n");
+    const label = (card: { title: string; image?: string }) => {
+      const title = String(card.title || "");
+      const picture = String(card.image || "").startsWith("/api/");
+      const same = pool.filter((item) => String(item.title || "").trim().toLowerCase() === title.trim().toLowerCase());
+      if (same.length < 2) return picture ? `${title} (saved picture)` : title;
+      const number = same.indexOf(card) + 1;
+      return picture ? `${title} (saved picture) ${number}` : `${title} ${number}`;
+    };
+    const list = pool.map((card, index) => `${index + 1}. ${label(card)}`).join("\n");
     const previewHtml = cardPreviewHtml(String(selected.image || ""), message, selected.title, "", who);
     const stored = await saveAction(advisorId, "card-preview", `${selected.title} · ${who} · not for sending`, { title: selected.title, message, image: selected.image || "", recipient: who });
     return {
-      reply: [`Birthday cards:\n\n${list}`, `Selected: ${selected.title}`, `Recipient: ${who}`, message, "Nothing was sent."].join("\n\n"),
+      reply: [`Birthday cards:\n\n${list}`, `Selected: ${label(selected)}`, `Recipient: ${who}`, message, "Nothing was sent."].join("\n\n"),
       actions: [{ id: stored.actionId, kind: "card-preview", summary: `${selected.title} · ${who} · not for sending`, preview: message, previewHtml, previewImage: String(selected.image || "") }],
     };
   }
