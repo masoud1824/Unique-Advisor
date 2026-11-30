@@ -2896,9 +2896,8 @@ async function contactEligibilityReply(advisorId: number) {
   const missing = rows.filter((row) => !String(row.email || "").match(/[^\s@]+@[^\s@]+\.[^\s@]+/)).map((row) => String(row.full_name || "Unnamed contact"));
   const opted = rows.filter((row) => /\bunsubscribed\b|opt-?out|do not (?:email|contact)/i.test(String(row.tags || ""))).map((row) => String(row.full_name || "Unnamed contact"));
   return [
-    missing.length ? `No email, so no card is sent: ${missing.join(", ")}.` : "No saved contact is missing an email.",
-    opted.length ? `Opted out, so no card is sent: ${opted.join(", ")}.` : "No saved contact has an applicable opt-out.",
-    "Nothing was sent.",
+    missing.length ? `No email: ${missing.join(", ")}.` : "No saved contact is missing an email.",
+    opted.length ? `Opted out: ${opted.join(", ")}.` : "No saved contact has an applicable opt-out.",
   ].join("\n");
 }
 async function todaysBirthdayChatReply(advisorId: number) {
