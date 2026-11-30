@@ -3756,11 +3756,14 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
       .trim();
     const label = (card: { title: string; image?: string }) => {
       const title = String(card.title || "");
+      const key = title.trim().toLowerCase();
+      const same = pool.filter((item) => String(item.title || "").trim().toLowerCase() === key);
       const picture = String(card.image || "").startsWith("/api/");
-      const same = pool.filter((item) => String(item.title || "").trim().toLowerCase() === title.trim().toLowerCase());
       if (same.length < 2) return picture ? `${title} (saved picture)` : title;
-      const number = same.indexOf(card) + 1;
-      return picture ? `${title} (saved picture) ${number}` : `${title} ${number}`;
+      if (!picture) return title;
+      const pictures = same.filter((item) => String(item.image || "").startsWith("/api/"));
+      const pictureNumber = pictures.indexOf(card) + 1;
+      return pictureNumber > 1 ? `${title} (saved picture ${pictureNumber})` : `${title} (saved picture)`;
     };
     const list = pool.map((card, index) => `${index + 1}. ${label(card)}`).join("\n");
     const previewHtml = cardPreviewHtml(String(selected.image || ""), message, selected.title, "", who);
