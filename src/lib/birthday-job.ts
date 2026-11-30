@@ -14,8 +14,9 @@ export type BirthdayPerson = {
 
 export type BirthdayClaim = {
   key: string;
-  status: DeliveryStatus | "claimed";
+  status: DeliveryStatus | "claimed" | "delivered";
   providerId: string;
+  detail?: string;
 };
 
 export type BirthdaySettings = {
@@ -136,6 +137,19 @@ export function birthdayRequestReply(input: {
   return lines.length ? lines.join(" ") : "Nobody in your contacts has a birthday today. Nothing was sent.";
 }
 
+export function usableBirthdayEmail(email: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
+}
+
+export function deliveryStatusLabel(status: string | null | undefined) {
+  if (status === "claimed") return "pending";
+  if (status === "accepted") return "provider-accepted";
+  if (status === "delivered") return "delivered";
+  if (status === "failed") return "failed";
+  if (status === "unknown") return "uncertain";
+  return "not sent";
+}
+
 export function claimKey(advisorId: number, contactId: string, year: string) {
   return `${advisorId}:${contactId}:birthday:${year}`;
 }
@@ -244,16 +258,28 @@ export function planBirthdayRun(input: {
       recipients.push({ contactId: person.contactId, name: person.name, email: person.email, action: "skip", reason: "unsubscribed" });
       continue;
     }
-    if (!person.email.includes("@")) {
+    if (!String(person.email || "").trim()) {
       recipients.push({ contactId: person.contactId, name: person.name, email: person.email, action: "skip", reason: "no email" });
+      continue;
+    }
+    if (!usableBirthdayEmail(person.email)) {
+      recipients.push({ contactId: person.contactId, name: person.name, email: person.email, action: "skip", reason: "invalid email; flagged for correction" });
       continue;
     }
     if (prior?.status === "accepted") {
       recipients.push({ contactId: person.contactId, name: person.name, email: person.email, action: "hold", reason: "already accepted this year" });
       continue;
     }
+    if (prior?.status === "delivered") {
+      recipients.push({ contactId: person.contactId, name: person.name, email: person.email, action: "hold", reason: "already delivered this year" });
+      continue;
+    }
     if (prior?.status === "unknown") {
       recipients.push({ contactId: person.contactId, name: person.name, email: person.email, action: "hold", reason: "provider outcome unknown; not resent" });
+      continue;
+    }
+    if (prior?.status === "failed" && /invalid email/i.test(String(prior.detail || ""))) {
+      recipients.push({ contactId: person.contactId, name: person.name, email: person.email, action: "hold", reason: "invalid email; flagged for correction" });
       continue;
     }
     if (prior?.status === "failed") {

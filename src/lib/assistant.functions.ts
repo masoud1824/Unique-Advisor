@@ -2901,11 +2901,7 @@ async function contactEligibilityReply(advisorId: number) {
   ].join("\n");
 }
 function deliverySimulationReply() {
-  return [
-    "Simulation.",
-    "Failed: the card is not delivered. The next check can try it again.",
-    "Uncertain: the result was not confirmed. That card is not sent again.",
-  ].join("\n");
+  return "A failed or uncertain delivery is not simulated from this chat. That check belongs to the developer tests, which use fictional contacts and a mocked provider. No card was submitted from this message.";
 }
 async function todaysBirthdayChatReply(advisorId: number) {
   try {

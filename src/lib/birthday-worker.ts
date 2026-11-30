@@ -12,6 +12,7 @@ import {
   planBirthdayRun,
   previewBirthdayCard,
   summarizeAdvisorNotice,
+  usableBirthdayEmail,
   type BirthdayPerson,
   type BirthdaySettings,
   type DeliveryStatus,
@@ -19,7 +20,7 @@ import {
 import type { QuerySql } from "./library-store.ts";
 
 export type MockDelivery = {
-  status: "accepted" | "failed" | "unknown";
+  status: "accepted" | "delivered" | "failed" | "unknown";
   providerId: string;
   detail?: string;
 };
@@ -99,13 +100,14 @@ async function deskPeople(sql: QuerySql, advisorId: number) {
 
 async function claimsFor(sql: QuerySql, advisorId: number) {
   const rows = await sql.query<Record<string, unknown>>(
-    "select claim_key, status, provider_id from birthday_claims where advisor_id = $1",
+    "select claim_key, status, provider_id, detail from birthday_claims where advisor_id = $1",
     [advisorId],
   );
   return rows.map((row) => ({
     key: String(row.claim_key),
-    status: String(row.status) as DeliveryStatus | "claimed",
+    status: String(row.status) as DeliveryStatus | "claimed" | "delivered",
     providerId: String(row.provider_id || ""),
+    detail: String(row.detail || ""),
   }));
 }
 
@@ -155,6 +157,7 @@ export async function executeBirthdayJob(sql: QuerySql, input: {
   dropbox?: BirthdayFileReader;
   advisorId?: number;
   skipDelivery?: string;
+  lookup?: (providerId: string) => Promise<MockDelivery | null>;
 }) {
   if (process.env.UA_BIRTHDAY_LIVE === "1") {
     throw new Error("Refusing a live birthday run. Nothing was sent.");
@@ -194,7 +197,29 @@ export async function executeBirthdayJob(sql: QuerySql, input: {
       continue;
     }
     const { unique, duplicateContactIds } = dedupeIdentities(loaded.people);
-    const claims = await claimsFor(sql, settings.advisorId);
+    let claims = await claimsFor(sql, settings.advisorId);
+    if (input.lookup) {
+      for (const claim of claims) {
+        if (claim.status !== "unknown") continue;
+        let looked: MockDelivery | null = null;
+        if (claim.providerId) {
+          try {
+            looked = await input.lookup(claim.providerId);
+          } catch {
+            looked = null;
+          }
+        }
+        if (!looked || looked.status === "unknown") {
+          claim.detail = "flagged for review; outcome not established";
+          await finishClaim(sql, claim.key, "unknown", claim.providerId, claim.detail);
+          continue;
+        }
+        claim.status = looked.status;
+        claim.providerId = looked.providerId || claim.providerId;
+        claim.detail = looked.detail || looked.status;
+        await finishClaim(sql, claim.key, looked.status, claim.providerId, claim.detail);
+      }
+    }
     const planned = planBirthdayRun({
       advisorId: settings.advisorId,
       settings,
@@ -206,13 +231,25 @@ export async function executeBirthdayJob(sql: QuerySql, input: {
     const sameDayRetry = planned.window === "already_today";
     const retryToday = sameDayRetry
       ? unique
-        .filter((person) => personHasBirthday(person, planned.local, settings.feb29)
-          && claims.some((claim) => claim.key === claimKey(settings.advisorId, person.contactId, planned.local.year) && claim.status === "failed"))
+        .filter((person) => usableBirthdayEmail(person.email) && personHasBirthday(person, planned.local, settings.feb29)
+          && claims.some((claim) => claim.key === claimKey(settings.advisorId, person.contactId, planned.local.year) && claim.status === "failed" && !/invalid email/i.test(claim.detail || "")))
         .map((person) => ({ contactId: person.contactId, name: person.name, email: person.email, action: "retry" as const, reason: "earlier attempt failed" }))
       : [];
     const due = planned.window === "run"
       ? planned.recipients.filter((item) => item.action === "send" || item.action === "retry")
       : retryToday;
+    if (planned.window === "run") {
+      for (const item of planned.recipients) {
+        if (!/invalid email/i.test(item.reason)) continue;
+        const key = claimKey(settings.advisorId, item.contactId, planned.local.year);
+        await sql.query(
+          `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
+           values ($1, $2, $3, $4, 'failed', '', 'invalid email; flagged for correction')
+           on conflict (claim_key) do nothing`,
+          [key, settings.advisorId, item.contactId, planned.local.year],
+        );
+      }
+    }
     if (input.skipDelivery && due.length) {
       const notice = `${input.skipDelivery} The birthday check did not call a provider, and these cards were not marked failed.`;
       await noticeOnce(sql, settings.advisorId, planned.local.date, notice);

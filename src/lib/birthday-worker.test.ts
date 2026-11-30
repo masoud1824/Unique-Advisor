@@ -4,13 +4,14 @@ import { after, before, describe, it } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 import { dropboxBirthdayReady } from "./birthday-dropbox.ts";
 import { executeBirthdayJob } from "./birthday-worker.ts";
-import type { BirthdayPerson } from "./birthday-job.ts";
+import { claimKey, deliveryStatusLabel, type BirthdayPerson } from "./birthday-job.ts";
 import type { QuerySql } from "./library-store.ts";
 
 const dir = `/opt/ua-release/data/birthday-worker-test-${process.pid}`;
 let pg: PGlite;
 let sql: QuerySql;
 const calls: string[] = [];
+const cards: string[] = [];
 let mode: "ok" | "fail-jordan" | "unknown" | "throw" = "ok";
 
 function wrap(database: PGlite): QuerySql {
@@ -22,20 +23,22 @@ function wrap(database: PGlite): QuerySql {
   };
 }
 
-async function deliver(person: BirthdayPerson) {
+async function deliver(person: BirthdayPerson, card?: { text: string }) {
   calls.push(person.name);
+  if (card?.text) cards.push(card.text);
   if (mode === "throw") throw new Error("provider socket closed");
-  if (mode === "unknown") return { status: "unknown" as const, providerId: "" };
-  if (mode === "fail-jordan" && person.name.includes("Jordan")) return { status: "failed" as const, providerId: "" };
+  if (mode === "unknown") return { status: "unknown" as const, providerId: "mock-timeout", detail: "timeout after submission" };
+  if (mode === "fail-jordan" && person.name.includes("Jordan")) return { status: "failed" as const, providerId: "", detail: "rejected before the provider accepted" };
   return { status: "accepted" as const, providerId: "mock-accepted" };
 }
 
 async function reset() {
   calls.length = 0;
+  cards.length = 0;
   mode = "ok";
   await sql.query("delete from birthday_notices");
   await sql.query("delete from birthday_claims");
-  await sql.query("delete from contacts where full_name in ('Jordan Example', 'No Date Sample', 'Same Email')");
+  await sql.query("delete from contacts where full_name in ('Jordan Example', 'No Date Sample', 'Same Email', 'Bad Address')");
   await sql.query("update contacts set birthday = '1990-11-20', email = 'casey.sample@example.invalid' where full_name = 'Casey Sample'");
   await sql.query(`update birthday_settings set enabled = true, source = 'desk', source_ref = '', feb29 = 'skip',
     template_version = 1, confirmed_version = 1, last_run_date = '', timezone = 'America/Toronto'`);
@@ -254,5 +257,94 @@ describe("birthday worker persistence", () => {
     } finally {
       delete process.env.UA_BIRTHDAY_LIVE;
     }
+  });
+
+  it("retries a temporary rejection once, flags an invalid email, and does not resend an uncertain result", async () => {
+    await reset();
+    await sql.query("insert into contacts (advisor_id, full_name, email, tags, birthday) values (1, 'Jordan Example', 'jordan.example@example.invalid', '', '1990-11-20'), (1, 'Bad Address', 'not-an-email', '', '1990-11-20')");
+    mode = "fail-jordan";
+    const now = new Date("2026-11-20T14:00:00.000Z");
+    const rejected = await executeBirthdayJob(sql, { now, deliver, advisorId: 1 });
+    assert.equal(rejected.providerCalls, 2);
+    assert.equal(calls.filter((name) => name === "Jordan Example").length, 1);
+    assert.equal(calls.includes("Bad Address"), false);
+    assert.match(cards[0], /Happy birthday, /);
+    const temporary = await sql.query<{ status: string; detail: string }>("select status, detail from birthday_claims where contact_id = (select id::text from contacts where full_name = 'Jordan Example')");
+    assert.equal(temporary[0].status, "failed");
+    assert.equal(deliveryStatusLabel(temporary[0].status), "failed");
+    assert.match(temporary[0].detail, /rejected before the provider accepted/);
+    calls.length = 0;
+    mode = "ok";
+    const retried = await executeBirthdayJob(sql, { now, deliver, advisorId: 1 });
+    assert.equal(retried.providerCalls, 1);
+    assert.deepEqual(calls, ["Jordan Example"]);
+    const accepted = await sql.query<{ status: string }>("select status from birthday_claims where contact_id = (select id::text from contacts where full_name = 'Jordan Example')");
+    assert.equal(accepted[0].status, "accepted");
+    assert.equal(deliveryStatusLabel(accepted[0].status), "provider-accepted");
+    const invalid = await sql.query<{ status: string; detail: string }>("select status, detail from birthday_claims where contact_id = (select id::text from contacts where full_name = 'Bad Address')");
+    assert.equal(invalid[0].status, "failed");
+    assert.match(invalid[0].detail, /invalid email; flagged for correction/);
+    calls.length = 0;
+    const stayed = await executeBirthdayJob(sql, { now, deliver, advisorId: 1 });
+    assert.equal(stayed.providerCalls, 0);
+    assert.equal(calls.includes("Bad Address"), false);
+
+    await reset();
+    mode = "unknown";
+    await executeBirthdayJob(sql, { now, deliver, advisorId: 1 });
+    calls.length = 0;
+    const uncertain = await executeBirthdayJob(sql, {
+      now,
+      deliver,
+      advisorId: 1,
+      lookup: async () => ({ status: "unknown", providerId: "mock-timeout", detail: "still unknown" }),
+    });
+    assert.equal(uncertain.providerCalls, 0);
+    assert.equal(calls.length, 0);
+    const review = await sql.query<{ status: string; detail: string }>("select status, detail from birthday_claims where advisor_id = 1");
+    assert.equal(review[0].status, "unknown");
+    assert.equal(deliveryStatusLabel(review[0].status), "uncertain");
+    assert.match(review[0].detail, /flagged for review/);
+    const resolved = await executeBirthdayJob(sql, {
+      now,
+      deliver,
+      advisorId: 1,
+      lookup: async () => ({ status: "delivered", providerId: "mock-timeout", detail: "provider later confirmed delivery" }),
+    });
+    assert.equal(resolved.providerCalls, 0);
+    const delivered = await sql.query<{ status: string }>("select status from birthday_claims where advisor_id = 1");
+    assert.equal(delivered[0].status, "delivered");
+    assert.equal(deliveryStatusLabel(delivered[0].status), "delivered");
+  });
+
+  it("submits one card for simultaneous runs and keeps a manual send from being sent again", async () => {
+    await reset();
+    const now = new Date("2026-11-20T14:00:00.000Z");
+    const casey = await sql.query<{ id: number }>("select id from contacts where full_name = 'Casey Sample'");
+    await sql.query(
+      `insert into birthday_claims (claim_key, advisor_id, contact_id, occasion_year, status, provider_id, detail)
+       values ($1, 1, $2, '2026', 'accepted', 'manual', 'card:Birthday Wishes')`,
+      [claimKey(1, String(casey[0].id), "2026"), String(casey[0].id)],
+    );
+    const manual = await executeBirthdayJob(sql, { now, deliver, advisorId: 1 });
+    assert.equal(manual.providerCalls, 0);
+    assert.equal(calls.length, 0);
+    await sql.query("delete from birthday_claims");
+    await sql.query("update birthday_settings set last_run_date = '' where advisor_id = 1");
+    const [first, second] = await Promise.all([
+      executeBirthdayJob(sql, { now, deliver, advisorId: 1 }),
+      executeBirthdayJob(sql, { now, deliver, advisorId: 1 }),
+    ]);
+    assert.equal(first.providerCalls + second.providerCalls, 1);
+    const stored = await sql.query<{ status: string }>("select status from birthday_claims where advisor_id = 1");
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].status, "accepted");
+    calls.length = 0;
+    const afterRestart = await executeBirthdayJob(sql, { now, deliver, advisorId: 1 });
+    assert.equal(afterRestart.providerCalls, 0);
+    assert.equal(calls.length, 0);
+    const still = await sql.query<{ status: string }>("select status from birthday_claims where advisor_id = 1");
+    assert.equal(still[0].status, "accepted");
+    assert.equal(deliveryStatusLabel("claimed"), "pending");
   });
 });
