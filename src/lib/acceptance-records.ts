@@ -63,11 +63,6 @@ export async function ensureAcceptanceRecords(advisorId: number) {
     const found = await sql`select id, email from contacts where advisor_id = ${advisorId} and full_name = ${name} limit 1`;
     if (!found[0]) {
       await sql`insert into contacts (advisor_id, full_name, email, phone, tags) values (${advisorId}, ${name}, ${email}, '', ${tags})`;
-      continue;
-    }
-    const saved = String(found[0].email || "").trim();
-    if (!saved && email) {
-      await sql`update contacts set email = ${email} where id = ${Number(found[0].id)} and advisor_id = ${advisorId} and email = ${""}`;
     }
   }
   await sql.query(`create table if not exists useful_links (
