@@ -191,10 +191,18 @@ export function asksBirthdayAutomation(text: string) {
   return /\b(?:automation|automatic|scheduled run|birthday)\b/i.test(tidy);
 }
 
+/** “Run the same birthday check again through the staging test facility.” It does not email. */
+export function asksBirthdayTestRun(text: string) {
+  const tidy = tidyHeard(text);
+  if (asksBirthdaySettings(tidy) || asksBirthdayStatus(tidy) || asksBirthdayAutomation(tidy)) return false;
+  if (!/\b(?:birthday|check)\b/i.test(tidy)) return false;
+  return /\b(?:run|again|staging|facility)\b/i.test(tidy);
+}
+
 /** “Show me the birthday cards in the library” lists designs. It does not name a person. */
 export function asksCardLibrary(text: string) {
   const tidy = tidyHeard(text);
-  if (asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksSendRecord(tidy)) return false;
+  if (asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksSendRecord(tidy)) return false;
   if (!/\bcards?\b/i.test(tidy)) return false;
   if (namedPeople(tidy).length) return false;
   if (/\b(?:send|email|mail)\b/i.test(withoutNegatedDelivery(tidy))) return false;
@@ -225,7 +233,7 @@ export function explicitCardEmail(text: string) {
 }
 
 export function contactPhrase(text: string) {
-  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text) || asksSendRecord(text) || asksBirthdayStatus(text) || asksBirthdaySettings(text) || asksBirthdayAutomation(text)) return "";
+  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text) || asksSendRecord(text) || asksBirthdayStatus(text) || asksBirthdaySettings(text) || asksBirthdayAutomation(text) || asksBirthdayTestRun(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);
@@ -575,7 +583,7 @@ export function heardCommand(heard: HeardJob) {
 }
 
 export function rewriteAllowed(original: string, rewrite: string) {
-  if (isOnboardingDemo(original) || isPronounShorten(original) || asksSendRecord(original) || asksBirthdayStatus(original) || asksBirthdaySettings(original) || asksBirthdayAutomation(original)) return false;
+  if (isOnboardingDemo(original) || isPronounShorten(original) || asksSendRecord(original) || asksBirthdayStatus(original) || asksBirthdaySettings(original) || asksBirthdayAutomation(original) || asksBirthdayTestRun(original)) return false;
   const parts = splitSecretaryTasks(original);
   if (parts.length > 1) {
     const wanted = parts.map((part) => taskKind(part)).filter(Boolean);
@@ -601,7 +609,7 @@ export function grokMayRewrite(text: string) {
   const tidy = tidyHeard(text);
   if (!tidy) return false;
   if (asksToShowRecentLetter(tidy)) return false;
-  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy)) return false;
+  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy)) return false;
   if (askedSavedLetterName(tidy)) return false;
   if (isNewsletterAsk(tidy)) return false;
   if (isEletterAsk(tidy) && eletterFromRequest(tidy)?.body) return false;
@@ -643,7 +651,7 @@ export function deskKeepsTurn(text: string, lastAssistant = "") {
   const tidy = tidyHeard(text);
   const last = String(lastAssistant || "");
   if (!tidy) return false;
-  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy)) return true;
+  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy)) return true;
   if (isTextEdit(tidy) || isRevisionAsk(tidy) || asksForPlan(tidy) || asksToResume(tidy) || blocksLookup(tidy)) return false;
   const askingCard = /which e-card should i send/i.test(last)
     || (/did you mean\b/i.test(last) && /\bcard\b/i.test(last))
