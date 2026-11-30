@@ -19,6 +19,15 @@ export function tidyHeard(text: string) {
     .trim();
 }
 
+/** “Was that card sent? Show me the send record.” asks for the record. It does not send. */
+export function asksSendRecord(text: string) {
+  const tidy = tidyHeard(text);
+  if (/\bsend record\b/i.test(tidy)) return true;
+  if (/\b(?:was|were)\b/i.test(tidy) && /\bsent\b/i.test(tidy)) return true;
+  if (/\bdid you send\b/i.test(tidy)) return true;
+  return /\bshow\b/i.test(tidy) && /\b(?:record|history)\b/i.test(tidy) && /\b(?:card|letter|newsletter|campaign|mail|email|sent)\b/i.test(tidy);
+}
+
 function writtenCard(tidy: string) {
   return /\b(?:e-?cards?|greeting\s+cards?)\b/i.test(tidy) || (/\bcards?\b/i.test(tidy) && /\b(?:send|give|mail)\b/i.test(tidy));
 }
@@ -36,6 +45,7 @@ function occasionCard(tidy: string) {
 
 export function isCardAsk(text: string) {
   const tidy = tidyHeard(text);
+  if (asksSendRecord(tidy)) return false;
   if (ordinaryBlocked(tidy)) return false;
   if (writtenCard(tidy)) return true;
   if (/\bgreeting\b/i.test(tidy) && /\b(?:for|to)\b/i.test(tidy)) return true;
@@ -171,7 +181,7 @@ export function explicitCardEmail(text: string) {
 }
 
 export function contactPhrase(text: string) {
-  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text)) return "";
+  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text) || asksSendRecord(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);
@@ -547,6 +557,7 @@ export function grokMayRewrite(text: string) {
   const tidy = tidyHeard(text);
   if (!tidy) return false;
   if (asksToShowRecentLetter(tidy)) return false;
+  if (asksSendRecord(tidy)) return false;
   if (askedSavedLetterName(tidy)) return false;
   if (isNewsletterAsk(tidy)) return false;
   if (isEletterAsk(tidy) && eletterFromRequest(tidy)?.body) return false;
