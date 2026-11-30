@@ -1,4 +1,4 @@
-import { agreesToSendCard, asksBirthdayAutomation, asksBirthdaySettings, asksBirthdayStatus, asksBirthdayTestRun, asksForPlan, asksManualBirthdaySend, asksSendRecord, asksToComposeEmail, asksToResume, blocksLookup, isBareRefusal, isCalendarAsk, isNewsletterHold, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, recipientAfterDirection, taskKind, tidyHeard } from "./advisor-intent.ts";
+import { agreesToSendCard, asksBirthdayAutomation, asksBirthdaySettings, asksBirthdayStatus, asksBirthdayTestRun, asksContactEligibilityTest, asksForPlan, asksManualBirthdaySend, asksSendRecord, asksToComposeEmail, asksToResume, blocksLookup, isBareRefusal, isCalendarAsk, isNewsletterHold, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, recipientAfterDirection, taskKind, tidyHeard } from "./advisor-intent.ts";
 import { contentHoldKind } from "./workspace-policy.ts";
 import { refersToAppointment } from "./calendar-span.ts";
 import { isTimeAgreement } from "./meeting-time.ts";
@@ -39,7 +39,7 @@ export function orchestrationControl(text: string): OrchestrationControl {
   const confirm = agreeing(tidy) && !cancelling && !namedCancel;
   const followUp = !hold && refersToAppointment(tidy) && !isCalendarAsk(tidy);
   const deskJob = Boolean(taskKind(tidy));
-  const savedRead = asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksManualBirthdaySend(tidy) || asksBirthdayStatus(tidy) || asksSendRecord(tidy);
+  const savedRead = asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksManualBirthdaySend(tidy) || asksContactEligibilityTest(tidy) || asksBirthdayStatus(tidy) || asksSendRecord(tidy);
   const desk = savedRead || (!editing && !confirm && !cancelling && !namedCancel && !followUp && deskJob);
   const prohibit = blocksLookup(tidy);
   return {
