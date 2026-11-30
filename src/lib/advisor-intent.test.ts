@@ -43,6 +43,8 @@ describe("misheard advisor commands", () => {
     assert.equal(asksCardLibrary(settings), false);
     assert.equal(grokMayRewrite(settings), false);
     assert.equal(deskKeepsTurn(settings), true);
+    assert.equal(orchestrationControl(settings).conversational, false);
+    assert.equal(orchestrationControl(settings).desk, true);
     assert.equal(contactPhrase(settings), "");
     assert.equal(asksBirthdaySettings("send birthday cards to all who have birthday today"), false);
     assert.equal(asksBirthdayStatus("send birthday cards to all who have birthday today"), false);

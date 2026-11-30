@@ -1,4 +1,4 @@
-import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, blocksLookup, isBareRefusal, isCalendarAsk, isNewsletterHold, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, recipientAfterDirection, taskKind, tidyHeard } from "./advisor-intent.ts";
+import { agreesToSendCard, asksBirthdaySettings, asksBirthdayStatus, asksForPlan, asksSendRecord, asksToComposeEmail, asksToResume, blocksLookup, isBareRefusal, isCalendarAsk, isNewsletterHold, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, recipientAfterDirection, taskKind, tidyHeard } from "./advisor-intent.ts";
 import { contentHoldKind } from "./workspace-policy.ts";
 import { refersToAppointment } from "./calendar-span.ts";
 import { isTimeAgreement } from "./meeting-time.ts";
@@ -39,7 +39,8 @@ export function orchestrationControl(text: string): OrchestrationControl {
   const confirm = agreeing(tidy) && !cancelling && !namedCancel;
   const followUp = !hold && refersToAppointment(tidy) && !isCalendarAsk(tidy);
   const deskJob = Boolean(taskKind(tidy));
-  const desk = !editing && !confirm && !cancelling && !namedCancel && !followUp && deskJob;
+  const savedRead = asksBirthdaySettings(tidy) || asksBirthdayStatus(tidy) || asksSendRecord(tidy);
+  const desk = savedRead || (!editing && !confirm && !cancelling && !namedCancel && !followUp && deskJob);
   const prohibit = blocksLookup(tidy);
   return {
     blockLookups: prohibit || ((editing || followUp) && !isCalendarAsk(tidy)),

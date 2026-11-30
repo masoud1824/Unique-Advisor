@@ -4552,6 +4552,13 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
       command = deskCommandAfterGrok(command, heard ? heardCommand(heard) || "" : "");
     }
     const control = orchestrationControl(command);
+    if (asksBirthdaySettings(command) || asksBirthdaySettings(latest.content) || asksBirthdayStatus(command) || asksBirthdayStatus(latest.content) || asksSendRecord(command) || asksSendRecord(latest.content)) {
+      const kept = await directAdvisorCommand(gate.row.id, data.slug || "", data.code || "", chatId, command, onDelta, preferredNewsletter);
+      if (kept) {
+        handled = "fixed";
+        return kept;
+      }
+    }
     if (asksLibraryConversation(command) || asksLibraryConversation(latest.content)) {
       await discardPreviewActions(gate.row.id, true);
       const reply = await performLibraryTurn(sql, gate.row.id, asksLibraryConversation(command) ? command : latest.content);
