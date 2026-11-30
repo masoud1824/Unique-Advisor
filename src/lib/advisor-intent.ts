@@ -151,10 +151,15 @@ export function asksTodaysBirthdayCards(text: string) {
 /** “Show today’s birthdays and whether each birthday card has been sent.” It does not send. */
 export function asksBirthdayStatus(text: string) {
   const tidy = tidyHeard(text);
-  if (!/\bbirthday/i.test(tidy) || !/\btoday/i.test(tidy)) return false;
+  if (!/\bbirthday/i.test(tidy) || !/\b(?:today|yesterday)\b/i.test(tidy)) return false;
   if (namedPeople(tidy).length) return false;
   if (/\b(?:send|email|mail)\b/i.test(withoutNegatedDelivery(tidy))) return false;
   return /\b(?:show|list|whether|sent|status|who|whose)\b/i.test(tidy);
+}
+
+export function birthdayStatusWhen(text: string): "yesterday" | "today" | "" {
+  if (!asksBirthdayStatus(text)) return "";
+  return /\byesterday\b/i.test(tidyHeard(text)) ? "yesterday" : "today";
 }
 
 /** “Show me the birthday cards in the library” lists designs. It does not name a person. */

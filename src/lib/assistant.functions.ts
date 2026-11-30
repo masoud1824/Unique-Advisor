@@ -9,7 +9,7 @@ import { SIGNATURE_TEST } from "@/lib/signature-test-preview";
 import { asksForTestSignature, approvesExactPreview, signaturePreviewPayload, signaturePreviewWaiting } from "@/lib/signature-conversation";
 import { namedService, chooseSignatureWorkflow } from "@/lib/signature-workflow";
 import { modelContext, orchestrationControl, previewApprovalDecision } from "@/lib/orchestration";
-import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, shapedThankYou, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, asksCardLibrary, asksBirthdayStatus, asksDifferentCard, asksSendRecord, explicitCardEmail, isThankYouToneEdit, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
+import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, assistantChatTitle, audienceChoiceReply, batchAwaitingYes, blockedRecipientReply, blocksLookup, campaignAudience, campaignAwaitingYes, campaignConfirmLine, campaignIntervalDays, campaignStepWait, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardMessageReplacement, cardSentLine, cardTitleHint, contactPhrase, coordinatedAudience, decideTurn, declinesCard, deskCommandAfterGrok, deskKeepsTurn, earlierDraftReply, editListedText, eletterAwaitingYes, eletterConfirmLine, eletterFromRequest, eletterRecipient, eletterRecipients, askedSavedLetterName, chooseSavedEletter, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, greetingDraft, shapedThankYou, heardCommand, holdsDelivery, isBareRefusal, isCalendarAsk, isCampaignAsk, isCampaignTimingEdit, isCardAsk, asksCardLibrary, asksBirthdayStatus, birthdayStatusWhen, asksDifferentCard, asksSendRecord, explicitCardEmail, isThankYouToneEdit, isCardMessageEdit, isCancellation, isEletterAsk, isFileAsk, isFormAsk, isClientFileAsk, isInboxAsk, isLetterParagraphEdit, recentLetterToShow, isSignatureAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterAsk, isNewsletterArchiveAsk, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isNewsletterDelivery, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, isZoomAsk, keepCardCorrection, looksLikeInstruction, matchCardByName, namedPreviewRecipient, namedPreviewRecipients, newsletterArticle, newsletterArchiveTopics, addedArticleTopic, suppliedArticle, newsletterMoveTarget, newsletterArticleTarget, reviseSectionBody, firstSentences, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterSentLine, newsletterTitle, newsletterTopics, onboardingDraft, parseHeardJob, pendingQuestion, recipientAfterDirection, replacesWithBookingRefusal, resolveCardCorrection, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, shouldIgnorePending, splitSecretaryTasks, summaryMentionsPerson, taskHeading, pieceChange, editedPiece, adjustPieceText, nextTemplate, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, yesApplies } from "@/lib/advisor-intent";
 import { assistantHistoryMessage, readCompletionMessage, takeSentences } from "@/lib/voice-stream";
 import { assistantClock, isTimeAgreement } from "@/lib/meeting-time";
 import { appointmentGrounding, calendarListingFromThread, calendarSpan, isCalendarListing, presentCalendar, refersToAppointment, type CalendarRecord } from "@/lib/calendar-span";
@@ -22,7 +22,7 @@ import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistant
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
 import { CARDS, personalize } from "@/lib/catalog";
 import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard } from "@/lib/birthday-desk";
-import { birthdayCardsToSend, birthdayRequestReply, claimKey, todaysBirthdayReport, type BirthdayPerson } from "@/lib/birthday-job";
+import { birthdayCardsToSend, birthdayRequestReply, claimKey, personHasBirthday, yesterday, zonedParts, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
 import { factsFromResponse, publicAssistantError, type ProviderCall } from "@/lib/assistant-diagnostics";
 import { getSql } from "@/lib/db";
@@ -2722,7 +2722,7 @@ async function keepOnlyPending(advisorId: number, kind: string, actionId: number
   await ensureLinkTables();
   await (await getSql())`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and kind = ${kind} and status = 'pending' and id <> ${actionId}`;
 }
-async function birthdayStatusReply(advisorId: number) {
+async function birthdayStatusReply(advisorId: number, when: "yesterday" | "today" = "today") {
   const sql = await getSql();
   const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
   const desk = await readBirthdayDesk({ query }, advisorId);
@@ -2734,8 +2734,12 @@ async function birthdayStatusReply(advisorId: number) {
     birthday: String(row.birthday || ""),
     unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
   }));
-  const report = todaysBirthdayReport({ advisorId, people, claims: [], now: new Date(), timeZone: desk.timezone, feb29: desk.feb29 });
-  if (!report.people.length) return "Nobody in your contacts has a birthday today. Nothing was sent.";
+  const local = zonedParts(new Date(), desk.timezone || "America/Toronto");
+  const date = when === "yesterday" ? yesterday(local.date) : local.date;
+  const [year, month, day] = date.split("-");
+  const due = people.filter((person) => personHasBirthday(person, { year, month, day, hour: "12", minute: "00", date }, desk.feb29));
+  const label = when === "yesterday" ? "Yesterday's birthdays" : "Today's birthdays";
+  if (!due.length) return when === "yesterday" ? "Nobody in your contacts had a birthday yesterday. Nothing was sent." : "Nobody in your contacts has a birthday today. Nothing was sent.";
   const cards = birthdayCardPool(await cardsForAdvisor(advisorId));
   const titles = [...new Set(cards.map((card) => card.title.trim()).filter(Boolean))];
   let mailed: Array<Record<string, unknown>> = [];
@@ -2744,12 +2748,11 @@ async function birthdayStatusReply(advisorId: number) {
   } catch {
     mailed = [];
   }
-  const lines = report.people.map((person) => {
+  const lines = due.map((person) => {
     const mine = mailed.filter((row) => {
       const name = String(row.contact_name || "").trim().toLowerCase();
       const email = String(row.contact_email || "").trim().toLowerCase();
-      const saved = people.find((item) => item.contactId === person.contactId);
-      return name === person.name.trim().toLowerCase() || (email && saved?.email.toLowerCase() === email);
+      return name === person.name.trim().toLowerCase() || (email && person.email.toLowerCase() === email);
     });
     const bits = (titles.length ? titles : ["Birthday card"]).map((title) => {
       const sent = mine.some((row) => String(row.title || "").trim().toLowerCase() === title.toLowerCase());
@@ -2757,7 +2760,7 @@ async function birthdayStatusReply(advisorId: number) {
     });
     return `${person.name}\n${bits.join("\n")}`;
   });
-  return `Today's birthdays:\n\n${lines.join("\n\n")}\n\nThis did not send a card.`;
+  return `${label}:\n\n${lines.join("\n\n")}\n\nThis did not send a card.`;
 }
 async function todaysBirthdayChatReply(advisorId: number) {
   try {
@@ -3208,7 +3211,7 @@ async function fulfillSecretary(advisorId: number, slug: string, code: string, t
       previewImage: ""
     }]);
   }
-  if (asksBirthdayStatus(tidy)) return preparedWork(await birthdayStatusReply(advisorId));
+  if (asksBirthdayStatus(tidy)) return preparedWork(await birthdayStatusReply(advisorId, birthdayStatusWhen(tidy) || "today"));
   if (asksSendRecord(tidy)) return preparedWork(await cardSendRecord(advisorId));
   if (await wantsCard(advisorId, tidy)) {
     const testTo = explicitCardEmail(tidy);
@@ -3569,7 +3572,7 @@ async function earlierThankYouRecipient(advisorId: number, lastAssistant: string
   return "";
 }
 async function holdCard(advisorId: number, slug: string, code: string, text: string, lastAssistant = "") {
-  if (asksBirthdayStatus(text)) return { reply: await birthdayStatusReply(advisorId), actions: [] as DeskAction[] };
+  if (asksBirthdayStatus(text)) return { reply: await birthdayStatusReply(advisorId, birthdayStatusWhen(text) || "today"), actions: [] as DeskAction[] };
   const correction = resolveCardCorrection(text);
   if (correction?.kind === "ambiguous" || correction?.kind === "cancelled") {
     return { reply: correction.reply, actions: [] as DeskAction[] };
@@ -3919,7 +3922,7 @@ async function directAdvisorCommand(advisorId: number, slug: string, code: strin
   const command = prepareDeskCommand(text);
   const tidy = tidyHeard(command);
   if (asksSendRecord(command) || asksSendRecord(text)) return replyWith(advisorId, chatId, await cardSendRecord(advisorId), onDelta);
-  if (asksBirthdayStatus(command) || asksBirthdayStatus(text)) return replyWith(advisorId, chatId, await birthdayStatusReply(advisorId), onDelta);
+  if (asksBirthdayStatus(command) || asksBirthdayStatus(text)) return replyWith(advisorId, chatId, await birthdayStatusReply(advisorId, birthdayStatusWhen(command) || birthdayStatusWhen(text) || "today"), onDelta);
   const thread = await advisorThread(advisorId, chatId);
   const lastAssistant = [...thread].reverse().find((turn) => turn.role === "assistant")?.content || "";
   if (isFormWebAgreement(tidy, lastAssistant)) {
