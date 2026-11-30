@@ -223,7 +223,14 @@ export function asksDeliverySimulation(text: string) {
   return /\b(?:failed|uncertain|unknown)\b/i.test(tidy);
 }
 
-/** “Show me the birthday cards in the library” lists designs. It does not name a person. */
+/** “Show me the birthday cards. Select one for Avery Sample. Do not send.” Lists the cards, then one preview. */
+export function asksCardAndRecipient(text: string) {
+  const tidy = tidyHeard(text);
+  if (!/\bcards?\b/i.test(tidy)) return false;
+  if (!/\b(?:show|select|existing)\b/i.test(tidy)) return false;
+  if (!namedPeople(tidy).length) return false;
+  return holdsDelivery(tidy) || /\brecipient\b/i.test(tidy);
+}
 export function asksCardLibrary(text: string) {
   const tidy = tidyHeard(text);
   if (asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksSendRecord(tidy)) return false;
