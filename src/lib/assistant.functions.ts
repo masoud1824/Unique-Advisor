@@ -602,6 +602,18 @@ async function cardsForAdvisor(advisorId: number) {
     ...shared.filter((row) => !hiddenIds.has(`shared-${row.id}`)).map((row) => ({ id: `shared-${row.id}`, title: row.name, message: row.body, image: `/api/platform-cards/${row.id}?v=2` }))
   ];
 }
+function visibleAdvisorCards<T extends { id?: string; title: string; message: string; image?: string }>(cards: T[]) {
+  const stockOrShared = cards.filter((card) => !String(card.id || "").startsWith("saved-"));
+  const saved = cards.filter((card) => String(card.id || "").startsWith("saved-"));
+  const covered = new Set(stockOrShared.map((card) => card.title.trim().toLowerCase()));
+  const merged = stockOrShared.map((card) => {
+    const copy = saved.find((item) => item.title.trim().toLowerCase() === card.title.trim().toLowerCase());
+    if (!copy) return card;
+    return { ...card, message: String(copy.message || card.message), image: String(copy.image || card.image) };
+  });
+  const own = saved.filter((card) => !covered.has(card.title.trim().toLowerCase()));
+  return [...merged, ...own];
+}
 function escapePreview(value: string) {
   const amp = "&amp;";
   const lt = "&lt;";
@@ -3731,14 +3743,14 @@ async function holdCard(advisorId: number, slug: string, code: string, text: str
   if (asksCardLibrary(text)) {
     const cards = await cardsForAdvisor(advisorId);
     const birthday = /\bbirthday\b/i.test(text);
-    const pool = birthday ? birthdayCardPool(cards) : cards;
+    const pool = birthday ? birthdayCardPool(visibleAdvisorCards(cards)) : visibleAdvisorCards(cards);
     if (!pool.length) return { reply: birthday ? "There is no birthday card in the card library. Nothing was sent." : "There are no cards in the card library. Nothing was sent.", actions: [] as DeskAction[] };
     const lines = pool.map((card, index) => `${index + 1}. ${String(card.image || "").startsWith("/api/") ? `${card.title} (saved picture)` : card.title}`).join("\n");
     return { reply: `${birthday ? "Birthday cards" : "Cards"} in the library:\n\n${lines}\n\nNothing was sent.`, actions: [] as DeskAction[] };
   }
   if (asksCardAndRecipient(text)) {
     const cards = await cardsForAdvisor(advisorId);
-    const pool = /\bbirthday\b/i.test(text) ? birthdayCardPool(cards) : cards;
+    const pool = /\bbirthday\b/i.test(text) ? birthdayCardPool(visibleAdvisorCards(cards)) : visibleAdvisorCards(cards);
     const asked = namedPreviewRecipients(text)[0] || "";
     if (!pool.length) return { reply: "There is no birthday card in the card library. Nothing was sent.", actions: [] as DeskAction[] };
     if (!asked) return { reply: "Which contact should I show the card for? Nothing was sent.", actions: [] as DeskAction[] };
