@@ -65,6 +65,10 @@ export function NewsletterDesk({
     logoSrc,
   });
 
+  function showIssue() {
+    window.setTimeout(() => issueRef.current?.scrollIntoView({ block: "nearest" }), 0);
+  }
+
   useEffect(() => {
     void listTemplates().then((rows: any[]) => setShared(rows.filter((row) => row.kind === "letter")));
   }, [desk.slug]);
@@ -141,7 +145,7 @@ export function NewsletterDesk({
 
   return (
     <div className="flex flex-col">
-      <section className={`ua-panel p-6${editorOpen ? " order-2" : ""}`}>
+      <section className="ua-panel p-6">
         <div className="mb-4 flex flex-wrap gap-2">
           <button type="button" className="ua-btn" onClick={() => setLibraryOpen((value) => !value)}>{libraryOpen ? "Close article library" : "Article library"}</button>
           <button type="button" className="ua-btn" onClick={() => {
@@ -152,7 +156,7 @@ export function NewsletterDesk({
             setStories(blank.articles.map(story));
             setEditorOpen(true);
             setLibraryOpen(false);
-            window.setTimeout(() => issueRef.current?.scrollIntoView({ block: "start" }), 0);
+            showIssue();
           }}>Create newsletter</button>
         </div>
         {libraryOpen && (
@@ -174,7 +178,7 @@ export function NewsletterDesk({
                 return [...current, story(article)];
               });
               ping(`Added “${article.title}” to this newsletter.`);
-              window.setTimeout(() => issueRef.current?.scrollIntoView({ block: "start" }), 0);
+              showIssue();
             }}
           />
         )}
@@ -209,7 +213,7 @@ export function NewsletterDesk({
             <p className="text-sm font-semibold">Saved newsletters</p>
             {desk.letters.filter((letter) => !isEletterPack(letter.body)).map((letter) => (
               <div key={letter.id} className="flex items-center gap-2">
-                <button type="button" className="ua-btn-line" style={{ flex: "1 1 auto", textAlign: "left" }} onClick={() => { setOpenId(letter.id); setEditorOpen(true); loadPlain(letter.title, letter.subject, letter.body); }}>
+                <button type="button" className="ua-btn-line" style={{ flex: "1 1 auto", textAlign: "left" }} onClick={() => { setOpenId(letter.id); setEditorOpen(true); loadPlain(letter.title, letter.subject, letter.body); showIssue(); }}>
                   {letter.title}
                 </button>
                 <button
@@ -231,7 +235,7 @@ export function NewsletterDesk({
           </div>
         )}
       </section>
-      {editorOpen && <section ref={issueRef} className="ua-panel order-1 p-6">
+      {editorOpen && <section ref={issueRef} className="ua-panel mt-6 p-6">
         <h2 className="mb-4 text-lg font-semibold">{issue.title.trim() || (openId ? "This issue" : "New newsletter")}</h2>
         <label className="mb-3 grid gap-1 text-sm font-semibold">
           Word in the header
@@ -287,7 +291,7 @@ export function NewsletterDesk({
           Save newsletter
         </button>
       </section>}
-      {editorOpen && <section className="ua-panel order-1 mt-6 p-6">
+      {editorOpen && <section className="ua-panel mt-6 p-6">
         <h2 className="mb-3 text-lg font-semibold">Preview</h2>
         <p className="mb-3 text-sm font-semibold">{issue.title}</p>
         <iframe
