@@ -11,8 +11,20 @@ import { LETTERS as letterStarters } from "../catalog.ts";
 import { DRIP_INTERVALS } from "../drips.ts";
 import { ELETTER_DESIGNS, eletterDesignName, letterOnTemplate, plainEletter, renderEletter, type EletterDesign } from "../eletter.ts";
 import { emptySocial } from "../newsletter.ts";
+import { websiteButtonHtml } from "../advisor-website.ts";
 
-export type WrittenSection = { title: string; body: string };
+export type AdvisorBrand = {
+  photo: string;
+  photoOnCard: boolean;
+  photoOnNewsletter: boolean;
+  photoOnLetter: boolean;
+  name: string;
+  title: string;
+  phone: string;
+  email: string;
+  company: string;
+  website: string;
+};
 
 export type WrittenDraft = {
   title: string;
@@ -68,7 +80,7 @@ export type WrittenPorts = {
   listUsefulLinks?(): Promise<string>;
   searchWeb?(query: string): Promise<string>;
   readService?(kind: string): Promise<string>;
-  brand?(): Promise<{ photo: string; photoOnCard: boolean; photoOnNewsletter: boolean; photoOnLetter: boolean; name: string }>;
+  brand?(): Promise<AdvisorBrand>;
   getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
   recordPreview?(preview: WrittenPreview, payload: Record<string, unknown>): Promise<number>;
 };
@@ -625,7 +637,7 @@ export async function describeTemplates(ports: WrittenPorts, kind = "") {
   return `${blocks.join("\n\n")}\n\nNothing was sent.`;
 }
 
-function letterPreview(letter: WrittenLetter, logoSrc = ""): WrittenPreview {
+function letterPreview(letter: WrittenLetter, logoSrc = "", advisor?: AdvisorBrand): WrittenPreview {
   const design = (ELETTER_DESIGNS.some((item) => item.id === letter.design) ? letter.design : "plum") as EletterDesign;
   const packed = letterOnTemplate({ template: null, design, title: letter.title || "A letter", body: letter.body, who: letter.recipient });
   const preview = `${eletterDesignName(design)}\nTo: ${letter.recipient}\n\n${plainEletter(packed)}`;
@@ -637,7 +649,14 @@ function letterPreview(letter: WrittenLetter, logoSrc = ""): WrittenPreview {
     preview,
     previewHtml: renderEletter({
       letter: { ...packed, social: emptySocial() },
-      contact: { name: letter.recipient, title: "", phone: "", email: "", place: "", website: "" },
+      contact: {
+        name: advisor?.name || "",
+        title: advisor?.title || "",
+        phone: advisor?.phone || "",
+        email: advisor?.email || "",
+        place: advisor?.company || "",
+        website: advisor?.website || "",
+      },
       logoSrc,
       mode: "preview",
     }),
@@ -652,17 +671,28 @@ function escapePreview(value: string) {
   return String(value || "").replace(/&/g, amp).replace(/</g, lt).replace(/>/g, gt).replace(/"/g, quot);
 }
 
-export function cardTemplateHtml(input: { title: string; message: string; image?: string; photo?: string }) {
+export function cardTemplateHtml(input: { title: string; message: string; image?: string; photo?: string; advisor?: Partial<AdvisorBrand> }) {
   const image = String(input.image || "");
   const photo = String(input.photo || "");
+  const advisor = input.advisor;
   const art = image.startsWith("/") || image.startsWith("data:image/") || image.startsWith("https://")
     ? `<img src="${escapePreview(image)}" alt="" style="display:block;width:100%;max-width:640px;height:auto;border:0">`
     : "";
   const portrait = photo.startsWith("/") || photo.startsWith("data:image/") || photo.startsWith("https://")
     ? `<img src="${escapePreview(photo)}" alt="" style="display:block;width:96px;height:96px;object-fit:cover;border-radius:8px;border:0">`
     : "";
+  const lines = [advisor?.title, advisor?.company, advisor?.phone, advisor?.email].map((line) => String(line || "").trim()).filter(Boolean);
+  const site = String(advisor?.website || "").trim();
+  const button = site ? websiteButtonHtml(site) : "";
+  const name = String(advisor?.name || "").trim();
+  const details = name || lines.length || button
+    ? `<div style="font-family:Georgia,serif;font-size:14px;line-height:1.5;color:#1a1916">${name ? `<strong>${escapePreview(name)}</strong><br>` : ""}${lines.map((line) => escapePreview(line)).join("<br>")}${button}</div>`
+    : "";
+  const footer = portrait || details
+    ? `<tr><td style="padding:8px 24px 22px;border-top:1px solid #e1e8ef"><table role="presentation"><tr>${portrait ? `<td style="padding-right:16px;vertical-align:middle">${portrait}</td>` : ""}<td style="vertical-align:middle">${details}</td></tr></table></td></tr>`
+    : "";
   const note = escapePreview(input.message).replace(/\n/g, "<br>");
-  return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${art}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr>${portrait ? `<tr><td style="padding:8px 24px 22px">${portrait}</td></tr>` : ""}</table></td></tr></table></body></html>`;
+  return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${art}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr>${footer}</table></td></tr></table></body></html>`;
 }
 
 async function publishPreview(ports: WrittenPorts, preview: WrittenPreview, payload: Record<string, unknown>) {
@@ -767,11 +797,18 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const shown = await ports.previewCard(picked.title, person.name);
     if (!shown.ok) return { text: shown.error };
     const card = cards.find((item) => item.title === picked.title);
+    const advisor = ports.brand ? await ports.brand() : undefined;
     const preview = {
       ...shown.preview,
       kind: "card-preview",
       summary: `${picked.title} · ${person.name} · not for sending`,
-      previewHtml: cardTemplateHtml({ title: picked.title, message: shown.preview.preview, image: card?.image, photo: await portraitFor(ports, "card") }),
+      previewHtml: cardTemplateHtml({
+        title: picked.title,
+        message: shown.preview.preview,
+        image: card?.image,
+        photo: advisor && advisor.photoOnCard !== false ? advisor.photo : "",
+        advisor,
+      }),
       previewImage: card?.image || "",
     };
     const stored = await publishPreview(ports, preview, { title: picked.title, message: shown.preview.preview, image: card?.image || "", recipient: person.name });
@@ -804,14 +841,22 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
       `Every ${Number.isFinite(every) && every > 0 ? every : 7} days. Not started.`,
       ...steps.map((step, index) => `${index + 1}. ${step.title}\n${step.body}`),
     ].join("\n\n");
+    const advisor = ports.brand ? await ports.brand() : undefined;
     const preview: WrittenPreview = {
       kind: "campaign-preview",
       summary: `${campaignName} · ${eletterDesignName(design)} · not started`,
       preview: previewText,
       previewHtml: renderEletter({
         letter: { ...packed, social: emptySocial() },
-        contact: { name: "", title: "", phone: "", email: "", place: "", website: "" },
-        logoSrc: await portraitFor(ports, "letter"),
+        contact: {
+          name: advisor?.name || "",
+          title: advisor?.title || "",
+          phone: advisor?.phone || "",
+          email: advisor?.email || "",
+          place: advisor?.company || "",
+          website: advisor?.website || "",
+        },
+        logoSrc: advisor?.photoOnLetter ? advisor.photo : "",
         mode: "preview",
       }),
     };
@@ -850,7 +895,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const current = await ports.getLetter();
     const letter = { id: current?.id, recipient, title, body, design: current?.design || "plum" };
     const stored = await ports.saveLetter(letter);
-    const shown = letterPreview({ ...letter, id: stored.id || letter.id }, await portraitFor(ports, "letter"));
+    const advisor = ports.brand ? await ports.brand() : undefined;
+    const shown = letterPreview({ ...letter, id: stored.id || letter.id }, advisor?.photoOnLetter ? advisor.photo : "", advisor);
     const published = await publishPreview(ports, shown, { title: letter.title, body: letter.body, design: letter.design, recipient: letter.recipient });
     return { text: `Shown on the ${eletterDesignName(letter.design as EletterDesign)} letter template for ${recipient}. Nothing was sent.\n\n${shown.preview}`, preview: published };
   }
@@ -872,7 +918,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const packed = letterOnTemplate({ template: null, design, title: current.title || "A letter", body: current.body, who: current.recipient });
     const letter = { ...current, title: packed.title, body: packed.body, design };
     const stored = await ports.saveLetter(letter);
-    const shown = letterPreview({ ...letter, id: stored.id || letter.id }, await portraitFor(ports, "letter"));
+    const advisor = ports.brand ? await ports.brand() : undefined;
+    const shown = letterPreview({ ...letter, id: stored.id || letter.id }, advisor?.photoOnLetter ? advisor.photo : "", advisor);
     const others = all.filter((item) => item.id !== chosen.id).map((item) => item.name).join(", ");
     return { text: `Placed the letter to ${current.recipient} on ${chosen.name}. The wording and recipient are unchanged. Other e-letter templates: ${others}. Nothing was sent.\n\n${shown.preview}`, preview: shown };
   }

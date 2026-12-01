@@ -1,4 +1,4 @@
-import { CARDS, personalize } from "../catalog.ts";
+import { shownWebsite } from "../advisor-website.ts";
 import { getSql } from "../db.ts";
 import { foundFormNote, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
 import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
@@ -69,7 +69,13 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const brand = await this.brand();
       const html = renderNewsletter({
         issue,
-        contact: { name: brand.name, phone: "", email: "", place: "", website: "" },
+        contact: {
+          name: brand.name,
+          phone: brand.phone,
+          email: brand.email,
+          place: brand.company,
+          website: brand.website,
+        },
         logoSrc: brand.photoOnNewsletter ? brand.photo : "",
         mode: "preview",
       });
@@ -274,7 +280,20 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     async brand() {
       try {
         const sql = await getSql();
-        const rows = await sql<{ photo: string; social: string; name: string }>`select coalesce(public_photo, '') as photo, coalesce(public_social, '') as social, coalesce(public_name, advisor_name, '') as name from advisors where id = ${advisorId} limit 1`;
+        const rows = await sql<{
+          photo: string;
+          social: string;
+          name: string;
+          title: string;
+          phone: string;
+          email: string;
+          company: string;
+          website: string;
+          site_mode: string;
+          site_url: string;
+          slug: string;
+          practice: string;
+        }>`select coalesce(public_photo, '') as photo, coalesce(public_social, '') as social, coalesce(public_name, advisor_name, '') as name, coalesce(public_title, '') as title, coalesce(public_phone, '') as phone, coalesce(public_card_email, email, '') as email, coalesce(nullif(public_company, ''), practice_name, '') as company, coalesce(public_website, '') as website, coalesce(site_mode, '') as site_mode, coalesce(site_url, '') as site_url, coalesce(slug, '') as slug, coalesce(practice_name, '') as practice from advisors where id = ${advisorId} limit 1`;
         const row = rows[0];
         const photo = String(row?.photo || "");
         const usable = photo.startsWith("data:image/") || photo.startsWith("/") || photo.startsWith("https://") ? photo : "";
@@ -289,9 +308,22 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         } catch {
           newsletter = false;
         }
-        return { photo: usable, photoOnCard: card, photoOnNewsletter: newsletter, photoOnLetter: letter, name: String(row?.name || "") };
+        const name = String(row?.name || "");
+        const company = String(row?.company || "");
+        return {
+          photo: usable,
+          photoOnCard: card,
+          photoOnNewsletter: newsletter,
+          photoOnLetter: letter,
+          name,
+          title: String(row?.title || ""),
+          phone: String(row?.phone || ""),
+          email: String(row?.email || ""),
+          company: company.toLowerCase() === name.toLowerCase() ? "" : company,
+          website: shownWebsite({ siteMode: row?.site_mode, siteUrl: row?.site_url, publicWebsite: row?.website, slug: row?.slug }),
+        };
       } catch {
-        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: "" };
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: "", title: "", phone: "", email: "", company: "", website: "" };
       }
     },
     async getCampaign(name) {

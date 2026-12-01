@@ -499,7 +499,7 @@ describe("template and service tools", () => {
         return { ok: true as const, preview: { kind: "card-preview", summary: `${cardTitle} · ${recipient}`, preview: `Dear ${recipient},\n\nWishing you a peaceful season.`, previewHtml: "" } };
       },
       async brand() {
-        return { photo: "data:image/png;base64,aaaa", photoOnCard: true, photoOnNewsletter: true, photoOnLetter: true, name: "Masoud" };
+        return { photo: "data:image/png;base64,aaaa", photoOnCard: true, photoOnNewsletter: true, photoOnLetter: true, name: "Masoud Zangeneh", title: "Financial Advisor", phone: "647-555-0101", email: "desk@example.invalid", company: "Example Practice", website: "https://example.invalid" };
       },
       async recordPreview(preview) {
         assert.match(preview.previewHtml, /\/cards\/holiday\.jpg/);
@@ -511,6 +511,10 @@ describe("template and service tools", () => {
     assert.match(shown.text, /Wishing you a peaceful season/);
     assert.match(shown.preview?.previewHtml || "", /\/cards\/holiday\.jpg/);
     assert.match(shown.preview?.previewHtml || "", /data:image\/png/);
+    assert.match(shown.preview?.previewHtml || "", /Masoud Zangeneh/);
+    assert.match(shown.preview?.previewHtml || "", /Financial Advisor/);
+    assert.match(shown.preview?.previewHtml || "", /647-555-0101/);
+    assert.match(shown.preview?.previewHtml || "", /desk@example\.invalid/);
     assert.equal(shown.preview?.kind, "card-preview");
     assert.doesNotMatch(shown.text, /no card template/i);
     const html = cardTemplateHtml({ title: "Season's Greetings", message: "Dear Avery", image: "/cards/holiday.jpg", photo: "" });
