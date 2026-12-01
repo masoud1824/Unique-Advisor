@@ -1433,6 +1433,63 @@ export function firstSentences(text: string, count: number) {
   return parts.slice(0, Math.max(1, count)).join(" ");
 }
 
+export type PreviewSection = { title: string; body: string };
+
+/** Numbered sections from a newsletter preview, not from a sentence that merely contains “3.” */
+export function previewSections(text: string): PreviewSection[] {
+  const source = String(text || "").replace(/\r\n/g, "\n");
+  return [...source.matchAll(/(?:^|\n)(\d+)\.\s+([^\n]+)\n([\s\S]*?)(?=\n\d+\.\s+|$)/g)]
+    .map((match) => ({ title: match[2].trim(), body: match[3].trim() }))
+    .filter((item) => item.title && item.body);
+}
+
+/** The draft created in this chat, not a later reply that swapped in a different newsletter. */
+export function originalDraftSections(thread: Array<{ role?: string; content?: string }>): PreviewSection[] {
+  for (let index = 0; index < thread.length; index++) {
+    if (thread[index].role !== "user" || !isNewNewsletterDraft(String(thread[index].content || ""))) continue;
+    for (let next = index + 1; next < thread.length; next++) {
+      if (thread[next].role === "user") break;
+      const sections = previewSections(String(thread[next].content || ""));
+      if (sections.length >= 2) return sections;
+    }
+  }
+  return [];
+}
+
+export function draftCopyId(thread: Array<{ role?: string; content?: string }>) {
+  for (let index = 0; index < thread.length; index++) {
+    if (thread[index].role !== "user" || !isNewNewsletterDraft(String(thread[index].content || ""))) continue;
+    for (let next = index + 1; next < thread.length; next++) {
+      if (thread[next].role === "user") break;
+      const sections = previewSections(String(thread[next].content || ""));
+      const id = String(thread[next].content || "").match(/\bsaved copy:?\s*#\s*(\d+)\b/i);
+      if (sections.length >= 2 && id) return Number(id[1]);
+    }
+  }
+  return 0;
+}
+
+/** Keep a one-section edit. If a later save rewrote several sections, go back to the draft that was shown. */
+export function sectionsToRevise(original: PreviewSection[], current: PreviewSection[]) {
+  if (original.length < 2) return current;
+  if (current.length !== original.length) return original;
+  const sameTitles = current.every((item, index) => item.title === original[index].title);
+  if (!sameTitles) return original;
+  const changed = current.filter((item, index) => item.body !== original[index].body).length;
+  return changed > 1 ? original : current;
+}
+
+export function reviseOneSection(sections: PreviewSection[], instruction: string) {
+  const index = newsletterArticleTarget(instruction).index;
+  if (index == null || !sections[index]) return { ok: false as const, reason: "Which section should I change? Nothing was changed or sent." };
+  const revised = reviseSectionBody(sections[index].body, instruction);
+  if (!revised.ok) return { ok: false as const, reason: revised.reason };
+  const next = sections.map((item, itemIndex) => itemIndex === index ? { title: item.title, body: revised.body } : { title: item.title, body: item.body });
+  const untouched = next.length === sections.length && next.every((item, itemIndex) => itemIndex === index || (item.title === sections[itemIndex].title && item.body === sections[itemIndex].body));
+  if (!untouched) return { ok: false as const, reason: "The other sections were not left as they were. Nothing was changed or sent." };
+  return { ok: true as const, sections: next, index };
+}
+
 export function isNewsletterEdit(text: string) {
   const tidy = tidyHeard(text);
   if (!/\b(?:remove|drop|delete|cut|take out)\b/i.test(tidy)) return false;

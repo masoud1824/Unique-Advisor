@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { letterOnTemplate, starterEletter } from "./eletter.ts";
 import { describe, it } from "node:test";
-import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, asksCardLibrary, asksCardAndRecipient, asksBirthdayStatus, birthdayStatusWhen, asksBirthdaySettings, asksBirthdayAutomation, asksBirthdayTestRun, asksManualBirthdaySend, asksContactEligibilityTest, asksDeliverySimulation, asksDifferentCard, asksSendRecord, explicitCardEmail, cardRecipientName, batchAwaitingYes, campaignAudience, campaignAwaitingYes, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardSentLine, cardTitleHint, contactPhrase, namedPreviewRecipients, decideTurn, declinesCard, deskCommandAfterGrok, earlierDraftReply, editListedText, eletterAwaitingYes, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, heardCommand, holdsDelivery, isCalendarAsk, isCampaignAsk, isCardAsk, isEletterAsk, isFileAsk, isInboxAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterArchiveAsk, isNewsletterAsk, isNewsletterDelivery, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isZoomAsk, looksLikeInstruction, matchCardByName, addedArticleTopic, firstSentences, newsletterArchiveTopics, newsletterArticle, newsletterArticleTarget, newsletterMoveTarget, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterTitle, newsletterTopics, reviseSectionBody, onboardingDraft, parseHeardJob, pendingQuestion, replacesWithBookingRefusal, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, ruleCardPhrases, shapedThankYou, shouldIgnorePending, showUnclearChoice, pieceChange, editedPiece, adjustPieceText, nextTemplate, assistantQuestions, questionAnswer, questionKey, openQuestions, splitSecretaryTasks, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, deskKeepsTurn, eletterFromRequest, eletterRecipient, letterBlockedPreview, recentLetterToShow, yesApplies, askedSavedLetterName, chooseSavedEletter } from "./advisor-intent.ts";
+import { agreesToSendCard, asksForPlan, asksToComposeEmail, asksToResume, asksTodaysBirthdayCards, asksCardLibrary, asksCardAndRecipient, asksBirthdayStatus, birthdayStatusWhen, asksBirthdaySettings, asksBirthdayAutomation, asksBirthdayTestRun, asksManualBirthdaySend, asksContactEligibilityTest, asksDeliverySimulation, asksDifferentCard, asksSendRecord, explicitCardEmail, cardRecipientName, batchAwaitingYes, campaignAudience, campaignAwaitingYes, cardAwaitingApprove, cardAwaitingYes, cardConfirmLine, cardDoubtAllowed, cardDoubtLine, cardSentLine, cardTitleHint, contactPhrase, namedPreviewRecipients, decideTurn, declinesCard, deskCommandAfterGrok, earlierDraftReply, editListedText, eletterAwaitingYes, fileSubject, freshDraft, grokDoubtReply, grokMayRewrite, heardCommand, holdsDelivery, isCalendarAsk, isCampaignAsk, isCardAsk, isEletterAsk, isFileAsk, isInboxAsk, isNewsletterArticleAdd, isNewsletterArticleRevision, isNewsletterArchiveAsk, isNewsletterAsk, isNewsletterDelivery, isNewsletterEdit, isNewsletterHold, isNewsletterReorder, isOnboardingDemo, isReviewAsk, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isZoomAsk, looksLikeInstruction, matchCardByName, addedArticleTopic, firstSentences, newsletterArchiveTopics, newsletterArticle, newsletterArticleTarget, newsletterMoveTarget, sentenceCount, newsletterAwaitingYes, newsletterConfirmLine, newsletterDropIndex, newsletterReadyLine, newsletterRecipients, newsletterTitle, newsletterTopics, reviseSectionBody, previewSections, originalDraftSections, sectionsToRevise, reviseOneSection, onboardingDraft, parseHeardJob, pendingQuestion, replacesWithBookingRefusal, revisionFollows, revisionMessages, revisionOf, rewriteAllowed, ruleCardPhrases, shapedThankYou, shouldIgnorePending, showUnclearChoice, pieceChange, editedPiece, adjustPieceText, nextTemplate, assistantQuestions, questionAnswer, questionKey, openQuestions, splitSecretaryTasks, taskKind, textHitsRuleCard, tidyHeard, toolsAllowed, workloadPlan, deskKeepsTurn, eletterFromRequest, eletterRecipient, letterBlockedPreview, recentLetterToShow, yesApplies, askedSavedLetterName, chooseSavedEletter } from "./advisor-intent.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "./workspace-policy.ts";
 import { SECRETARY_RULES, taskOn } from "./secretary-rules.ts";
 import { orchestrationControl } from "./orchestration.ts";
@@ -483,6 +483,42 @@ describe("misheard advisor commands", () => {
     if (edited.ok) {
       assert.match(edited.body, /book a review/);
       assert.equal(edited.body.includes("The next conversation"), false);
+    }
+    const followExact = "Make the second section shorter and add an invitation to book a review.";
+    const shown = [
+      "Saved “Notes on reviewing financial goals” in the Newsletter Archive.",
+      "Articles: 3. Saved copy: #12.",
+      "Nothing was sent.",
+      "",
+      "1. Where things stand",
+      "The goals are named. Last year's list is still on the page.",
+      "",
+      "2. What has changed",
+      "A change in income can make last year's target the wrong size. The next conversation should pick one goal.",
+      "",
+      "3. The next step",
+      "Start with one goal. Leave the others until that conversation.",
+    ].join("\n");
+    const sections = previewSections(shown);
+    assert.equal(sections.length, 3);
+    assert.equal(sections[0].title, "Where things stand");
+    const thread = [
+      { role: "user", content: draft },
+      { role: "assistant", content: shown },
+      { role: "assistant", content: "1. Other newsletter\nCompletely different wording.\n\n2. Another piece\nThis replaced the draft.\n\n3. Third piece\nAlso new." },
+    ];
+    const original = originalDraftSections(thread);
+    assert.equal(original[1].body, sections[1].body);
+    const restored = sectionsToRevise(original, previewSections(thread[2].content));
+    assert.equal(restored[0].body, sections[0].body);
+    const once = reviseOneSection(restored, followExact);
+    assert.equal(once.ok, true);
+    if (once.ok) {
+      assert.equal(once.index, 1);
+      assert.equal(once.sections[0].body, sections[0].body);
+      assert.equal(once.sections[2].body, sections[2].body);
+      assert.match(once.sections[1].body, /book a review/);
+      assert.equal(once.sections[1].body.includes("The next conversation"), false);
     }
   });
 
