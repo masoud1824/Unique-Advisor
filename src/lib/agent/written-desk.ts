@@ -27,6 +27,7 @@ export type AdvisorBrand = {
   website: string;
   flipNewsletter?: boolean;
   flipWebsite?: boolean;
+  flipCard?: boolean;
 };
 
 export type WrittenDraft = {
@@ -792,7 +793,7 @@ export function cardTemplateHtml(input: { title: string; message: string; image?
     ? `<img src="${escapePreview(image)}" alt="" style="display:block;width:100%;max-width:640px;height:auto;border:0">`
     : "";
   const portrait = photo.startsWith("/") || photo.startsWith("data:image/") || photo.startsWith("https://")
-    ? `<img src="${escapePreview(photo)}" alt="" style="display:block;width:96px;height:96px;object-fit:cover;border-radius:8px;border:0">`
+    ? `<img src="${escapePreview(photo)}" alt="" style="display:block;width:96px;height:96px;object-fit:cover;border-radius:8px;border:0;${Boolean(advisor?.flipCard) !== Boolean(advisor?.flipWebsite) ? "transform:scaleX(-1);-webkit-transform:scaleX(-1);" : ""}">`
     : "";
   const lines = [advisor?.title, advisor?.company, advisor?.phone, advisor?.email].map((line) => String(line || "").trim()).filter(Boolean);
   const site = String(advisor?.website || "").trim();

@@ -329,13 +329,15 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         let card = true;
         let flipNewsletter = false;
         let flipWebsite = false;
+        let flipCard = false;
         try {
-          const parsed = JSON.parse(String(row?.social || "{}")) as { photoOnNewsletter?: boolean; photoOnEletter?: boolean; photoOnCard?: boolean; flipNewsletter?: boolean; flipWebsite?: boolean };
+          const parsed = JSON.parse(String(row?.social || "{}")) as { photoOnNewsletter?: boolean; photoOnEletter?: boolean; photoOnCard?: boolean; flipNewsletter?: boolean; flipWebsite?: boolean; flipCard?: boolean };
           newsletter = Boolean(parsed.photoOnNewsletter);
           letter = parsed.photoOnEletter === undefined ? newsletter : Boolean(parsed.photoOnEletter);
           card = parsed.photoOnCard === undefined ? true : Boolean(parsed.photoOnCard);
           flipNewsletter = Boolean(parsed.flipNewsletter);
           flipWebsite = Boolean(parsed.flipWebsite);
+          flipCard = Boolean(parsed.flipCard);
         } catch {
           newsletter = false;
         }
@@ -348,6 +350,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           photoOnLetter: letter,
           flipNewsletter,
           flipWebsite,
+          flipCard,
           name,
           title: String(row?.title || ""),
           phone: String(row?.phone || ""),

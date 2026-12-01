@@ -719,6 +719,13 @@ describe("template and service tools", () => {
     assert.doesNotMatch(plain, /scaleX\(-1\)/);
     assert.match(turned, /scaleX\(-1\)/);
     assert.match(turned, /data:image\/jpeg;base64,aaaa/);
+    const straight = cardTemplateHtml({ title: "Birthday Wishes", message: "Dear Avery", image: "/cards/birthday.jpg", photo: "data:image/png;base64,bbbb", advisor: { flipCard: false, flipWebsite: false, name: "Masoud" } });
+    const cardTurn = cardTemplateHtml({ title: "Birthday Wishes", message: "Dear Avery", image: "/cards/birthday.jpg", photo: "data:image/png;base64,bbbb", advisor: { flipCard: true, flipWebsite: false, name: "Masoud" } });
+    const bothTurned = cardTemplateHtml({ title: "Birthday Wishes", message: "Dear Avery", image: "/cards/birthday.jpg", photo: "data:image/png;base64,bbbb", advisor: { flipCard: true, flipWebsite: true, name: "Masoud" } });
+    assert.doesNotMatch(straight, /scaleX\(-1\)/);
+    assert.match(cardTurn, /scaleX\(-1\)/);
+    assert.doesNotMatch(cardTurn.slice(0, cardTurn.indexOf("data:image/png")), /scaleX\(-1\)/);
+    assert.doesNotMatch(bothTurned, /scaleX\(-1\)/);
   });
 
   it("puts the open newsletter on Forest Brief without rewriting it", async () => {
