@@ -9,6 +9,7 @@ import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import {
   calendarListing,
   cardTemplateHtml,
+  assembleWrittenCards,
   dispatchTypedAdvisor,
   executeWrittenTool,
   matchWrittenCard,
@@ -544,6 +545,34 @@ describe("template and service tools", () => {
     assert.equal(stored, "Dear [Contact Name],\n\nAdded line for the season.");
     const html = cardTemplateHtml({ title: "Season's Greetings", message: "Dear Avery", image: "/cards/holiday.jpg", photo: "" });
     assert.match(html, /<img/);
+    const library = assembleWrittenCards({
+      saved: [
+        { id: 4, title: "Seasons Greeting", message: "Dear [Contact Name],\n\nAdded line for the season." },
+        { id: 5, title: null, message: "skip" },
+      ],
+      shared: [{ id: 2, name: "Season's Greetings", body: "Dear [Contact Name],\n\nOriginal line." }],
+      edits: [],
+    });
+    assert.ok(library.some((card) => card.title === "Holiday Greeting" && card.image === "/cards/holiday.jpg"));
+    const season = library.find((card) => card.title === "Season's Greetings");
+    assert.ok(season);
+    assert.match(season?.message || "", /Added line for the season/);
+    const withBlank = await executeWrittenTool({
+      ...desk,
+      async listCards() {
+        return [
+          { title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg" },
+          { title: null as unknown as string, message: "", image: "" },
+        ];
+      },
+      async listContacts() {
+        return [{ name: "Avery Sample", email: "", tags: "" }];
+      },
+    }, "preview_card", { cardTitle: "season greeting", recipient: "Avery" }, "send a season greeting card to avery");
+    assert.match(withBlank.preview?.previewHtml || "", /\/cards\/holiday\.jpg/);
+    assert.match(withBlank.text, /Nothing was sent/);
+    const portsSource = readFileSync(new URL("./written-ports.ts", import.meta.url), "utf8");
+    assert.match(portsSource, /import\s*\{[^}]*\bCARDS\b[^}]*\}\s*from\s*"\.\.\/catalog\.ts"/);
   });
 });
 

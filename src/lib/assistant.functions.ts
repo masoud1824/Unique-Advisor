@@ -4798,9 +4798,10 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
           apiKey: await grokApiKey(),
         });
       } catch (error) {
-        console.error("[assistant] written", error instanceof Error ? error.message : "failed");
+        const detail = error instanceof Error ? error.message.replace(/postgres(?:ql)?:\/\/\S+/gi, "database") : "failed";
+        console.error("[assistant] written", detail);
         handled = "model-unavailable";
-        return replyWith(gate.row.id, chatId, "The written assistant could not run. No keyword reply was used.", onDelta);
+        return replyWith(gate.row.id, chatId, `The written assistant could not run (${detail.slice(0, 160)}). No keyword reply was used.`, onDelta);
       }
       if (written.calledModel) {
         calls.push({

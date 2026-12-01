@@ -1,6 +1,7 @@
 import { cardLabelKey } from "../advisor-intent.ts";
+import { CARDS, personalize } from "../catalog.ts";
 import { shownWebsite } from "../advisor-website.ts";
-import { mergeWrittenCards } from "./written-desk.ts";
+import { assembleWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { foundFormNote, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
 import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
@@ -94,26 +95,29 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       return { id: actionId, letterId, kind: "newsletter-preview", summary: `${issue.title} · ${issue.design} · not for sending`, preview, previewHtml: html };
     },
     async listCards() {
-      const sql = await getSql();
-      const saved = await sql<{ id: number; title: string; message: string }>`select id, title, message from saved_cards where advisor_id = ${advisorId} order by id desc limit 40`.catch(() => []);
-      const shared = await sql<{ id: number; name: string; body: string }>`select id, name, body from platform_templates where kind = 'card' order by id desc limit 40`.catch(() => []);
-      const edits = await sql<{ card_id: string; message: string }>`select card_id, message from platform_card_edits`.catch(() => []);
-      const editById = new Map(edits.map((row) => [String(row.card_id), String(row.message || "")]));
-      return mergeWrittenCards([
-        ...CARDS.map((card) => ({ title: card.title, message: editById.get(card.id) || card.message, image: card.image || "", saved: false })),
-        ...shared.map((row) => ({ title: String(row.name || ""), message: String(row.body || ""), image: `/api/platform-cards/${row.id}?v=2`, saved: false })).filter((card) => card.title),
-        ...saved.map((row) => ({ title: row.title, message: row.message, image: `/api/cards/${row.id}?v=2`, saved: true })),
-      ]);
+      try {
+        const sql = await getSql();
+        const saved = await sql<{ id: number; title: string; message: string }>`select id, title, message from saved_cards where advisor_id = ${advisorId} order by id desc limit 40`.catch(() => []);
+        const shared = await sql<{ id: number; name: string; body: string }>`select id, name, body from platform_templates where kind = 'card' order by id desc limit 40`.catch(() => []);
+        const edits = await sql<{ card_id: string; message: string }>`select card_id, message from platform_card_edits`.catch(() => []);
+        return assembleWrittenCards({ saved, shared, edits });
+      } catch {
+        return CARDS.map((card) => ({ title: card.title, message: card.message, image: card.image || "", saved: false }));
+      }
     },
     async listContacts(query) {
-      const sql = await getSql();
-      const rows = await sql<{ full_name: string; email: string; tags: string }>`select full_name, email, tags from contacts where advisor_id = ${advisorId} order by full_name limit 500`;
-      const needle = query.trim().toLowerCase();
-      return rows.flatMap((row) => {
-        const name = String(row.full_name || "");
-        if (needle && !`${name} ${row.email} ${row.tags}`.toLowerCase().includes(needle)) return [];
-        return [{ name, email: String(row.email || ""), tags: String(row.tags || "") }];
-      }).slice(0, 20);
+      try {
+        const sql = await getSql();
+        const rows = await sql<{ full_name: string; email: string; tags: string }>`select full_name, email, tags from contacts where advisor_id = ${advisorId} order by full_name limit 500`;
+        const needle = query.trim().toLowerCase();
+        return rows.flatMap((row) => {
+          const name = String(row.full_name || "");
+          if (needle && !`${name} ${row.email} ${row.tags}`.toLowerCase().includes(needle)) return [];
+          return [{ name, email: String(row.email || ""), tags: String(row.tags || "") }];
+        }).slice(0, 20);
+      } catch {
+        return [];
+      }
     },
     async previewCard(cardTitle, recipient) {
       const cards = await this.listCards();

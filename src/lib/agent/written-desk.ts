@@ -8,7 +8,7 @@ import {
   tidyHeard,
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
-import { LETTERS as letterStarters, personalize } from "../catalog.ts";
+import { LETTERS as letterStarters, personalize, CARDS } from "../catalog.ts";
 import { DRIP_INTERVALS } from "../drips.ts";
 import { ELETTER_DESIGNS, eletterDesignName, letterOnTemplate, plainEletter, renderEletter, type EletterDesign } from "../eletter.ts";
 import { emptySocial } from "../newsletter.ts";
@@ -539,26 +539,50 @@ function knownDesign(ports: WrittenPorts, id: string) {
 }
 
 export function mergeWrittenCards<T extends { title: string; message: string; image?: string; saved?: boolean }>(cards: T[]) {
-  const saved = cards.filter((card) => card.saved);
-  const base = cards.filter((card) => !card.saved);
+  const list = Array.isArray(cards) ? cards : [];
+  const titleOf = (card: T) => String(card?.title || "");
+  const saved = list.filter((card) => card?.saved);
+  const base = list.filter((card) => card && !card.saved);
   const used = new Set<T>();
   const merged = base.map((card) => {
-    const copy = saved.find((item) => !used.has(item) && (item.title.trim().toLowerCase() === card.title.trim().toLowerCase() || cardLabelKey(item.title) === cardLabelKey(card.title)));
+    const copy = saved.find((item) => !used.has(item) && (titleOf(item).trim().toLowerCase() === titleOf(card).trim().toLowerCase() || cardLabelKey(titleOf(item)) === cardLabelKey(titleOf(card))));
     if (!copy) return card;
     used.add(copy);
-    return { ...card, message: String(copy.message || card.message), image: String(copy.image || card.image || ""), saved: true };
+    return { ...card, title: titleOf(card) || titleOf(copy), message: String(copy.message || card.message || ""), image: String(copy.image || card.image || ""), saved: true };
   });
   return [...merged, ...saved.filter((card) => !used.has(card))];
 }
 
-export function matchWrittenCard(cards: Array<{ title: string }>, title: string) {
+/** Catalog cards plus this advisor's saved and shared cards. Saved wording replaces the stock line. */
+export function assembleWrittenCards(input: {
+  saved?: Array<{ id?: unknown; title?: unknown; message?: unknown }>;
+  shared?: Array<{ id?: unknown; name?: unknown; body?: unknown }>;
+  edits?: Array<{ card_id?: unknown; message?: unknown }>;
+}) {
+  const edits = Array.isArray(input.edits) ? input.edits : [];
+  const editById = new Map(edits.map((row) => [String(row?.card_id ?? ""), String(row?.message || "")]));
+  const shared = Array.isArray(input.shared) ? input.shared : [];
+  const saved = Array.isArray(input.saved) ? input.saved : [];
+  return mergeWrittenCards([
+    ...CARDS.map((card) => ({ title: card.title, message: editById.get(card.id) || card.message, image: card.image || "", saved: false })),
+    ...shared.map((row) => ({ title: String(row?.name || ""), message: String(row?.body || ""), image: `/api/platform-cards/${row?.id}?v=2`, saved: false })).filter((card) => card.title),
+    ...saved.map((row) => ({ title: String(row?.title || ""), message: String(row?.message || ""), image: `/api/cards/${row?.id}?v=2`, saved: true })).filter((card) => card.title),
+  ]);
+}
+
+export function matchWrittenCard(cards: Array<{ title?: unknown }>, title: string) {
+  const titleOf = (card: { title?: unknown }) => String(card?.title || "");
   const wanted = title.trim().toLowerCase();
   if (!wanted) return { ok: false as const, error: "Which card? Nothing was sent." };
-  const exact = cards.filter((card) => card.title.toLowerCase() === wanted);
+  const named = (Array.isArray(cards) ? cards : []).flatMap((card) => {
+    const name = titleOf(card).trim();
+    return name ? [{ ...card, title: name }] : [];
+  });
+  const exact = named.filter((card) => card.title.toLowerCase() === wanted);
   if (exact.length === 1) return { ok: true as const, title: exact[0].title };
-  const includes = cards.filter((card) => card.title.toLowerCase().includes(wanted) || wanted.includes(card.title.toLowerCase()));
+  const includes = named.filter((card) => card.title.toLowerCase().includes(wanted) || wanted.includes(card.title.toLowerCase()));
   if (includes.length === 1) return { ok: true as const, title: includes[0].title };
-  const ranked = matchCardByName(title, cards.map((card) => ({ id: card.title, title: card.title })));
+  const ranked = matchCardByName(title, named.map((card) => ({ id: card.title, title: card.title })));
   if (ranked && "card" in ranked) return { ok: true as const, title: ranked.card.title };
   if (ranked && "cards" in ranked && ranked.cards.length > 1) {
     return { ok: false as const, error: `Which card? ${ranked.cards.map((card) => card.title).join(", ")}. Nothing was sent.` };
@@ -1087,9 +1111,9 @@ export async function runWrittenDesk(input: {
   const apiKey = String(input.apiKey || grokEnvKey()).trim();
   if (!apiKey) return empty(`${MODEL_OFF} The Grok key is not configured. No keyword reply was used.`, false);
   const fetchImpl = input.fetchImpl || fetch;
-  const draft = await input.ports.getDraft();
-  const letter = input.ports.getLetter ? await input.ports.getLetter() : null;
-  const catalog = (await describeTemplates(input.ports)).replace(/\n\nNothing was sent\.$/, "");
+  const draft = await input.ports.getDraft().catch(() => null);
+  const letter = input.ports.getLetter ? await input.ports.getLetter().catch(() => null) : null;
+  const catalog = (await describeTemplates(input.ports).catch(() => "Templates could not be loaded for this turn.")).replace(/\n\nNothing was sent\.$/, "");
   const services = [
     input.ports.listConnections ? await input.ports.listConnections() : "Connections were not loaded for this turn.",
     input.ports.listUsefulLinks ? await input.ports.listUsefulLinks() : "Useful Links were not loaded for this turn.",
@@ -1129,7 +1153,12 @@ export async function runWrittenDesk(input: {
       return { ...empty(`${requestedModel} could not be reached. No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
     }
     if (!response.ok) return { ...empty(`${requestedModel} did not answer (${response.status}). No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
-    const json = await response.json() as Completion;
+    let json: Completion;
+    try {
+      json = await response.json() as Completion;
+    } catch {
+      return { ...empty(`${requestedModel} returned an unreadable reply. No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
+    }
     returnedModel = String(json.model || "");
     if (json.id) requestIds.push(String(json.id));
     const wrong = rejectedModelReason(requestedModel, returnedModel);
@@ -1158,7 +1187,13 @@ export async function runWrittenDesk(input: {
       const name = String(call.function?.name || "");
       let args: Record<string, unknown> = {};
       try { args = JSON.parse(String(call.function?.arguments || "{}")) as Record<string, unknown>; } catch { args = {}; }
-      const done = await executeWrittenTool(input.ports, name, args, input.text);
+      let done: { text: string; preview?: WrittenPreview };
+      try {
+        done = await executeWrittenTool(input.ports, name, args, input.text);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "failed";
+        done = { text: `That step could not finish (${detail.slice(0, 160)}). Nothing was sent.` };
+      }
       if (done.preview) preview = done.preview;
       const result = clip(done.text, 1200);
       tools.push({ name, arguments: args, result });
