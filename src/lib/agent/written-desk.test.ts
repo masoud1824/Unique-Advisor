@@ -19,6 +19,7 @@ import {
   modelWrittenTurn,
   proposeMeetingCheck,
   restylesOpenNewsletter,
+  requestedCardShows,
   runWrittenDesk,
   sendNotAuthorized,
   startsWrittenNewsletter,
@@ -355,6 +356,100 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.match(result.reply, /Nothing was sent/);
       assert.doesNotMatch(result.reply, /\bI sent the card\b/);
       assert.equal(result.actions[0]?.kind, "card-preview");
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("shows a birthday card and a thank-you card, not only the first", async () => {
+    const ask = "Select an existing birthday card for Avery Sample and an existing thank-you card for Riley Sample. Show both cards and their recipients. Do not send";
+    assert.deepEqual(requestedCardShows(ask), [
+      { cardTitle: "birthday", recipient: "Avery Sample" },
+      { cardTitle: "thank-you", recipient: "Riley Sample" },
+    ]);
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const desk = ports(OPEN);
+    const both = {
+      ...desk,
+      async listCards() {
+        return [
+          { title: "Birthday Wishes", message: "Dear [Contact Name],\n\nWishing you a good year ahead.", image: "/cards/birthday.jpg" },
+          { title: "Birthday Note", message: "Dear [Contact Name],\n\nHappy birthday.", image: "/cards/birthday.jpg" },
+          { title: "Thank You", message: "Dear [Contact Name],\n\nThank you for the introduction.", image: "/cards/thankyou.jpg" },
+        ];
+      },
+      async listContacts(query: string) {
+        const rows = [{ name: "Avery Sample", email: "", tags: "" }, { name: "Riley Sample", email: "", tags: "" }];
+        const needle = query.trim().toLowerCase();
+        return rows.filter((row) => !needle || row.name.toLowerCase().includes(needle));
+      },
+    };
+    const answer = (payload: unknown) => new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+    try {
+      let step = 0;
+      const oneCall = await runWrittenDesk({
+        text: ask,
+        ports: both,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return answer({
+              id: "req-one",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 10, completion_tokens: 4 },
+              choices: [{ message: { content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "preview_card", arguments: JSON.stringify({ cardTitle: "Birthday Wishes", recipient: "Avery Sample" }) } }] } }],
+            });
+          }
+          return answer({
+            id: "req-final",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 12, completion_tokens: 6 },
+            choices: [{ message: { content: "Both cards are shown below. Nothing was sent. Happy Birthday — Avery Sample." } }],
+          });
+        },
+      });
+      assert.equal(oneCall.actions.length, 2);
+      assert.match(oneCall.actions.map((item) => item.summary).join("\n"), /Birthday Wishes · Avery Sample/);
+      assert.match(oneCall.actions.map((item) => item.summary).join("\n"), /Thank You · Riley Sample/);
+      assert.match(oneCall.actions[0]?.previewHtml || "", /\/cards\/birthday\.jpg/);
+      assert.match(oneCall.actions[1]?.previewHtml || "", /\/cards\/thankyou\.jpg/);
+      assert.match(oneCall.reply, /Riley Sample/);
+      assert.match(oneCall.reply, /Nothing was sent/);
+      assert.equal(oneCall.actions.filter((item) => item.kind === "card-preview").length, 2);
+      let round = 0;
+      const twoCalls = await runWrittenDesk({
+        text: ask,
+        ports: both,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          round += 1;
+          if (round === 1) {
+            return answer({
+              id: "req-both",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 10, completion_tokens: 8 },
+              choices: [{ message: { content: "", tool_calls: [
+                { id: "call-a", type: "function", function: { name: "preview_card", arguments: JSON.stringify({ cardTitle: "Birthday Wishes", recipient: "Avery Sample" }) } },
+                { id: "call-b", type: "function", function: { name: "preview_card", arguments: JSON.stringify({ cardTitle: "Thank You", recipient: "Riley Sample" }) } },
+              ] } }],
+            });
+          }
+          return answer({
+            id: "req-done",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 12, completion_tokens: 4 },
+            choices: [{ message: { content: "Both cards are shown. Nothing was sent." } }],
+          });
+        },
+      });
+      assert.equal(twoCalls.actions.length, 2);
+      assert.match(twoCalls.actions.map((item) => item.summary).join("\n"), /Avery Sample/);
+      assert.match(twoCalls.actions.map((item) => item.summary).join("\n"), /Riley Sample/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;

@@ -231,7 +231,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "preview_card",
-      description: "Show one existing card on its card template for one saved contact. Use the library title. This does not send email.",
+      description: "Show one existing card on its card template for one saved contact. When the advisor asks for more than one card, call this once for each card and recipient before answering. Use the library title. This does not send email.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -600,6 +600,32 @@ export function matchWrittenCard(cards: Array<{ title?: unknown }>, title: strin
   return { ok: false as const, error: includes.length ? `Which card? ${[...new Set(includes.map((card) => card.title))].join(", ")}. Nothing was sent.` : "That card is not on this desk. Nothing was sent." };
 }
 
+/** “a birthday card for Avery and a thank-you card for Riley” is two shows, not one. */
+export function requestedCardShows(userText: string) {
+  const found: Array<{ cardTitle: string; recipient: string }> = [];
+  const pattern = /\b((?:[A-Za-z][A-Za-z'-]*\s+){1,4})cards?\s+for\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/gu;
+  const filler = /^(?:select|an|a|the|existing|please|show|me|and|also)\s+/i;
+  for (const match of String(userText || "").matchAll(pattern)) {
+    let cardTitle = match[1].trim();
+    while (filler.test(cardTitle)) cardTitle = cardTitle.replace(filler, "");
+    const recipient = match[2].trim();
+    if (!cardTitle || !recipient) continue;
+    if (found.some((item) => item.recipient.toLowerCase() === recipient.toLowerCase() && cardLabelKey(item.cardTitle) === cardLabelKey(cardTitle))) continue;
+    found.push({ cardTitle, recipient });
+  }
+  return found.slice(0, 6);
+}
+
+function cardPreviewCovers(preview: WrittenPreview, pair: { cardTitle: string; recipient: string }) {
+  if (preview.kind !== "card-preview") return false;
+  const summary = String(preview.summary || "");
+  if (!summary.toLowerCase().includes(pair.recipient.trim().toLowerCase())) return false;
+  const title = summary.split("·")[0] || "";
+  const wanted = cardLabelKey(pair.cardTitle);
+  const got = cardLabelKey(title);
+  return Boolean(wanted && got && (got.includes(wanted) || wanted.includes(got)));
+}
+
 export function matchWrittenContact(people: Array<{ name: string }>, recipient: string) {
   const wanted = recipient.trim().toLowerCase();
   if (!wanted) return { ok: false as const, error: "Which contact? Nothing was sent." };
@@ -876,7 +902,12 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
   }
   if (name === "preview_card" || name === "save_card_message") {
     const cards = mergeWrittenCards(await ports.listCards());
-    const picked = matchWrittenCard(cards, String(args.cardTitle || ""));
+    let picked = matchWrittenCard(cards, String(args.cardTitle || ""));
+    if (!picked.ok && name === "preview_card" && args.pickOne === true) {
+      const ranked = matchCardByName(String(args.cardTitle || ""), cards.map((card) => ({ id: card.title, title: card.title })));
+      const choice = ranked && "card" in ranked ? ranked.card : ranked && "cards" in ranked ? [...ranked.cards].sort((left, right) => left.title.localeCompare(right.title))[0] : undefined;
+      if (choice) picked = { ok: true as const, title: choice.title };
+    }
     if (!picked.ok) return { text: picked.error };
     const card = cards.find((item) => item.title === picked.title) || cards.find((item) => cardLabelKey(item.title) === cardLabelKey(picked.title));
     if (!card) return { text: "That card is not on this desk. Nothing was sent." };
@@ -1078,6 +1109,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open. The saved result is the newsletter template.",
     "Changing the open newsletter template uses apply_newsletter_design. Forest Brief is one of those designs. Keep every section as it is and show that template. Do not rewrite the articles to imitate the design, and do not answer with the article text alone.",
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
+    "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
     "A provider form uses search_provider_forms so Useful Links are checked before the public web. A person uses list_contacts. Do not mix those.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Do not invent mail, files, meetings, or pages. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
@@ -1096,18 +1128,33 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
   ].join("\n\n");
 }
 
-function shownReply(message: string, preview?: WrittenPreview) {
+function shownReply(message: string, previews: WrittenPreview[] = []) {
   let reply = String(message || "").split(/(?<=[.!\n])\s+/).filter((sentence) => {
     if (/\bnothing was (?:sent|booked)\b/i.test(sentence)) return true;
     if (/\b(?:i booked|was booked|i have booked|i've booked)\b/i.test(sentence)) return false;
     return !(/\b(?:was sent|i sent|i've sent|i have sent|email sent|has been emailed)\b/i.test(sentence) && !/\b(?:not|nothing|wasn't|cannot|can't)\b/i.test(sentence));
   }).join(" ").trim();
-  if (!preview) return reply || "I could not complete that. Nothing was sent.";
-  const body = String(preview.preview || "").trim();
-  if (body && !reply.includes(body.slice(0, Math.min(48, body.length)))) reply = [reply, body].filter(Boolean).join("\n\n");
-  if (preview.letterId && !new RegExp(`saved copy #${preview.letterId}\\b`, "i").test(reply)) reply = `${reply}\n\nSaved copy #${preview.letterId}`;
+  if (!previews.length) return reply || "I could not complete that. Nothing was sent.";
+  for (const preview of previews) {
+    const body = String(preview.preview || "").trim();
+    const marker = body.slice(0, Math.min(48, body.length));
+    if (body && marker && !reply.includes(marker)) reply = [reply, body].filter(Boolean).join("\n\n");
+    if (preview.letterId && !new RegExp(`saved copy #${preview.letterId}\\b`, "i").test(reply)) reply = `${reply}\n\nSaved copy #${preview.letterId}`;
+  }
   if (!/nothing was sent/i.test(reply)) reply = `${reply}\n\nNothing was sent.`;
   return reply;
+}
+
+async function missingCardPreviews(ports: WrittenPorts, userText: string, previews: WrittenPreview[]) {
+  const asked = requestedCardShows(userText);
+  if (asked.length < 2) return [];
+  const extra: WrittenPreview[] = [];
+  for (const pair of asked) {
+    if ([...previews, ...extra].some((preview) => cardPreviewCovers(preview, pair))) continue;
+    const done = await executeWrittenTool(ports, "preview_card", { cardTitle: pair.cardTitle, recipient: pair.recipient, pickOne: true }, "");
+    if (done.preview) extra.push(done.preview);
+  }
+  return extra;
 }
 
 type Completion = {
@@ -1168,7 +1215,7 @@ export async function runWrittenDesk(input: {
     { role: "user", content: input.text.slice(0, 2000) },
   ];
   const tools: ToolTrace[] = [];
-  let preview: WrittenPreview | undefined;
+  const previews: WrittenPreview[] = [];
   let inputTokens = 0;
   let outputTokens = 0;
   let returnedModel = "";
@@ -1201,11 +1248,14 @@ export async function runWrittenDesk(input: {
     const message = json.choices?.[0]?.message || {};
     const calls = Array.isArray(message.tool_calls) ? message.tool_calls as Array<{ id?: string; function?: { name?: string; arguments?: string } }> : [];
     if (!calls.length) {
+      if (tools.some((item) => item.name === "preview_card" || item.name === "list_cards")) {
+        previews.push(...await missingCardPreviews(input.ports, input.text, previews));
+      }
       return {
         ok: true,
         keywordFallback: false,
-        reply: shownReply(String(message.content || ""), preview),
-        actions: preview ? [preview] : [],
+        reply: shownReply(String(message.content || ""), previews),
+        actions: previews,
         calledModel: true,
         requestedModel,
         returnedModel,
@@ -1227,13 +1277,13 @@ export async function runWrittenDesk(input: {
         const detail = error instanceof Error ? error.message : "failed";
         done = { text: `That step could not finish (${detail.slice(0, 160)}). Nothing was sent.` };
       }
-      if (done.preview) preview = done.preview;
+      if (done.preview) previews.push(done.preview);
       const result = clip(done.text, 1200);
       tools.push({ name, arguments: args, result });
       messages.push({ role: "tool", tool_call_id: String(call.id || name), content: done.text.slice(0, 4000) });
     }
   }
-  return { ...empty(`${requestedModel} stopped before a final reply. No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
+  return { ...empty(`${requestedModel} stopped before a final reply. No keyword reply was used.`, true), tools, actions: previews, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
 }
 
 /** The only typed-chat entry. It does not call a keyword handler. */
