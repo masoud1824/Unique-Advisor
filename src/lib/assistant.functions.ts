@@ -5026,19 +5026,27 @@ async function renderActionPreview(row: { kind?: unknown; payload?: unknown; sum
   let previewHtml = "";
   let previewImage = "";
   const payload = typeof row.payload === "string" ? row.payload : "";
+  const storedHtml = (() => {
+    try {
+      const html = String((JSON.parse(payload || "{}") as { previewHtml?: string }).previewHtml || "");
+      return html.includes("<") ? html : "";
+    } catch {
+      return "";
+    }
+  })();
   if (row.kind === "signature") {
     try { preview = String(JSON.parse(payload).preview || ""); } catch { preview = ""; }
   }
   if (row.kind === "newsletter" || row.kind === "newsletter-preview") {
     const issue = issueFromAction(payload);
-    if (issue) previewHtml = await newsletterPreviewHtml(slug, code, issue);
+    if (issue) previewHtml = storedHtml || await newsletterPreviewHtml(slug, code, issue);
   }
   if (row.kind === "card" || row.kind === "card-preview") {
     try {
       const parsed = JSON.parse(String(payload || "{}")) as DeskPayload;
       previewImage = String(parsed.image || "");
       preview = String(parsed.message || "");
-      previewHtml = cardPreviewHtml(previewImage, preview, String(parsed.title || row.summary), shownWebsite(site));
+      previewHtml = storedHtml || cardPreviewHtml(previewImage, preview, String(parsed.title || row.summary), shownWebsite(site));
     } catch {
       previewHtml = "";
     }
@@ -5050,7 +5058,7 @@ async function renderActionPreview(row: { kind?: unknown; payload?: unknown; sum
         const steps = Array.isArray(parsed.steps) ? parsed.steps : [];
         const everyDays = Number(parsed.everyDays) || 7;
         preview = campaignPreviewText(String(parsed.name || row.summary), steps, everyDays, false);
-        previewHtml = campaignPreviewHtml(String(parsed.name || row.summary), steps, everyDays);
+        previewHtml = storedHtml || campaignPreviewHtml(String(parsed.name || row.summary), steps, everyDays);
       } else {
         const brand = await advisorBrand(slug, code);
         if (brand.ok && ELETTER_DESIGNS.some((item) => item.id === parsed.design)) {
@@ -5072,7 +5080,7 @@ async function renderActionPreview(row: { kind?: unknown; payload?: unknown; sum
       preview = String(parsed.body || "");
       const brand = await advisorBrand(slug, code);
       const design = asEletterDesign(parsed.design);
-      previewHtml = renderEletter({
+      previewHtml = storedHtml || renderEletter({
         letter: { kind: "eletter", design, kicker: "A letter", title: String(parsed.title || "Letter"), subject: String(parsed.title || "Letter"), body: preview, social: brand.ok ? brand.social : { linkedin: "", instagram: "", facebook: "", youtube: "" } },
         contact: brand.ok ? brand.contact : { name: "", title: "", phone: "", email: "", place: "", website: "" },
         logoSrc: "",

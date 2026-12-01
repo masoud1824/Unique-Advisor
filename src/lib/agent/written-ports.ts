@@ -76,7 +76,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       let actionId = 0;
       try {
         await sql`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and status = 'pending' and kind = 'newsletter-preview'`;
-        const stored = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload) values (${advisorId}, 'newsletter-preview', ${`${issue.title} · not for sending`}, ${JSON.stringify({ ...issue, letterId, preview })}) returning id`;
+        const stored = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload) values (${advisorId}, 'newsletter-preview', ${`${issue.title} · not for sending`}, ${JSON.stringify({ ...issue, letterId, preview, previewHtml: html })}) returning id`;
         actionId = Number(stored[0]?.id || 0);
       } catch {
         actionId = 0;
@@ -308,6 +308,11 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         steps = [];
       }
       return { name: String(row.name || name), steps, everyDays: Number(row.every_days) || 7, design: String(row.design || "plum") };
+    },
+    async recordPreview(preview, payload) {
+      const sql = await getSql();
+      const stored = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, ${preview.kind}, ${preview.summary.slice(0, 180)}, ${JSON.stringify({ ...payload, preview: preview.preview, previewHtml: preview.previewHtml, image: preview.previewImage || "" })}, 'pending') returning id`.catch(() => []);
+      return Number(stored[0]?.id || 0);
     },
   };
 }

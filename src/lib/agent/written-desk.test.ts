@@ -501,7 +501,12 @@ describe("template and service tools", () => {
       async brand() {
         return { photo: "data:image/png;base64,aaaa", photoOnCard: true, photoOnNewsletter: true, photoOnLetter: true, name: "Masoud" };
       },
+      async recordPreview(preview) {
+        assert.match(preview.previewHtml, /\/cards\/holiday\.jpg/);
+        return 44;
+      },
     }, "preview_card", { cardTitle: "Seasons Greeting", recipient: "Avery Sample" }, "send a season greeting card to avery");
+    assert.equal(shown.preview?.id, 44);
     assert.match(shown.text, /Season's Greetings card template/);
     assert.match(shown.text, /Wishing you a peaceful season/);
     assert.match(shown.preview?.previewHtml || "", /\/cards\/holiday\.jpg/);

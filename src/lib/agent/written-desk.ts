@@ -70,6 +70,7 @@ export type WrittenPorts = {
   readService?(kind: string): Promise<string>;
   brand?(): Promise<{ photo: string; photoOnCard: boolean; photoOnNewsletter: boolean; photoOnLetter: boolean; name: string }>;
   getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
+  recordPreview?(preview: WrittenPreview, payload: Record<string, unknown>): Promise<number>;
 };
 
 export type ToolTrace = {
@@ -664,6 +665,16 @@ export function cardTemplateHtml(input: { title: string; message: string; image?
   return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${art}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr>${portrait ? `<tr><td style="padding:8px 24px 22px">${portrait}</td></tr>` : ""}</table></td></tr></table></body></html>`;
 }
 
+async function publishPreview(ports: WrittenPorts, preview: WrittenPreview, payload: Record<string, unknown>) {
+  if (!ports.recordPreview) return preview;
+  try {
+    const id = await ports.recordPreview(preview, payload);
+    return id > 0 ? { ...preview, id } : preview;
+  } catch {
+    return preview;
+  }
+}
+
 async function portraitFor(ports: WrittenPorts, kind: "card" | "newsletter" | "letter") {
   const brand = ports.brand ? await ports.brand() : null;
   if (!brand?.photo) return "";
@@ -759,10 +770,12 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const preview = {
       ...shown.preview,
       kind: "card-preview",
+      summary: `${picked.title} · ${person.name} · not for sending`,
       previewHtml: cardTemplateHtml({ title: picked.title, message: shown.preview.preview, image: card?.image, photo: await portraitFor(ports, "card") }),
       previewImage: card?.image || "",
     };
-    return { text: `Shown on the ${picked.title} card template for ${person.name}. Nothing was sent.\n\n${shown.preview.preview}`, preview };
+    const stored = await publishPreview(ports, preview, { title: picked.title, message: shown.preview.preview, image: card?.image || "", recipient: person.name });
+    return { text: `Shown on the ${picked.title} card template for ${person.name}. Nothing was sent.\n\n${shown.preview.preview}`, preview: stored };
   }
   if (name === "preview_campaign") {
     const campaignName = String(args.name || "").trim().slice(0, 120);
@@ -802,7 +815,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
         mode: "preview",
       }),
     };
-    return { text: `Shown on the ${eletterDesignName(design)} template. The campaign was not started. Nothing was sent.\n\n${previewText}`, preview };
+    return { text: `Shown on the ${eletterDesignName(design)} template. The campaign was not started. Nothing was sent.\n\n${previewText}`, preview: await publishPreview(ports, preview, { name: campaignName, steps, everyDays: Number.isFinite(every) && every > 0 ? every : 7, design, previewTitle: first.title || campaignName, previewBody: first.body || "" }) };
   }
   if (name === "search_provider_forms") {
     const query = String(args.query || "").trim();
@@ -838,7 +851,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const letter = { id: current?.id, recipient, title, body, design: current?.design || "plum" };
     const stored = await ports.saveLetter(letter);
     const shown = letterPreview({ ...letter, id: stored.id || letter.id }, await portraitFor(ports, "letter"));
-    return { text: `Shown on the ${eletterDesignName(letter.design as EletterDesign)} letter template for ${recipient}. Nothing was sent.\n\n${shown.preview}`, preview: shown };
+    const published = await publishPreview(ports, shown, { title: letter.title, body: letter.body, design: letter.design, recipient: letter.recipient });
+    return { text: `Shown on the ${eletterDesignName(letter.design as EletterDesign)} letter template for ${recipient}. Nothing was sent.\n\n${shown.preview}`, preview: published };
   }
   if (name === "list_eletter_templates" || name === "list_templates") {
     const kind = name === "list_templates" ? String(args.kind || "") : "eletter";
