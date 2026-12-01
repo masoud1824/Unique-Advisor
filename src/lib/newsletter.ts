@@ -230,7 +230,7 @@ function headerBlock(theme: Theme, logo: string, kicker: string) {
 }
 
 function logoBlock(src: string, name: string, ink: string) {
-  if (src.startsWith("cid:") || src.startsWith("data:image/") || src.startsWith("https://") || src.startsWith("http://")) {
+  if (src.startsWith("cid:") || src.startsWith("data:image/") || src.startsWith("https://") || src.startsWith("http://") || src.startsWith("/")) {
     return `<img src="${escapeAttr(src)}" alt="" style="display:block;width:auto;max-width:180px;height:auto;border:0">`;
   }
   return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:20px;font-weight:700;color:${ink}">${escapeHtml(name.trim() || "Your Logo")}</div>`;

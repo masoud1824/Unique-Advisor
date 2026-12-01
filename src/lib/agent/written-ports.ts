@@ -66,7 +66,13 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         letterId = Number(inserted[0]?.id || 0);
       }
       const preview = previewText({ ...draft, design: issue.design });
-      const html = renderNewsletter({ issue, contact: { name: "", phone: "", email: "", place: "", website: "" }, logoSrc: "", mode: "preview" });
+      const brand = await this.brand();
+      const html = renderNewsletter({
+        issue,
+        contact: { name: brand.name, phone: "", email: "", place: "", website: "" },
+        logoSrc: brand.photoOnNewsletter ? brand.photo : "",
+        mode: "preview",
+      });
       let actionId = 0;
       try {
         await sql`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and status = 'pending' and kind = 'newsletter-preview'`;
@@ -81,10 +87,12 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async listCards() {
       const sql = await getSql();
-      const saved = await sql<{ id: number; title: string; message: string }>`select id, title, message from saved_cards where advisor_id = ${advisorId} order by id desc limit 40`;
+      const saved = await sql<{ id: number; title: string; message: string }>`select id, title, message from saved_cards where advisor_id = ${advisorId} order by id desc limit 40`.catch(() => []);
+      const shared = await sql<{ id: number; name: string; body: string }>`select id, name, body from platform_templates where kind = 'card' order by id desc limit 40`.catch(() => []);
       return [
         ...CARDS.map((card) => ({ title: card.title, message: card.message, image: card.image || "" })),
         ...saved.map((row) => ({ title: row.title, message: row.message, image: `/api/cards/${row.id}?v=2` })),
+        ...shared.map((row) => ({ title: String(row.name || ""), message: String(row.body || ""), image: `/api/platform-cards/${row.id}?v=2` })).filter((card) => card.title),
       ];
     },
     async listContacts(query) {
@@ -262,6 +270,44 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       }
       if (kind === "inbox" || kind === "zoom" || kind === "dropbox") return readConnectedPreview(advisorId, kind);
       return "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent.";
+    },
+    async brand() {
+      try {
+        const sql = await getSql();
+        const rows = await sql<{ photo: string; social: string; name: string }>`select coalesce(public_photo, '') as photo, coalesce(public_social, '') as social, coalesce(public_name, advisor_name, '') as name from advisors where id = ${advisorId} limit 1`;
+        const row = rows[0];
+        const photo = String(row?.photo || "");
+        const usable = photo.startsWith("data:image/") || photo.startsWith("/") || photo.startsWith("https://") ? photo : "";
+        let newsletter = false;
+        let letter = false;
+        let card = true;
+        try {
+          const parsed = JSON.parse(String(row?.social || "{}")) as { photoOnNewsletter?: boolean; photoOnEletter?: boolean; photoOnCard?: boolean };
+          newsletter = Boolean(parsed.photoOnNewsletter);
+          letter = parsed.photoOnEletter === undefined ? newsletter : Boolean(parsed.photoOnEletter);
+          card = parsed.photoOnCard === undefined ? true : Boolean(parsed.photoOnCard);
+        } catch {
+          newsletter = false;
+        }
+        return { photo: usable, photoOnCard: card, photoOnNewsletter: newsletter, photoOnLetter: letter, name: String(row?.name || "") };
+      } catch {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: "" };
+      }
+    },
+    async getCampaign(name) {
+      const sql = await getSql();
+      const rows = await sql<{ name: string; steps: string; every_days: number; design: string }>`select name, steps, every_days, design from drip_campaigns where advisor_id = ${advisorId} order by id desc limit 20`.catch(() => []);
+      const wanted = name.trim().toLowerCase();
+      const row = rows.find((item) => String(item.name || "").toLowerCase() === wanted) || rows.find((item) => String(item.name || "").toLowerCase().includes(wanted));
+      if (!row) return null;
+      let steps: Array<{ title: string; body: string }> = [];
+      try {
+        const parsed = JSON.parse(String(row.steps || "[]")) as Array<{ title?: string; body?: string }>;
+        steps = Array.isArray(parsed) ? parsed.map((step) => ({ title: String(step.title || ""), body: String(step.body || "") })).filter((step) => step.title || step.body) : [];
+      } catch {
+        steps = [];
+      }
+      return { name: String(row.name || name), steps, everyDays: Number(row.every_days) || 7, design: String(row.design || "plum") };
     },
   };
 }

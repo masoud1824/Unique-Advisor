@@ -3,6 +3,7 @@ import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
   isNewsletterArticleRevision,
+  matchCardByName,
   tidyHeard,
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
@@ -29,6 +30,7 @@ export type WrittenPreview = {
   summary: string;
   preview: string;
   previewHtml: string;
+  previewImage?: string;
 };
 
 export type WrittenLetter = {
@@ -66,6 +68,8 @@ export type WrittenPorts = {
   listUsefulLinks?(): Promise<string>;
   searchWeb?(query: string): Promise<string>;
   readService?(kind: string): Promise<string>;
+  brand?(): Promise<{ photo: string; photoOnCard: boolean; photoOnNewsletter: boolean; photoOnLetter: boolean; name: string }>;
+  getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
 };
 
 export type ToolTrace = {
@@ -210,7 +214,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "preview_card",
-      description: "Show one existing card for one saved contact. This does not send email.",
+      description: "Show one existing card on its card template for one saved contact. Use the library title. This does not send email.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -219,6 +223,32 @@ const TOOLS = [
           recipient: { type: "string" },
         },
         required: ["cardTitle", "recipient"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "preview_campaign",
+      description: "Show a drip campaign on an e-letter template. Does not start the campaign and does not send.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          name: { type: "string" },
+          design: { type: "string" },
+          everyDays: { type: "integer" },
+          steps: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: { title: { type: "string" }, body: { type: "string" } },
+              required: ["title", "body"],
+            },
+          },
+        },
+        required: ["name"],
       },
     },
   },
@@ -480,11 +510,15 @@ export function matchWrittenCard(cards: Array<{ title: string }>, title: string)
   const wanted = title.trim().toLowerCase();
   if (!wanted) return { ok: false as const, error: "Which card? Nothing was sent." };
   const exact = cards.filter((card) => card.title.toLowerCase() === wanted);
-  const matches = exact.length ? exact : cards.filter((card) => card.title.toLowerCase().includes(wanted));
-  if (matches.length !== 1) {
-    return { ok: false as const, error: matches.length ? `Which card? ${[...new Set(matches.map((card) => card.title))].join(", ")}. Nothing was sent.` : "That card is not on this desk. Nothing was sent." };
+  if (exact.length === 1) return { ok: true as const, title: exact[0].title };
+  const includes = cards.filter((card) => card.title.toLowerCase().includes(wanted) || wanted.includes(card.title.toLowerCase()));
+  if (includes.length === 1) return { ok: true as const, title: includes[0].title };
+  const ranked = matchCardByName(title, cards.map((card) => ({ id: card.title, title: card.title })));
+  if (ranked && "card" in ranked) return { ok: true as const, title: ranked.card.title };
+  if (ranked && "cards" in ranked && ranked.cards.length > 1) {
+    return { ok: false as const, error: `Which card? ${ranked.cards.map((card) => card.title).join(", ")}. Nothing was sent.` };
   }
-  return { ok: true as const, title: matches[0].title };
+  return { ok: false as const, error: includes.length ? `Which card? ${[...new Set(includes.map((card) => card.title))].join(", ")}. Nothing was sent.` : "That card is not on this desk. Nothing was sent." };
 }
 
 export function matchWrittenContact(people: Array<{ name: string }>, recipient: string) {
@@ -590,7 +624,7 @@ export async function describeTemplates(ports: WrittenPorts, kind = "") {
   return `${blocks.join("\n\n")}\n\nNothing was sent.`;
 }
 
-function letterPreview(letter: WrittenLetter): WrittenPreview {
+function letterPreview(letter: WrittenLetter, logoSrc = ""): WrittenPreview {
   const design = (ELETTER_DESIGNS.some((item) => item.id === letter.design) ? letter.design : "plum") as EletterDesign;
   const packed = letterOnTemplate({ template: null, design, title: letter.title || "A letter", body: letter.body, who: letter.recipient });
   const preview = `${eletterDesignName(design)}\nTo: ${letter.recipient}\n\n${plainEletter(packed)}`;
@@ -603,10 +637,40 @@ function letterPreview(letter: WrittenLetter): WrittenPreview {
     previewHtml: renderEletter({
       letter: { ...packed, social: emptySocial() },
       contact: { name: letter.recipient, title: "", phone: "", email: "", place: "", website: "" },
-      logoSrc: "",
+      logoSrc,
       mode: "preview",
     }),
   };
+}
+
+function escapePreview(value: string) {
+  const amp = "&" + "amp;";
+  const lt = "&" + "lt;";
+  const gt = "&" + "gt;";
+  const quot = "&" + "quot;";
+  return String(value || "").replace(/&/g, amp).replace(/</g, lt).replace(/>/g, gt).replace(/"/g, quot);
+}
+
+export function cardTemplateHtml(input: { title: string; message: string; image?: string; photo?: string }) {
+  const image = String(input.image || "");
+  const photo = String(input.photo || "");
+  const art = image.startsWith("/") || image.startsWith("data:image/") || image.startsWith("https://")
+    ? `<img src="${escapePreview(image)}" alt="" style="display:block;width:100%;max-width:640px;height:auto;border:0">`
+    : "";
+  const portrait = photo.startsWith("/") || photo.startsWith("data:image/") || photo.startsWith("https://")
+    ? `<img src="${escapePreview(photo)}" alt="" style="display:block;width:96px;height:96px;object-fit:cover;border-radius:8px;border:0">`
+    : "";
+  const note = escapePreview(input.message).replace(/\n/g, "<br>");
+  return `<!DOCTYPE html><html><body style="margin:0;background:#f3efe6"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:12px"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff">${art}<tr><td style="padding:22px 24px 8px;font-family:Georgia,serif;font-size:18px;line-height:1.5;color:#1c1915">${note}</td></tr>${portrait ? `<tr><td style="padding:8px 24px 22px">${portrait}</td></tr>` : ""}</table></td></tr></table></body></html>`;
+}
+
+async function portraitFor(ports: WrittenPorts, kind: "card" | "newsletter" | "letter") {
+  const brand = ports.brand ? await ports.brand() : null;
+  if (!brand?.photo) return "";
+  if (kind === "card" && brand.photoOnCard === false) return "";
+  if (kind === "newsletter" && !brand.photoOnNewsletter) return "";
+  if (kind === "letter" && !brand.photoOnLetter) return "";
+  return brand.photo;
 }
 
 export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview }> {
@@ -636,7 +700,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     };
     const preview = await ports.saveDraft(draft);
     await ports.invalidateApproval?.();
-    return { text: `Saved a new draft. Nothing was sent.\n\n${draftText({ ...draft, letterId: preview.letterId })}`, preview };
+    return { text: `Shown on the ${design?.name || "Pine"} newsletter template. Nothing was sent.\n\n${draftText({ ...draft, letterId: preview.letterId })}`, preview };
   }
   if (name === "revise_newsletter") {
     const current = await ports.getDraft();
@@ -691,7 +755,54 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     if (!person.ok) return { text: person.error };
     const shown = await ports.previewCard(picked.title, person.name);
     if (!shown.ok) return { text: shown.error };
-    return { text: `${shown.preview.summary}\n\n${shown.preview.preview}\n\nNothing was sent.`, preview: shown.preview };
+    const card = cards.find((item) => item.title === picked.title);
+    const preview = {
+      ...shown.preview,
+      kind: "card-preview",
+      previewHtml: cardTemplateHtml({ title: picked.title, message: shown.preview.preview, image: card?.image, photo: await portraitFor(ports, "card") }),
+      previewImage: card?.image || "",
+    };
+    return { text: `Shown on the ${picked.title} card template for ${person.name}. Nothing was sent.\n\n${shown.preview.preview}`, preview };
+  }
+  if (name === "preview_campaign") {
+    const campaignName = String(args.name || "").trim().slice(0, 120);
+    if (!campaignName) return { text: "Which drip campaign? Nothing was started or sent." };
+    const given = Array.isArray(args.steps) ? args.steps.flatMap((item) => {
+      const row = item && typeof item === "object" ? item as { title?: unknown; body?: unknown } : null;
+      if (!row) return [];
+      const title = String(row.title || "").trim().slice(0, 140);
+      const body = String(row.body || "").trim().slice(0, 4000);
+      return title || body ? [{ title: title || campaignName, body }] : [];
+    }).slice(0, 8) : [];
+    const saved = given.length || !ports.getCampaign ? null : await ports.getCampaign(campaignName);
+    const steps = given.length ? given : saved?.steps || [];
+    if (!steps.length) {
+      const known = ports.listCampaigns ? await ports.listCampaigns() : [];
+      return { text: known.length ? `Which campaign? ${known.map((item) => item.name).join(", ")}. Nothing was started or sent.` : "No drip campaign was loaded. Nothing was started or sent." };
+    }
+    const requestedDesign = String(args.design || saved?.design || "plum");
+    const design = (ELETTER_DESIGNS.some((item) => item.id === requestedDesign) ? requestedDesign : "plum") as EletterDesign;
+    const every = Number(args.everyDays || saved?.everyDays || 7);
+    const first = steps[0];
+    const packed = letterOnTemplate({ template: null, design, title: first.title || campaignName, body: first.body || campaignName, who: "" });
+    const previewText = [
+      `${eletterDesignName(design)} template`,
+      `Campaign: ${campaignName}`,
+      `Every ${Number.isFinite(every) && every > 0 ? every : 7} days. Not started.`,
+      ...steps.map((step, index) => `${index + 1}. ${step.title}\n${step.body}`),
+    ].join("\n\n");
+    const preview: WrittenPreview = {
+      kind: "campaign-preview",
+      summary: `${campaignName} · ${eletterDesignName(design)} · not started`,
+      preview: previewText,
+      previewHtml: renderEletter({
+        letter: { ...packed, social: emptySocial() },
+        contact: { name: "", title: "", phone: "", email: "", place: "", website: "" },
+        logoSrc: await portraitFor(ports, "letter"),
+        mode: "preview",
+      }),
+    };
+    return { text: `Shown on the ${eletterDesignName(design)} template. The campaign was not started. Nothing was sent.\n\n${previewText}`, preview };
   }
   if (name === "search_provider_forms") {
     const query = String(args.query || "").trim();
@@ -724,9 +835,10 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     if (!recipient || !body) return { text: "A letter needs a recipient and the wording. Nothing was saved or sent." };
     if (!ports.saveLetter || !ports.getLetter) return { text: "E-letter drafts are not connected. Nothing was sent." };
     const current = await ports.getLetter();
-    const letter = { id: current?.id, recipient, title, body, design: current?.design || "" };
-    const preview = await ports.saveLetter(letter);
-    return { text: `Saved the e-letter to ${recipient}. It is not a greeting card. Nothing was sent.\n\n${preview.preview}`, preview };
+    const letter = { id: current?.id, recipient, title, body, design: current?.design || "plum" };
+    const stored = await ports.saveLetter(letter);
+    const shown = letterPreview({ ...letter, id: stored.id || letter.id }, await portraitFor(ports, "letter"));
+    return { text: `Shown on the ${eletterDesignName(letter.design as EletterDesign)} letter template for ${recipient}. Nothing was sent.\n\n${shown.preview}`, preview: shown };
   }
   if (name === "list_eletter_templates" || name === "list_templates") {
     const kind = name === "list_templates" ? String(args.kind || "") : "eletter";
@@ -746,7 +858,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const packed = letterOnTemplate({ template: null, design, title: current.title || "A letter", body: current.body, who: current.recipient });
     const letter = { ...current, title: packed.title, body: packed.body, design };
     const stored = await ports.saveLetter(letter);
-    const shown = letterPreview({ ...letter, id: stored.id || letter.id });
+    const shown = letterPreview({ ...letter, id: stored.id || letter.id }, await portraitFor(ports, "letter"));
     const others = all.filter((item) => item.id !== chosen.id).map((item) => item.name).join(", ");
     return { text: `Placed the letter to ${current.recipient} on ${chosen.name}. The wording and recipient are unchanged. Other e-letter templates: ${others}. Nothing was sent.\n\n${shown.preview}`, preview: shown };
   }
@@ -800,10 +912,11 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "The conversation, the open draft, and the tools are your context. You decide whether this is an edit, a new draft, a search, or a schedule. Do not let one word choose the workflow.",
     "You decide the action from the conversation and the tools. Do not guess a missing template, contact, link, file, or appointment. If a tool does not return it, say it was not returned. Do not switch the advisor to a different library.",
     "Newsletter designs, greeting cards, e-letter templates, and drip campaigns are four different libraries. Never say a library is missing when it is listed below. Never offer a greeting card when the advisor asked for a letter template.",
-    "A letter uses save_letter. Putting that letter on a template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
+    "Creating or sending a card, newsletter, letter, or drip campaign means showing it on that library's template. Use preview_card, save_newsletter, save_letter or apply_eletter_template, or preview_campaign. Do not answer with an unformatted note. Do not invent a template name or a card message.",
+    "A letter uses save_letter, which places it on an e-letter template. Putting that letter on another template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
     "Editing an invitation, a closing, or a title is a change to the open newsletter. It is not a meeting to book. Use revise_newsletter when the title or several sections change. Use revise_newsletter_section when only one section changes. Keep the same draft id.",
-    "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open.",
-    "Show an existing card with preview_card. Do not invent a card design.",
+    "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open. The saved result is the newsletter template.",
+    "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. Do not invent a card design.",
     "A provider form uses search_provider_forms so Useful Links are checked before the public web. A person uses list_contacts. Do not mix those.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Do not invent mail, files, meetings, or pages. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",

@@ -8,6 +8,7 @@ import { orchestrationControl } from "../orchestration.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import {
   calendarListing,
+  cardTemplateHtml,
   dispatchTypedAdvisor,
   executeWrittenTool,
   matchWrittenCard,
@@ -478,5 +479,38 @@ describe("template and service tools", () => {
     assert.match(files.text, /not connected/);
     assert.doesNotMatch(files.text, /uploaded a file/i);
   });
+
+  it("shows a season greeting on the card template, with the profile photo when it is on", async () => {
+    const picked = matchWrittenCard(
+      [{ title: "Holiday Greeting" }, { title: "Season's Greetings" }, { title: "Birthday Wishes" }],
+      "season greeting",
+    );
+    assert.equal(picked.ok && picked.title, "Season's Greetings");
+    const desk = ports(OPEN);
+    const shown = await executeWrittenTool({
+      ...desk,
+      async listCards() {
+        return [{ title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg" }];
+      },
+      async listContacts() {
+        return [{ name: "Avery Sample", email: "", tags: "" }];
+      },
+      async previewCard(cardTitle, recipient) {
+        return { ok: true as const, preview: { kind: "card-preview", summary: `${cardTitle} · ${recipient}`, preview: `Dear ${recipient},\n\nWishing you a peaceful season.`, previewHtml: "" } };
+      },
+      async brand() {
+        return { photo: "data:image/png;base64,aaaa", photoOnCard: true, photoOnNewsletter: true, photoOnLetter: true, name: "Masoud" };
+      },
+    }, "preview_card", { cardTitle: "Seasons Greeting", recipient: "Avery Sample" }, "send a season greeting card to avery");
+    assert.match(shown.text, /Season's Greetings card template/);
+    assert.match(shown.text, /Wishing you a peaceful season/);
+    assert.match(shown.preview?.previewHtml || "", /\/cards\/holiday\.jpg/);
+    assert.match(shown.preview?.previewHtml || "", /data:image\/png/);
+    assert.equal(shown.preview?.kind, "card-preview");
+    assert.doesNotMatch(shown.text, /no card template/i);
+    const html = cardTemplateHtml({ title: "Season's Greetings", message: "Dear Avery", image: "/cards/holiday.jpg", photo: "" });
+    assert.match(html, /<img/);
+  });
 });
+
 

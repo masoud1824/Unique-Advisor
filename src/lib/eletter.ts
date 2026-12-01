@@ -259,12 +259,12 @@ function footerBlock(theme: Theme, contact: string[], social: string, portrait: 
 }
 
 function smallPortrait(src: string) {
-  if (!(src.startsWith("cid:") || src.startsWith("data:image/") || src.startsWith("https://") || src.startsWith("http://"))) return "";
+  if (!(src.startsWith("cid:") || src.startsWith("data:image/") || src.startsWith("https://") || src.startsWith("http://") || src.startsWith("/"))) return "";
   return `<img src="${escapeAttr(src)}" alt="" style="display:block;width:auto;max-width:128px;height:auto;max-height:128px;border:0;border-radius:8px">`;
 }
 
 function logoBlock(src: string, name: string, ink: string) {
-  if (src.startsWith("cid:") || src.startsWith("data:image/") || src.startsWith("https://") || src.startsWith("http://")) {
+  if (src.startsWith("cid:") || src.startsWith("data:image/") || src.startsWith("https://") || src.startsWith("http://") || src.startsWith("/")) {
     return `<img src="${escapeAttr(src)}" alt="" style="display:block;width:auto;max-width:180px;height:auto;border:0">`;
   }
   return `<div style="font-family:Georgia,serif;font-size:18px;font-weight:700;color:${ink}">${escapeHtml(name.trim() || "Your name")}</div>`;
