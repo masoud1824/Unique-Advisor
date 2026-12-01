@@ -1,0 +1,124 @@
+import { CARDS, personalize } from "../catalog.ts";
+import { getSql } from "../db.ts";
+import { foundFormNote, linksForFormRequest, searchPublicFormPages } from "../form-lookup.ts";
+import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
+import type { WrittenDraft, WrittenPorts, WrittenPreview } from "./written-desk.ts";
+
+function previewText(draft: WrittenDraft) {
+  return draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
+}
+
+function asIssue(draft: WrittenDraft): NewsletterIssue {
+  const design = NEWSLETTER_DESIGNS.some((item) => item.id === draft.design) ? draft.design as NewsletterIssue["design"] : "pine";
+  return {
+    design,
+    kicker: "Newsletter",
+    title: draft.title,
+    subject: draft.title,
+    articles: draft.sections,
+    social: emptySocial(),
+  };
+}
+
+function unpackRow(row: { id: number; body: string } | undefined): WrittenDraft | null {
+  if (!row) return null;
+  const issue = unpackNewsletter(String(row.body || ""));
+  if (!issue || issue.articles.length < 1) return null;
+  return {
+    title: issue.title,
+    design: issue.design,
+    letterId: Number(row.id),
+    sections: issue.articles.map((article) => ({ title: article.title, body: article.body })),
+  };
+}
+
+export function createWrittenPorts(advisorId: number, slug: string, code: string, preferredLetterId = 0): WrittenPorts {
+  return {
+    designs: NEWSLETTER_DESIGNS.map((item) => ({ id: item.id, name: item.name, detail: item.detail })),
+    async getDraft() {
+      const sql = await getSql();
+      const preferred = Number(preferredLetterId) || 0;
+      if (preferred > 0) {
+        const chosen = await sql<{ id: number; body: string }>`select id, body from saved_letters where advisor_id = ${advisorId} and id = ${preferred} limit 1`;
+        const draft = unpackRow(chosen[0]);
+        if (draft) return draft;
+      }
+      const rows = await sql<{ id: number; body: string }>`select id, body from saved_letters where advisor_id = ${advisorId} order by id desc limit 12`;
+      for (const row of rows) {
+        const draft = unpackRow(row);
+        if (draft) return draft;
+      }
+      return null;
+    },
+    async saveDraft(draft) {
+      const sql = await getSql();
+      const issue = asIssue(draft);
+      const body = packNewsletter(issue);
+      let letterId = Number(draft.letterId || 0);
+      if (letterId > 0) {
+        await sql`update saved_letters set title = ${issue.title}, subject = ${issue.subject}, body = ${body} where id = ${letterId} and advisor_id = ${advisorId}`;
+      } else {
+        const inserted = await sql<{ id: number }>`insert into saved_letters (advisor_id, title, subject, body) values (${advisorId}, ${issue.title}, ${issue.subject}, ${body}) returning id`;
+        letterId = Number(inserted[0]?.id || 0);
+      }
+      const preview = previewText({ ...draft, design: issue.design });
+      const html = renderNewsletter({ issue, contact: { name: "", phone: "", email: "", place: "", website: "" }, logoSrc: "", mode: "preview" });
+      let actionId = 0;
+      try {
+        await sql`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and status = 'pending' and kind = 'newsletter-preview'`;
+        const stored = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload) values (${advisorId}, 'newsletter-preview', ${`${issue.title} · not for sending`}, ${JSON.stringify({ ...issue, letterId, preview })}) returning id`;
+        actionId = Number(stored[0]?.id || 0);
+      } catch {
+        actionId = 0;
+      }
+      void slug;
+      void code;
+      return { id: actionId, letterId, kind: "newsletter-preview", summary: `${issue.title} · ${issue.design} · not for sending`, preview, previewHtml: html };
+    },
+    async listCards() {
+      const sql = await getSql();
+      const saved = await sql<{ id: number; title: string; message: string }>`select id, title, message from saved_cards where advisor_id = ${advisorId} order by id desc limit 40`;
+      return [
+        ...CARDS.map((card) => ({ title: card.title, message: card.message, image: card.image || "" })),
+        ...saved.map((row) => ({ title: row.title, message: row.message, image: `/api/cards/${row.id}?v=2` })),
+      ];
+    },
+    async listContacts(query) {
+      const sql = await getSql();
+      const rows = await sql<{ full_name: string; email: string; tags: string }>`select full_name, email, tags from contacts where advisor_id = ${advisorId} order by full_name limit 500`;
+      const needle = query.trim().toLowerCase();
+      return rows.flatMap((row) => {
+        const name = String(row.full_name || "");
+        if (needle && !`${name} ${row.email} ${row.tags}`.toLowerCase().includes(needle)) return [];
+        return [{ name, email: String(row.email || ""), tags: String(row.tags || "") }];
+      }).slice(0, 20);
+    },
+    async previewCard(cardTitle, recipient) {
+      const cards = await this.listCards();
+      const wanted = cardTitle.trim().toLowerCase();
+      const matches = cards.filter((card) => card.title.toLowerCase() === wanted || card.title.toLowerCase().includes(wanted));
+      if (matches.length !== 1) {
+        return { ok: false as const, error: matches.length ? `Which card? ${matches.map((card) => card.title).join(", ")}. Nothing was sent.` : "That card is not on this desk. Nothing was sent." };
+      }
+      const people = await this.listContacts(recipient);
+      const person = people.find((row) => row.name.toLowerCase() === recipient.trim().toLowerCase()) || (people.length === 1 ? people[0] : null);
+      if (!person) return { ok: false as const, error: `${recipient.trim() || "That person"} is not a saved contact for this advisor. Nothing was sent.` };
+      const message = personalize(matches[0].message, person.name).replace(/^(?:[^\n]*@[^\n]*\n+)+/, "");
+      const preview: WrittenPreview = {
+        kind: "card-preview",
+        summary: `${matches[0].title} · ${person.name} · not for sending`,
+        preview: message,
+        previewHtml: `<article><h1>${matches[0].title}</h1><p>${message.replace(/\n/g, "<br>")}</p></article>`,
+      };
+      return { ok: true as const, preview };
+    },
+    async searchForms(query) {
+      const sql = await getSql();
+      const links = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`;
+      const matched = linksForFormRequest(links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })), query);
+      if (matched.length > 1) return `Which saved page?\n${matched.map((link) => `- ${link.label}`).join("\n")}\nNothing was sent.`;
+      if (matched.length === 1) return foundFormNote(matched[0].label, matched[0].url, matched[0].label);
+      return searchPublicFormPages(query);
+    },
+  };
+}

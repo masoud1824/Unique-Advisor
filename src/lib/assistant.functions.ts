@@ -24,6 +24,8 @@ import { CARDS, personalize } from "@/lib/catalog";
 import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard, setDailyBirthdayCards } from "@/lib/birthday-desk";
 import { birthdayCardsToSend, birthdayRequestReply, claimKey, personHasBirthday, planBirthdayRun, yesterday, zonedParts, type BirthdayClaim, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
+import { modelWrittenTurn, runWrittenDesk } from "@/lib/agent/written-desk.ts";
+import { createWrittenPorts } from "@/lib/agent/written-ports.ts";
 import { factsFromResponse, publicAssistantError, type ProviderCall } from "@/lib/assistant-diagnostics";
 import { getSql } from "@/lib/db";
 import { attachPreviews, bindPreviewMessages, readChatPreviewRows, type ChatPreviewRow } from "@/lib/chat-previews";
@@ -4778,7 +4780,8 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
     return { ok: true as const, reply, drafts: [], actions: [] };
   }
   try {
-  if (shouldReplacePreview(command) || shouldReplacePreview(latest.content)) {
+  const writtenTurn = data.source !== "voice" && modelWrittenTurn(latest.content) && modelWrittenTurn(command);
+  if (!writtenTurn && (shouldReplacePreview(command) || shouldReplacePreview(latest.content))) {
     await discardPreviewActions(gate.row.id, true);
   }
   await remember(gate.row.id, chatId, "user", latest.content);
@@ -4790,6 +4793,35 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
     return replyWith(gate.row.id, chatId, reply, onDelta);
   }
   try {
+    if (writtenTurn) {
+      let written: Awaited<ReturnType<typeof runWrittenDesk>>;
+      try {
+        written = await runWrittenDesk({
+          text: latest.content,
+          history: priorThread.map((turn) => ({ role: turn.role, content: turn.content })),
+          ports: createWrittenPorts(gate.row.id, data.slug || "", data.code || "", preferredNewsletter || draftCopyId(priorThread) || 0),
+          apiKey: await grokApiKey(),
+        });
+      } catch (error) {
+        console.error("[assistant] written", error instanceof Error ? error.message : "failed");
+        handled = "model-unavailable";
+        return replyWith(gate.row.id, chatId, "The written assistant could not run. No keyword reply was used.", onDelta);
+      }
+      if (written.calledModel) {
+        calls.push({
+          provider: "xai",
+          model: written.returnedModel || written.requestedModel,
+          requestId: written.requestId,
+          promptTokens: written.inputTokens,
+          completionTokens: written.outputTokens,
+          totalTokens: written.inputTokens != null && written.outputTokens != null ? written.inputTokens + written.outputTokens : null,
+          at: new Date().toISOString(),
+          detail: `requested ${written.requestedModel}; returned ${written.returnedModel || "none"}; tools ${written.tools.map((item) => item.name).join(", ") || "none"}`.slice(0, 180),
+        });
+      }
+      handled = written.calledModel ? "grok" : "model-unavailable";
+      return replyWith(gate.row.id, chatId, written.reply, onDelta, written.actions);
+    }
     const rules = await readRules(gate.row.id);
     const note = (rules.rules || []).filter((rule) => rule.on).map((rule) => rule.text).join("\n");
     const page = String(data.page || "").trim().slice(0, 80);
