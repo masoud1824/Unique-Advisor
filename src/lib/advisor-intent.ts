@@ -1978,7 +1978,8 @@ export function isReviewAsk(text: string) {
 
 export function isFileAsk(text: string) {
   const tidy = tidyHeard(text);
-  if (blocksLookup(tidy) || isTextEdit(tidy) || isCardAsk(tidy) || isNewsletterAsk(tidy) || isEletterAsk(tidy) || isCampaignAsk(tidy) || isInboxAsk(tidy)) return false;
+  if (blocksLookup(tidy) || isTextEdit(tidy) || isCardAsk(tidy) || isNewsletterAsk(tidy) || isNewsletterEdit(tidy) || isEletterAsk(tidy) || isCampaignAsk(tidy) || isInboxAsk(tidy)) return false;
+  if (/\bnewsletters?\b/i.test(tidy)) return false;
   return /\b(?:products?|history|file|tell me about|what do we know|kyc|pull up|on file)\b/i.test(tidy)
     && !/\b(?:who|whose|everyone|all contacts|due)\b/i.test(tidy);
 }
@@ -2141,6 +2142,16 @@ export function taskHeading(kind: string) {
   return names[kind] || "Task";
 }
 
+function literalPieceRemoval(tidy: string) {
+  if (!/\b(?:remove|delete|drop|take out|cut)\b/i.test(tidy)) return false;
+  if (/\b(?:contact|recipient|meeting|appointment)\b/i.test(tidy)) return false;
+  if (/\b(?:warm|professional|client-friendly|disclaimers?|tone)\b/i.test(tidy)) return false;
+  if (/\bkeep\b/i.test(tidy) && /\b(?:sections?|articles?|parts?)\b/i.test(tidy)) return false;
+  const after = tidy.match(/\b(?:remove|delete|drop|cut|take out)\s+(?:the\s+)?(.+)$/i)?.[1] || "";
+  if (!after || /[.?!]/.test(after) || /\b(?:do not|don't|without)\b/i.test(after)) return false;
+  return after.split(/\s+/).length <= 8;
+}
+
 export function pieceChange(text: string) {
   const tidy = tidyHeard(text);
   if (/^(?:yes|yeah|yep|no|nope|cancel|stop)\b/i.test(tidy)) return "";
@@ -2148,8 +2159,8 @@ export function pieceChange(text: string) {
   if (/\b(?:template|design|stationery|layout)\b/i.test(tidy) && /\b(?:change|switch|use|different|another|new)\b/i.test(tidy)) return "template" as const;
   if (/\b(?:shorter|shorten|condense|briefer)\b/i.test(tidy)) return "shorter" as const;
   if (/\b(?:longer|lengthen|expand)\b/i.test(tidy) && !/\bexpand the (?:list|search)\b/i.test(tidy)) return "longer" as const;
-  if (/\b(?:remove|delete|drop|take out|cut)\b/i.test(tidy) && !/\b(?:contact|recipient|meeting|appointment)\b/i.test(tidy)) return "remove" as const;
-  if (/\b(?:add|insert|include)\b/i.test(tidy) && !/\b(?:contact|recipient|article about)\b/i.test(tidy)) return "add" as const;
+  if (literalPieceRemoval(tidy)) return "remove" as const;
+  if (/\b(?:add|insert|include)\b/i.test(tidy) && !/\b(?:do not|don't|never|without)\s+(?:add|insert|include)\b/i.test(tidy) && !/\b(?:contact|recipient|article about)\b/i.test(tidy)) return "add" as const;
   if (/\b(?:change|edit|revise|rewrite|update|reword)\b/i.test(tidy) && /\b(?:wording|content|text|part|paragraph|sentence|opening|closing|line|section|message|body|it|this|that)\b/i.test(tidy)) return "wording" as const;
   return "";
 }

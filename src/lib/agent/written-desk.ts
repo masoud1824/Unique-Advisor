@@ -119,6 +119,30 @@ const TOOLS = [
   {
     type: "function",
     function: {
+      name: "revise_newsletter",
+      description: "Rewrite the open newsletter in the requested voice. Keep the same number of sections. Do not add product recommendations. Nothing is sent.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          title: { type: "string" },
+          sections: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              properties: { title: { type: "string" }, body: { type: "string" } },
+              required: ["title", "body"],
+            },
+          },
+        },
+        required: ["sections"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "revise_newsletter_section",
       description: "Replace only one section of the open draft. Other sections stay exactly as they are. Nothing is sent.",
       parameters: {
@@ -201,8 +225,8 @@ export function modelWrittenTurn(text: string) {
   const tidy = tidyHeard(text);
   if (!tidy) return false;
   if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksManualBirthdaySend(tidy) || asksContactEligibilityTest(tidy) || asksDeliverySimulation(tidy) || asksTodaysBirthdayCards(tidy)) return false;
-  if (agreesToSendCard(tidy) || isBareRefusal(tidy) || declinesCard(tidy)) return false;
-  if (isTimeAgreement(tidy) && tidy.split(/\s+/).length < 8) return false;
+  if (isBareRefusal(tidy) || declinesCard(tidy)) return false;
+  if ((agreesToSendCard(tidy) || isTimeAgreement(tidy)) && tidy.split(/\s+/).length < 12) return false;
   if (/^change(?: the)? time\b/i.test(tidy)) return false;
   if (isCalendarAsk(tidy) || isZoomAsk(tidy)) return false;
   if (/\bcancel\b/i.test(tidy) && /\b(?:pending|approval|staged)\b/i.test(tidy)) return false;
@@ -211,13 +235,26 @@ export function modelWrittenTurn(text: string) {
   return true;
 }
 
-/** A new newsletter, not a design change or a one-section edit that merely mentions a draft. */
+/** Rewrite the open draft without adding or dropping a section. */
+export function restylesOpenNewsletter(text: string) {
+  const tidy = tidyHeard(text);
+  if (/\b(?:new|another)\s+newsletters?\b/i.test(tidy)) return false;
+  if (!/\bnewsletters?\b/i.test(tidy) && !/\b(?:sections?|articles?)\b/i.test(tidy)) return false;
+  if (/\b(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:section|article|part)\b/i.test(tidy) && !/\b(?:keep|all|every|three|whole)\b/i.test(tidy)) return false;
+  return /\b(?:warm|professional|client-friendly|friendlier|tone|disclaimers?)\b/i.test(tidy)
+    || (/\bkeep\b/i.test(tidy) && /\b(?:sections?|articles?|parts?)\b/i.test(tidy) && /\bnewsletters?\b/i.test(tidy));
+}
+
+/** A new newsletter, not a tone edit that says “make the newsletter warm”. */
 export function startsWrittenNewsletter(text: string) {
   const tidy = tidyHeard(text);
   if (!/\bnewsletters?\b/i.test(tidy)) return false;
-  if (asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy)) return false;
+  if (asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy) || restylesOpenNewsletter(tidy)) return false;
   if (/\b(?:section|article)\b/i.test(tidy) && /\b(?:shorter|shorten|edit|change|rewrite|invitation)\b/i.test(tidy)) return false;
-  return /\b(?:create|write|prepare|start|draft|make)\b/i.test(tidy);
+  if (/\bmake\b/i.test(tidy) && !/\bmake\s+(?:me\s+)?(?:a|an|another|new|short|brief)\b/i.test(tidy)) {
+    return /\b(?:create|write|prepare|start|draft|build)\b/i.test(tidy);
+  }
+  return /\b(?:create|write|prepare|start|draft|make|build)\b/i.test(tidy);
 }
 
 function clip(value: string, max = 500) {
@@ -269,6 +306,16 @@ function sameSection(left: WrittenSection, right: WrittenSection) {
   return left.title === right.title && left.body === right.body;
 }
 
+function readSections(value: unknown) {
+  return Array.isArray(value) ? value.flatMap((item) => {
+    const row = item && typeof item === "object" ? item as { title?: unknown; body?: unknown } : null;
+    if (!row) return [];
+    const title = String(row.title || "").trim().slice(0, 140);
+    const body = String(row.body || "").trim().slice(0, 4000);
+    return title && body ? [{ title, body }] : [];
+  }).slice(0, 6) : [];
+}
+
 export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview }> {
   if (name === "get_current_draft") {
     return { text: draftText(await ports.getDraft()) };
@@ -287,10 +334,11 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     }).slice(0, 6) : [];
     if (sections.length < 1) return { text: "A newsletter needs at least one section with a title and body. Nothing was saved or sent." };
     const creating = startsWrittenNewsletter(userText);
+    const restyling = restylesOpenNewsletter(userText);
     if (current && !creating) {
-      if (sections.length !== current.sections.length) return { text: "A draft is already open. Change one section with revise_newsletter_section. Nothing was replaced or sent." };
+      if (sections.length !== current.sections.length) return { text: `Keep all ${current.sections.length} sections. Nothing was replaced or sent.` };
       const changed = sections.filter((section, index) => !sameSection(section, current.sections[index])).length;
-      if (changed > 1) return { text: "A draft is already open. Change one section with revise_newsletter_section, or one design with apply_newsletter_design. Nothing was replaced or sent." };
+      if (changed > 1 && !restyling) return { text: "A draft is already open. Change one section with revise_newsletter_section, or rewrite the whole draft with revise_newsletter. Nothing was replaced or sent." };
     }
     const design = knownDesign(ports, String(args.design || current?.design || "pine"));
     const draft: WrittenDraft = {
@@ -302,7 +350,18 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const preview = await ports.saveDraft(draft);
     return { text: `Saved the draft. Nothing was sent.\n\n${draftText(draft)}`, preview };
   }
+  if (name === "revise_newsletter") {
+    if (!restylesOpenNewsletter(userText)) return { text: "That request does not rewrite the whole newsletter. Nothing was changed or sent." };
+    const current = await ports.getDraft();
+    if (!current) return { text: "No newsletter draft is open. Nothing was changed or sent." };
+    const sections = readSections(args.sections);
+    if (sections.length !== current.sections.length) return { text: `Keep all ${current.sections.length} sections. Nothing was changed or sent.` };
+    const draft = { ...current, title: String(args.title || current.title).trim().slice(0, 120) || current.title, sections };
+    const preview = await ports.saveDraft(draft);
+    return { text: `Rewrote the open newsletter. All ${sections.length} sections remain. Nothing was sent.\n\n${draftText(draft)}`, preview };
+  }
   if (name === "revise_newsletter_section") {
+    if (restylesOpenNewsletter(userText)) return { text: "This request rewrites the whole newsletter. Call revise_newsletter with all sections. Nothing was changed or sent." };
     if (startsWrittenNewsletter(userText)) return { text: "The advisor asked for a new newsletter. Call save_newsletter. Nothing was changed or sent." };
     const current = await ports.getDraft();
     if (!current) return { text: "No newsletter draft is open. Nothing was changed or sent." };
@@ -366,6 +425,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, text: str
     `Open draft:\n${draftText(draft)}`,
   ];
   if (startsWrittenNewsletter(text)) lines.push("The advisor is asking for a new newsletter. Call save_newsletter with every section. Do not revise an older draft.");
+  else if (restylesOpenNewsletter(text) && draft) lines.push("The advisor wants this open newsletter rewritten. Keep the same number of sections and the same subjects. You may change every section's wording. Remove empty tables and disclaimer lines that are not part of the advice. Do not add product recommendations. Do not send. Call revise_newsletter with all sections.");
   else if (draft) lines.push("A draft is open. Change only the section or design the advisor named. Leave every other section word for word.");
   return lines.join("\n\n");
 }

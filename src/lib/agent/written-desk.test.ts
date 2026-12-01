@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { adjustPieceText, isFileAsk, pieceChange, taskKind } from "../advisor-intent.ts";
+import { isNewNewsletterDraft } from "../workspace-policy.ts";
 import {
   executeWrittenTool,
   matchWrittenCard,
   matchWrittenContact,
   modelWrittenTurn,
+  restylesOpenNewsletter,
   runWrittenDesk,
   startsWrittenNewsletter,
   type WrittenDraft,
   type WrittenPorts,
 } from "./written-desk.ts";
+
+const TONE = "Keep the three sections, but make the newsletter warm, professional, and client-friendly. Remove the empty table and unnecessary disclaimers. Do not add product recommendations or send anything.";
+const TONE_EQUIVALENTS = [
+  "Please warm up the tone of this newsletter so it sounds professional and easy for a client to read. Drop the blank table and the extra caveats. Leave all three sections, and do not recommend products or send it.",
+  "Rewrite the open newsletter in a warmer, more professional voice. Keep the three sections. Take out the empty table and the disclaimers. No product pitch, and do not send.",
+];
 
 const DESIGNS = [
   { id: "pine", name: "Pine", detail: "Cream page" },
@@ -100,6 +109,47 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.equal(startsWrittenNewsletter("Show available newsletter designs and apply one to this draft."), false);
     assert.equal(startsWrittenNewsletter("Make the second section shorter and add an invitation to book a review."), false);
     assert.equal(startsWrittenNewsletter("Create a short newsletter with three sections about reviewing financial goals. Show me a draft. Do not send."), true);
+  });
+
+  it("does not treat a tone edit as a literal removal or a client-file lookup", async () => {
+    for (const line of [TONE, ...TONE_EQUIVALENTS]) {
+      assert.equal(modelWrittenTurn(line), true, line);
+      assert.equal(startsWrittenNewsletter(line), false, line);
+      assert.equal(restylesOpenNewsletter(line), true, line);
+      assert.equal(isNewNewsletterDraft(line), false, line);
+      assert.equal(isFileAsk(line), false, line);
+      assert.notEqual(taskKind(line), "file", line);
+      assert.notEqual(pieceChange(line), "remove", line);
+      assert.notEqual(pieceChange(line), "add", line);
+      const missed = adjustPieceText("1. One\nBody one.\n\n2. Two\nBody two.\n\n3. Three\nBody three.", "remove", line);
+      assert.equal(missed.ok, false);
+      assert.match(missed.note, /could not find|What should I remove/);
+    }
+    assert.equal(pieceChange("remove the last sentence"), "remove");
+    assert.equal(isFileAsk("what products does Majid Hashemi have"), true);
+    const open = ports(OPEN);
+    const rewritten = await executeWrittenTool(open, "revise_newsletter", {
+      sections: [
+        { title: "Where things stand", body: "Your plan still fits the life you described. The accounts are in place." },
+        { title: "What has changed", body: "A few assumptions are older than they should be. We can look at those together." },
+        { title: "The next step", body: "Choose one goal and compare it with the current plan." },
+      ],
+    }, TONE);
+    assert.match(rewritten.text, /All 3 sections remain/);
+    assert.match(rewritten.text, /Nothing was sent/);
+    assert.equal(open.savedDraft?.letterId, 41);
+    assert.equal(open.savedDraft?.sections.length, 3);
+    assert.notEqual(open.savedDraft?.sections[1].body, OPEN.sections[1].body);
+    assert.doesNotMatch(open.savedDraft?.sections.map((section) => section.body).join("\n") || "", /product/i);
+    const dropped = await executeWrittenTool(ports(OPEN), "revise_newsletter", {
+      sections: [{ title: "Only one", body: "This drops the other sections." }],
+    }, TONE);
+    assert.match(dropped.text, /Keep all 3 sections/);
+    assert.equal(dropped.preview, undefined);
+    const oneSection = await executeWrittenTool(ports(OPEN), "revise_newsletter", {
+      sections: OPEN.sections.map((section, index) => index === 1 ? { ...section, body: "Shorter." } : section),
+    }, "Make the second section shorter and add an invitation to book a review.");
+    assert.match(oneSection.text, /does not rewrite the whole newsletter/);
   });
 
   it("does not call the model or a keyword reply when the model is off", async () => {

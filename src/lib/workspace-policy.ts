@@ -121,6 +121,8 @@ export function isNewNewsletterDraft(text: string) {
   if (/\b(?:designs?|templates?|layouts?|stationery)\b/i.test(tidy) && /\b(?:show|available|list|apply|use|change|switch)\b/i.test(tidy)) return false;
   if (/\b(?:open|reopen)\b/i.test(tidy) && /\b(?:saved|existing|archive|copy)\b/i.test(tidy)) return false;
   if (/\b(?:open|reopen)\s+(?:the\s+)?(?:saved\s+)?newsletters?\b/i.test(tidy)) return false;
+  if (/\b(?:keep|leave)\b/i.test(tidy) && /\b(?:sections?|articles?|parts?)\b/i.test(tidy)) return false;
+  if (/\bmake\b/i.test(tidy) && !/\bmake\s+(?:me\s+)?(?:a|an|another|new|short|brief)\b/i.test(tidy) && !/\b(?:create|write|prepare|draft|build)\b/i.test(tidy)) return false;
   return /\b(?:create|write|make|prepare|draft|build)\b/i.test(tidy);
 }
 
