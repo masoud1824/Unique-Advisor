@@ -1934,8 +1934,8 @@ function CardsTab({ code, desk, reload, ping }: DeskTabProps) {
 										children: card.title
 									}), /* @__PURE__ */ jsx("p", {
 										className: "text-sm",
-										style: { color: "#c9a227" },
-										children: "Saved by this practice"
+										style: { color: "#5a6a7a", whiteSpace: "pre-wrap" },
+										children: card.body.split("\n").map((line) => line.trim()).filter((line) => line && !/^dear\b/i.test(line)).join("\n") || card.title
 									})]
 								}),
 								/* @__PURE__ */ jsx(AdvisorFooter, { desk })
