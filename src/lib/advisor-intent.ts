@@ -644,7 +644,7 @@ export function grokMayRewrite(text: string) {
   if (askedSavedLetterName(tidy)) return false;
   if (isNewsletterAsk(tidy)) return false;
   if (isEletterAsk(tidy) && eletterFromRequest(tidy)?.body) return false;
-  if (asksExplicitWebFormSearch(tidy) || isNewNewsletterDraft(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy) || isNewsletterArticleAdd(tidy)) return false;
+  if (asksExplicitWebFormSearch(tidy) || isNewNewsletterDraft(tidy) || asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy) || isNewsletterArticleAdd(tidy)) return false;
   if (isBareRefusal(tidy) || agreesToSendCard(tidy) || declinesCard(tidy)) return false;
   if (isCardAsk(tidy) || isPronounShorten(tidy)) return false;
   if (splitSecretaryTasks(tidy).length > 1) return false;
@@ -1496,6 +1496,13 @@ export function isNewsletterEdit(text: string) {
   return /\b(?:newsletter|article|part|section|story|paragraph)\b/i.test(tidy);
 }
 
+export function asksNewsletterDesigns(text: string) {
+  const tidy = tidyHeard(text);
+  if (!/\b(?:newsletters?|drafts?)\b/i.test(tidy)) return false;
+  if (!/\b(?:designs?|templates?|layouts?|stationery)\b/i.test(tidy)) return false;
+  return /\b(?:show|available|list|apply|use|change|switch|which|what)\b/i.test(tidy);
+}
+
 export function isNewsletterHold(text: string) {
   const tidy = tidyHeard(text);
   if (asksArchiveSearch(tidy) || isNewNewsletterDraft(tidy)) return false;
@@ -1585,7 +1592,7 @@ export function isNotesNewsletter(text: string) {
 export function isNewsletterAsk(text: string) {
   const tidy = tidyHeard(text).replace(/\bseznd\b/gi, "send");
   if (isNewsletterArchiveAsk(tidy)) return true;
-  if (ordinaryBlocked(tidy) || isNewsletterEdit(tidy) || isNewsletterHold(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy)) return false;
+  if (ordinaryBlocked(tidy) || isNewsletterEdit(tidy) || isNewsletterHold(tidy) || asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy)) return false;
   if (isNotesNewsletter(tidy)) return true;
   if (!/\bnewsletters?\b/i.test(tidy)) return false;
   return /\b(?:create|write|make|prepare|draft|send|build|about|with)\b/i.test(tidy);

@@ -118,6 +118,7 @@ function isNewsletterHoldText(text: string) {
 export function isNewNewsletterDraft(text: string) {
   const tidy = String(text || "");
   if (!/\bnewsletters?\b/i.test(tidy)) return false;
+  if (/\b(?:designs?|templates?|layouts?|stationery)\b/i.test(tidy) && /\b(?:show|available|list|apply|use|change|switch)\b/i.test(tidy)) return false;
   if (/\b(?:open|reopen)\b/i.test(tidy) && /\b(?:saved|existing|archive|copy)\b/i.test(tidy)) return false;
   if (/\b(?:open|reopen)\s+(?:the\s+)?(?:saved\s+)?newsletters?\b/i.test(tidy)) return false;
   return /\b(?:create|write|make|prepare|draft|build)\b/i.test(tidy);
