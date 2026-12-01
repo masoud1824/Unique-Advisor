@@ -18,6 +18,9 @@ import {
   foundFormNote,
   officialFormWebSearch,
   searchPublicFormPages,
+  searchOpenWeb,
+  pickReportedLinks,
+  withSearchUrls,
   verifySavedDocument,
   webSearchBlockedNote,
 } from "./form-lookup.ts";
@@ -180,5 +183,97 @@ describe("explicit provider form web search", () => {
     assert.equal(follow, "");
     if (previous === undefined) delete process.env.UA_RELEASE_ENV;
     else process.env.UA_RELEASE_ENV = previous;
+  });
+});
+
+describe("official provider search", () => {
+  const query = "Manulife individual life insurance beneficiary-change form. Search official Canadian provider websites only.";
+  const pdf = "https://www.manulife.com/content/dam/consumer-portal/documents/en/forms/retail/NN0283.pdf";
+  const source = "https://www.manulife.com/ca/en/personal/support/faq/how-to-change-a-beneficiary";
+  const citations = [
+    pdf,
+    "https://www.manulife.com/content/dam/consumer-portal/documents/fr/forms/retail/NN0283.pdf",
+    "https://advisor.manulife.ca/content/dam/manulife-advisor-portal/documents/en/forms/insurance/policy-service/manulife-insurance-beneficiary-designation-nn1001e.pdf",
+    "https://www.manulife.com/content/dam/manulife-com/ca/personal/customer-support-and-self-service/forms/group-benefits/GL1435.pdf",
+    source,
+    "https://en.wikipedia.org/wiki/Manulife",
+    "https://www.manulife.com/",
+  ];
+
+  it("keeps the official individual form and its source page, and drops other sites", () => {
+    const picked = pickReportedLinks(query, citations.map((href) => ({ title: href, href })));
+    assert.equal(picked.kind, "form");
+    assert.deepEqual(picked.links.map((link) => link.href), [pdf, source]);
+    const note = "The public search did not open (403). No form was returned.";
+    const tool = `Provenance: public web search just now.\nForm file: ${pdf}\nSource page: ${source}\nNothing was invented.`;
+    assert.equal(withSearchUrls(note, [tool]).includes(pdf), true);
+    assert.equal(withSearchUrls(note, [tool]).includes("did not open"), false);
+    const invented = `Form file: https://www.manulife.com/content/dam/manulife-com/ca/personal/customer-support-and-self-service/forms/insurance/retail/NN0283.pdf`;
+    assert.equal(withSearchUrls(invented, [tool]).includes("manulife-com"), false);
+    assert.match(withSearchUrls(invented, [tool]), new RegExp(pdf.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  });
+
+  it("uses cited pages when the search engine answers 403", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const calls: string[] = [];
+    const reply = await searchOpenWeb(query, (async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      calls.push(href);
+      if (href.includes("api.x.ai")) {
+        const headers = new Headers(init?.headers);
+        assert.equal(headers.get("authorization"), "Bearer test-key");
+        return new Response(JSON.stringify({
+          output: [{ content: [{ annotations: citations.map((item) => ({ type: "url_citation", url: item, title: "1" })) }] }],
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
+    }) as typeof fetch);
+    assert.equal(calls.some((href) => href.includes("duckduckgo")), false);
+    assert.match(reply, new RegExp(`Form file: ${pdf.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(reply, /how-to-change-a-beneficiary/);
+    assert.doesNotMatch(reply, /wikipedia|GL1435|did not open \(403\)|manulife-com/);
+    assert.match(reply, /Nothing was invented/);
+    if (previous === undefined) delete process.env.XAI_API_KEY;
+    else process.env.XAI_API_KEY = previous;
+  });
+
+  it("falls through a refused citation search to the next public results", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const reply = await searchOpenWeb(query, (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("api.x.ai") || href.includes("duckduckgo")) return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
+      if (href.includes("bing.com")) {
+        return new Response(`<rss><channel><item><title>How to change a beneficiary</title><link>https://www.manulife.ca/personal/support/faq/how-to-change-a-beneficiary.html</link></item><item><title>Wiki</title><link>https://en.wikipedia.org/wiki/Manulife</link></item></channel></rss>`, { status: 200, headers: { "content-type": "application/rss+xml" } });
+      }
+      return new Response("no", { status: 500 });
+    }) as typeof fetch);
+    assert.match(reply, /manulife\.ca\/personal\/support\/faq\/how-to-change-a-beneficiary\.html/);
+    assert.doesNotMatch(reply, /wikipedia|did not open \(403\)/);
+    if (previous === undefined) delete process.env.XAI_API_KEY;
+    else process.env.XAI_API_KEY = previous;
+  });
+
+  it("says the search failed when every engine refuses, and still does not search while outbound is blocked", async () => {
+    const previousKey = process.env.XAI_API_KEY;
+    const previousBlock = process.env.UA_OUTBOUND_BLOCK;
+    process.env.XAI_API_KEY = "test-key";
+    const failed = await searchOpenWeb(query, (async () => new Response("no", { status: 403, headers: { "content-type": "text/html" } })) as typeof fetch);
+    assert.match(failed, /access failure|did not open \(403\)/);
+    assert.match(failed, /Nothing was invented/);
+    assert.doesNotMatch(failed, /manulife\.com\/content/);
+    process.env.UA_OUTBOUND_BLOCK = "1";
+    let called = false;
+    const blocked = await searchPublicFormPages(query, (() => {
+      called = true;
+      return Promise.resolve(new Response("no"));
+    }) as typeof fetch);
+    assert.equal(called, false);
+    assert.match(blocked, /was not searched/);
+    if (previousKey === undefined) delete process.env.XAI_API_KEY;
+    else process.env.XAI_API_KEY = previousKey;
+    if (previousBlock === undefined) delete process.env.UA_OUTBOUND_BLOCK;
+    else process.env.UA_OUTBOUND_BLOCK = previousBlock;
   });
 });

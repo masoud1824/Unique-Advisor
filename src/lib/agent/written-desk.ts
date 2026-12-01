@@ -1,4 +1,5 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
+import { withSearchUrls } from "../form-lookup.ts";
 import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
@@ -291,7 +292,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "search_provider_forms",
-      description: "Search this advisor's saved form links, then the public web only if the application allows it. Do not invent a URL.",
+      description: "Search this advisor's saved form links first. If none match, search the public web. When the advisor asked for official Canadian provider sites, put the insurer, the form, and that limit in the query. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A refused search is an access failure, not a missing form. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -410,7 +411,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "search_web",
-      description: "Search the public web for a form or any other fact the advisor asked for. Do not invent a page. Nothing is sent.",
+      description: "Search the public web and return the source pages. When the advisor asked for official Canadian provider sites, the query must name the insurer and say official Canadian provider sites. Quote only the URLs the tool returns. Do not invent or rewrite a page. A refused search is an access failure, not a missing form. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -1112,7 +1113,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
     "A provider form uses search_provider_forms so Useful Links are checked before the public web. A person uses list_contacts. Do not mix those.",
-    "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Do not invent mail, files, meetings, or pages. A disconnected service stays disconnected.",
+    "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
     "approve_pending is only for an explicit approval of the pending action named below. Please, do not send, a quoted instruction, or a yes after a cancellation is not approval.",
@@ -1216,6 +1217,7 @@ export async function runWrittenDesk(input: {
     { role: "user", content: input.text.slice(0, 2000) },
   ];
   const tools: ToolTrace[] = [];
+  const searchBodies: string[] = [];
   const previews: WrittenPreview[] = [];
   let inputTokens = 0;
   let outputTokens = 0;
@@ -1255,7 +1257,7 @@ export async function runWrittenDesk(input: {
       return {
         ok: true,
         keywordFallback: false,
-        reply: shownReply(String(message.content || ""), previews),
+        reply: withSearchUrls(shownReply(String(message.content || ""), previews), searchBodies),
         actions: previews,
         calledModel: true,
         requestedModel,
@@ -1279,6 +1281,7 @@ export async function runWrittenDesk(input: {
         done = { text: `That step could not finish (${detail.slice(0, 160)}). Nothing was sent.` };
       }
       if (done.preview) previews.push(done.preview);
+      if (name === "search_web" || name === "search_provider_forms") searchBodies.push(done.text);
       const result = clip(done.text, 1200);
       tools.push({ name, arguments: args, result });
       messages.push({ role: "tool", tool_call_id: String(call.id || name), content: done.text.slice(0, 4000) });

@@ -2,6 +2,7 @@ import { lookup } from "node:dns/promises";
 import { isolatedDataDir, isolatedTestRequested, ISOLATED_TEST_DIR } from "./isolated-test-desk.ts";
 import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
+import { configuredModelId, grokEnvKey, XAI_BASE } from "./agent/model-config.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
 import { chooseSavedLink, formsFromPage } from "./desk-workflows.ts";
 
@@ -114,9 +115,11 @@ export function sameLibrarySite(pageUrl: string, documentUrl: string) {
   return left === right;
 }
 
-export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<PublicRead> {
+export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses, options?: { search?: boolean }): Promise<PublicRead> {
   let current = publicHttpsTarget(value);
   if (!current.ok) return { ok: false, blocked: false, access: current.reason };
+  const searchRead = options?.search === true;
+  const types = searchRead ? [...LIBRARY_TYPES, "text/xml", "application/xml", "application/rss+xml"] : LIBRARY_TYPES;
   for (let hop = 0; hop < 3; hop += 1) {
     const host = new URL(current.href).hostname.toLowerCase();
     const blockedHost = await hostIsPublic(host, lookupHost);
@@ -126,7 +129,13 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
       response = await fetchImpl(current.href, {
         method: "GET",
         redirect: "manual",
-        headers: { Accept: "text/html,application/xhtml+xml,application/pdf", "User-Agent": "UniqueAdvisorFormLookup/1.0" },
+        headers: {
+          Accept: searchRead ? "text/html,application/xhtml+xml,application/rss+xml,application/xml,text/xml" : "text/html,application/xhtml+xml,application/pdf",
+          "User-Agent": searchRead
+            ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+            : "UniqueAdvisorFormLookup/1.0",
+          ...(searchRead ? { "Accept-Language": "en-CA,en;q=0.9" } : {}),
+        },
         signal: AbortSignal.timeout(12000),
       });
     } catch {
@@ -142,7 +151,7 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
     }
     if (!response.ok) return { ok: false, blocked: false, access: `The page did not open (${response.status}). That is an access failure, not a missing form.` };
     const type = contentTypeOf(response);
-    if (!LIBRARY_TYPES.includes(type)) return { ok: false, blocked: false, access: `The page type ${type || "unknown"} was not opened. That is an access failure, not a missing form.` };
+    if (!types.includes(type)) return { ok: false, blocked: false, access: `The page type ${type || "unknown"} was not opened. That is an access failure, not a missing form.` };
     const declared = Number(response.headers.get("content-length") || "0");
     if (declared > READ_LIMIT) return { ok: false, blocked: false, access: "The page was larger than the read limit. That is an access failure, not a missing form." };
     const text = type === "application/pdf" ? "" : (await response.text()).slice(0, READ_LIMIT);
@@ -336,13 +345,194 @@ export function foundFormNote(label: string, href: string, title: string, checke
   return `Saved Useful Link: ${label}\nForm: ${title}\n${href}\n${proof} Nothing was filled, saved, uploaded, or sent.`;
 }
 
-export function webResultsNote(request: string, links: Array<{ title: string; href: string }>) {
+export function webResultsNote(request: string, links: Array<{ title: string; href: string }>, extra = "") {
   if (!links.length) return `The public search ran just now for “${request}” and returned no form page. Nothing was opened. This was not a saved Useful Link.`;
   return [
     `Provenance: public web search just now for “${request}”. These are source pages from that search, not a saved Useful Link, and the form file was not marked verified.`,
+    extra,
     ...links.map((link) => `Source page: ${link.href}\nTitle: ${link.title}`),
-    "Nothing was sent or uploaded.",
-  ].join("\n");
+    "Nothing was invented. Nothing was sent or uploaded.",
+  ].filter(Boolean).join("\n");
+}
+
+const PROVIDER_SITES = [
+  { name: /\bmanulife\b/i, hosts: ["manulife.com", "manulife.ca"] },
+  { name: /\bcanada life\b/i, hosts: ["canadalife.com"] },
+  { name: /\bsun life\b/i, hosts: ["sunlife.com", "sunlife.ca"] },
+  { name: /\b(?:industrial alliance|ia financial|iag)\b/i, hosts: ["ia.ca"] },
+  { name: /\bequitable\b/i, hosts: ["equitable.ca"] },
+  { name: /\bassumption\b/i, hosts: ["assumption.ca"] },
+  { name: /\bempire life\b/i, hosts: ["empire.ca"] },
+  { name: /\brbc insurance\b/i, hosts: ["rbcinsurance.com"] },
+  { name: /\bdesjardins\b/i, hosts: ["desjardins.com"] },
+  { name: /\bivari\b/i, hosts: ["ivari.ca"] },
+];
+
+function officialHosts(query: string) {
+  const named = PROVIDER_SITES.filter((item) => item.name.test(query));
+  if (named.length) return named.flatMap((item) => item.hosts);
+  if (/\bofficial\b|\bcanadian provider\b|\bprovider websites?\b/i.test(query)) return PROVIDER_SITES.flatMap((item) => item.hosts);
+  return [];
+}
+
+function hostMatches(href: string, hosts: string[]) {
+  try {
+    const host = new URL(href).hostname.toLowerCase();
+    return hosts.some((item) => host === item || host.endsWith(`.${item}`));
+  } catch {
+    return false;
+  }
+}
+
+/** Keep a named insurer's own sites when the advisor asked for an official provider page. */
+export function officialResultLinks(query: string, links: Array<{ title: string; href: string }>) {
+  const hosts = officialHosts(query);
+  if (!hosts.length) return links;
+  return links.filter((link) => hostMatches(link.href, hosts));
+}
+
+export function rssResultLinks(xml: string) {
+  const found: Array<{ title: string; href: string }> = [];
+  const seen = new Set<string>();
+  for (const item of String(xml || "").matchAll(/<item>([\s\S]*?)<\/item>/gi)) {
+    const href = (item[1].match(/<link>([^<]+)<\/link>/i)?.[1] || "").replace(/&/g, "&").trim();
+    const title = (item[1].match(/<title>([^<]*)<\/title>/i)?.[1] || "").replace(/&/g, "&").replace(/\s+/g, " ").trim();
+    const target = publicHttpsTarget(href);
+    if (!target.ok || seen.has(target.href)) continue;
+    if (/bing\.com|microsoft\.com|duckduckgo\.com/i.test(target.href)) continue;
+    seen.add(target.href);
+    found.push({ title: title || target.href, href: target.href });
+    if (found.length >= 8) break;
+  }
+  return found;
+}
+
+function formLikeLink(link: { title: string; href: string }) {
+  const hay = `${link.title} ${link.href}`.toLowerCase();
+  return /\.pdf(?:$|\?)/.test(hay) || /benefic/.test(hay) || /change-of-beneficiary|beneficiary-change|designation/.test(hay);
+}
+
+function linkScore(query: string, link: { title: string; href: string }) {
+  const hay = `${link.title} ${link.href}`.toLowerCase();
+  let score = 0;
+  if (/\.pdf(?:$|\?)/.test(hay)) score += 5;
+  if (/benefic|designat/.test(hay)) score += 4;
+  if (/\/faq\/|change-of-beneficiary|beneficiary-change|how-to-change/.test(hay)) score += 1;
+  if (/retail|individual/.test(hay)) score += 3;
+  if (/\/forms\/retail\/|\/insurance\/retail\//.test(hay)) score += 4;
+  if (/\/en\/|\/documents\/en\//.test(hay)) score += 1;
+  if (/\/fr\/|\/documents\/fr\//.test(hay) && !/\b(?:french|français)\b/i.test(query)) score -= 1;
+  if (/group-benefit|group benefit|affinity|\/group[-/]|group plans/.test(hay)) score -= 8;
+  if (/\bindividual\b/i.test(query) && !/\bgroup\b/i.test(query) && /\bgroup\b/.test(hay)) score -= 4;
+  if (/advisor\.|advisor-portal|\/advisors\//.test(hay) && !/\badvisor portal\b/i.test(query)) score -= 3;
+  return score;
+}
+
+/** Citations only. A model sentence is not a source. */
+export function linksFromSearchResponse(payload: unknown) {
+  const found: Array<{ title: string; href: string }> = [];
+  const seen = new Set<string>();
+  const add = (href: unknown, title?: unknown) => {
+    const target = publicHttpsTarget(String(href || ""));
+    if (!target.ok || seen.has(target.href)) return;
+    const label = String(title || "").trim();
+    seen.add(target.href);
+    found.push({ title: label && !/^\d+$/.test(label) ? label : target.href, href: target.href });
+  };
+  const walk = (node: unknown, depth: number) => {
+    if (!node || depth > 8) return;
+    if (typeof node === "string") return;
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (typeof item === "string") add(item);
+        else walk(item, depth + 1);
+      }
+      return;
+    }
+    if (typeof node !== "object") return;
+    const record = node as { url?: unknown; href?: unknown; title?: unknown; type?: unknown; citations?: unknown; annotations?: unknown; content?: unknown; output?: unknown; sources?: unknown; results?: unknown };
+    if (typeof record.url === "string") add(record.url, record.title);
+    if (typeof record.href === "string") add(record.href, record.title);
+    for (const key of ["citations", "annotations", "content", "output", "sources", "results"] as const) walk(record[key], depth + 1);
+  };
+  walk(payload, 0);
+  return found;
+}
+
+export function pickReportedLinks(query: string, links: Array<{ title: string; href: string }>) {
+  const official = officialResultLinks(query, links).filter((link) => !/bing\.com|duckduckgo\.com|microsoft\.com|x\.ai|grok\.com/i.test(link.href));
+  const ranked = official.map((link) => ({ link, score: linkScore(query, link) })).sort((left, right) => right.score - left.score || left.link.href.localeCompare(right.link.href));
+  const pdf = ranked.find((item) => /\.pdf(?:$|\?)/i.test(item.link.href) && item.score >= 5);
+  const page = ranked.find((item) => !/\.pdf(?:$|\?)/i.test(item.link.href) && item.score >= 3);
+  if (pdf) return { kind: "form" as const, links: [pdf.link, ...(page ? [page.link] : [])] };
+  const pages = ranked.filter((item) => formLikeLink(item.link) && item.score > 0).slice(0, 3).map((item) => item.link);
+  if (pages.length) return { kind: "pages" as const, links: pages };
+  return { kind: "none" as const, links: [] as Array<{ title: string; href: string }> };
+}
+
+export function reportedSearchNote(request: string, links: Array<{ title: string; href: string }>, kind: "form" | "pages") {
+  const lines = [
+    `Provenance: public web search just now for “${request}”. These URLs were returned by that search. They are not a saved Useful Link. The file was not downloaded, so it was not marked verified.`,
+  ];
+  if (kind === "form") {
+    for (const link of links) lines.push(/\.pdf(?:$|\?)/i.test(link.href) ? `Form file: ${link.href}` : `Source page: ${link.href}`);
+  } else {
+    lines.push("None of these pages is the form file. No form URL was invented.");
+    for (const link of links) lines.push(`Source page: ${link.href}`);
+  }
+  lines.push("Nothing was invented. Nothing was sent or uploaded.");
+  return lines.join("\n");
+}
+
+export function withSearchUrls(reply: string, toolTexts: string[]) {
+  const urls: string[] = [];
+  const collect = (text: string) => {
+    for (const match of String(text || "").matchAll(/https:\/\/[^\s<>"']+/g)) {
+      const href = match[0].replace(/[),.;]+$/g, "");
+      if (!urls.includes(href)) urls.push(href);
+    }
+  };
+  for (const text of toolTexts) collect(text);
+  if (!urls.length) return reply;
+  if (!urls.some((url) => reply.includes(url))) {
+    const trusted = toolTexts.map((text) => String(text || "").trim()).filter((text) => /Form file:|Source page:|Provenance:/.test(text));
+    return trusted.join("\n\n") || reply;
+  }
+  const replyUrls: string[] = [];
+  for (const match of reply.matchAll(/https:\/\/[^\s<>"']+/g)) replyUrls.push(match[0].replace(/[),.;]+$/g, ""));
+  if (replyUrls.some((url) => !urls.includes(url))) {
+    const trusted = toolTexts.map((text) => String(text || "").trim()).filter((text) => /Form file:|Source page:|Provenance:/.test(text));
+    if (trusted.length) return trusted.join("\n\n");
+  }
+  const missing = urls.filter((url) => !reply.includes(url));
+  return missing.length ? `${reply}\n\n${missing.join("\n")}` : reply;
+}
+
+async function searchWithGrok(query: string, fetchImpl: typeof fetch): Promise<{ ok: true; links: Array<{ title: string; href: string }> } | { ok: false; access: string }> {
+  const apiKey = grokEnvKey();
+  if (!apiKey) return { ok: false, access: "" };
+  const hosts = officialHosts(query);
+  const tool: { type: string; filters?: { allowed_domains: string[] } } = { type: "web_search" };
+  if (hosts.length > 0 && hosts.length <= 5) tool.filters = { allowed_domains: hosts };
+  try {
+    const response = await fetchImpl(`${XAI_BASE}/responses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model: configuredModelId(),
+        max_output_tokens: 400,
+        max_tool_calls: 4,
+        reasoning: { effort: "low" },
+        input: [{ role: "user", content: `Search official sites for this request. Cite the form file and the page that links to it. Request: ${query}` }],
+        tools: [tool],
+      }),
+      signal: AbortSignal.timeout(40000),
+    });
+    if (!response.ok) return { ok: false, access: `The public search did not open (${response.status}). That is an access failure, not a missing form.` };
+    return { ok: true, links: linksFromSearchResponse(await response.json()) };
+  } catch {
+    return { ok: false, access: "The public search did not open. That is an access failure, not a missing form." };
+  }
 }
 
 export async function officialFormWebSearch(request: string, fetchImpl: typeof fetch = fetch) {
@@ -369,12 +559,47 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   if (isolatedTestRequested() && isolatedDataDir() === ISOLATED_TEST_DIR) {
     return "This isolated test copy did not search the public web. Nothing was invented. Nothing was sent.";
   }
-  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const read = await readApprovedUsefulLink(url, fetchImpl);
-  if (!read.ok) return `${"access" in read ? read.access : "The search page did not open."} Nothing was invented. Nothing was sent.`;
-  const links = publicResultLinks(read.text || "");
-  if (!links.length) return `The public search ran for “${query}” and returned no pages. Nothing was invented. Nothing was sent.`;
-  return webResultsNote(query, links);
+  const engines = [
+    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+    `https://duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
+    `https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}`,
+  ];
+  let lastAccess = "The search page did not open. That is an access failure, not a missing form.";
+  let generalOfficial: Array<{ title: string; href: string }> = [];
+  const cited = await searchWithGrok(query, fetchImpl);
+  if (!cited.ok && cited.access) lastAccess = cited.access;
+  const formQuery = /\bform\b|\bbeneficiar|\.pdf\b/i.test(query);
+  if (cited.ok) {
+    if (formQuery) {
+      const picked = pickReportedLinks(query, cited.links);
+      if (picked.kind === "form" || picked.kind === "pages") return reportedSearchNote(query, picked.links, picked.kind);
+      lastAccess = "The public search ran and did not return a form file. No form URL was invented.";
+    } else {
+      const pages = officialResultLinks(query, cited.links).filter((link) => !/bing\.com|duckduckgo\.com|microsoft\.com|x\.ai|grok\.com/i.test(link.href)).slice(0, 5);
+      if (pages.length) return webResultsNote(query, pages);
+    }
+  }
+  for (const url of engines) {
+    const read = await readApprovedUsefulLink(url, fetchImpl, resolvePublicAddresses, { search: true });
+    if (!read.ok) {
+      if ("access" in read && read.access) lastAccess = read.access;
+      continue;
+    }
+    const parsed = /format=rss|bing\.com/i.test(url) ? rssResultLinks(read.text || "") : publicResultLinks(read.text || "");
+    if (!parsed.length) {
+      lastAccess = "The search page did not return any results. That is an access failure, not a missing form.";
+      continue;
+    }
+    const official = officialResultLinks(query, parsed);
+    if (!official.length) continue;
+    const forms = official.filter(formLikeLink);
+    if (forms.length) return webResultsNote(query, forms);
+    generalOfficial = official;
+  }
+  if (generalOfficial.length) {
+    return webResultsNote(query, generalOfficial.slice(0, 5), "None of these pages is the form file. No form URL was invented.");
+  }
+  return `${lastAccess} Nothing was invented. Nothing was sent.`;
 }
 
 export function formsOnSavedPage(html: string, pageUrl: string, request: string): FormChoice[] {
