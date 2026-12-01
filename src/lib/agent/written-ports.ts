@@ -1,6 +1,9 @@
 import { CARDS, personalize } from "../catalog.ts";
 import { getSql } from "../db.ts";
-import { foundFormNote, linksForFormRequest, searchPublicFormPages } from "../form-lookup.ts";
+import { foundFormNote, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
+import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
+import { readConnectedPreview } from "../provider-read.ts";
+import { unpackEletter } from "../eletter.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
@@ -119,7 +122,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const matched = linksForFormRequest(links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })), query);
       if (matched.length > 1) return `Which saved page?\n${matched.map((link) => `- ${link.label}`).join("\n")}\nNothing was sent.`;
       if (matched.length === 1) return foundFormNote(matched[0].label, matched[0].url, matched[0].label);
-      return searchPublicFormPages(query);
+      return searchOpenWeb(query);
     },
     async listAppointments() {
       const listed = await listUpcomingMeetings(advisorId);
@@ -134,11 +137,12 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const draft = await this.getDraft();
       const sql = await getSql();
       const pending = await sql<{ id: number; status: string; summary: string }>`select id, status, summary from assistant_actions where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending' order by id desc limit 1`.catch(() => []);
+      const connections = await this.listConnections();
       return {
         task: draft?.letterId ? `newsletter #${draft.letterId}` : "none",
         pending: pending[0] ? `#${pending[0].id} ${pending[0].summary}` : "none",
-        mailbox: false,
-        dropbox: false,
+        mailbox: /Mailbox: connected/i.test(connections),
+        dropbox: /Dropbox: connected/i.test(connections),
       };
     },
     async invalidateApproval() {
@@ -168,6 +172,96 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const sql = await getSql();
       await sql`insert into assistant_actions (advisor_id, kind, summary, payload) values (${advisorId}, 'email-draft', ${subject}, ${JSON.stringify({ subject, body })})`.catch(() => undefined);
       return `Draft email “${subject}” is saved. The mailbox is not required for a draft. Nothing was sent.\n\n${body}`;
+    },
+    async getLetter() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where advisor_id = ${advisorId} and kind = 'eletter-preview' and status = 'pending' order by id desc limit 1`.catch(() => []);
+      const row = rows[0];
+      if (!row) return null;
+      try {
+        const parsed = JSON.parse(String(row.payload || "{}")) as { recipient?: string; title?: string; body?: string; design?: string };
+        return {
+          id: Number(row.id),
+          recipient: String(parsed.recipient || ""),
+          title: String(parsed.title || ""),
+          body: String(parsed.body || ""),
+          design: String(parsed.design || ""),
+        };
+      } catch {
+        return null;
+      }
+    },
+    async saveLetter(letter) {
+      const sql = await getSql();
+      await sql`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and kind = 'eletter-preview' and status = 'pending'`.catch(() => undefined);
+      const stored = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'eletter-preview', ${`${letter.recipient} · not for sending`}, ${JSON.stringify(letter)}, 'pending') returning id`.catch(() => []);
+      const id = Number(stored[0]?.id || letter.id || 0);
+      return {
+        id,
+        letterId: id,
+        kind: "eletter-preview",
+        summary: `${letter.recipient} · not for sending`,
+        preview: letter.body,
+        previewHtml: "",
+      };
+    },
+    async listLetterTemplates() {
+      const sql = await getSql();
+      const rows = await sql<{ name: string; body: string }>`select name, body from platform_templates where kind = 'eletter' order by id desc limit 20`.catch(() => []);
+      return rows.flatMap((row) => {
+        const letter = unpackEletter(String(row.body || ""));
+        const name = String(row.name || letter?.title || "").trim();
+        return letter && name ? [{ id: letter.design, name, detail: "Saved e-letter template" }] : [];
+      });
+    },
+    async listCampaigns() {
+      const sql = await getSql();
+      const rows = await sql<{ name: string; steps: string }>`select name, steps from drip_campaigns where advisor_id = ${advisorId} order by id desc limit 20`.catch(() => []);
+      return rows.map((row) => {
+        let steps = 0;
+        try { steps = Array.isArray(JSON.parse(String(row.steps || "[]"))) ? JSON.parse(String(row.steps || "[]")).length : 0; } catch { steps = 0; }
+        return { name: String(row.name || "Campaign"), steps };
+      });
+    },
+    async listConnections() {
+      try {
+        const rows = await listAdvisorLinkRows(advisorId);
+        const sql = await getSql();
+        const mail = await sql<{ stored: boolean; provider: string }>`select (length(coalesce(ms_refresh, '')) > 0) as stored, coalesce(mail_provider, '') as provider from advisors where id = ${advisorId} limit 1`.catch(() => []);
+        const mailbox = Boolean(mail[0]?.stored) || Boolean(String(mail[0]?.provider || "").trim());
+        const lines = [
+          `Mailbox: ${mailbox ? "connected" : "not connected"}`,
+          ...rows.map((row) => `${row.label}: ${row.connected ? "connected" : "not connected"}`),
+        ];
+        return `${lines.join("\n")}\nNothing was sent, booked, or uploaded.`;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "unreadable";
+        return `Connections could not be read (${message}). Nothing was guessed, sent, booked, or uploaded.`;
+      }
+    },
+    async listUsefulLinks() {
+      const sql = await getSql();
+      const rows = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`.catch(() => []);
+      if (!rows.length) return "No Useful Links are saved for this advisor. Nothing was invented.";
+      return `Saved Useful Links:\n${rows.map((row) => `- ${row.label}: ${row.url}`).join("\n")}\nNothing was sent.`;
+    },
+    async searchWeb(query) {
+      return searchOpenWeb(query);
+    },
+    async readService(kind) {
+      if (kind === "calendar") {
+        try {
+          const calendar = await readCalendars(advisorId);
+          if (!calendar.connected && !calendar.events?.length) return `${calendar.error || "The calendar is not connected."}\nNothing was booked.`;
+          const lines = (calendar.events || []).slice(0, 12).map((item) => `- ${item.source || "Calendar"}: ${item.title || "Busy"}${item.start ? ` — ${item.start}` : ""}`);
+          return `Calendar events:\n${lines.join("\n") || "No events were returned."}\n${calendar.error || ""}\nNothing was booked.`.replace(/\n{2,}/g, "\n");
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "The calendar could not be read.";
+          return `${message}\nNothing was booked.`;
+        }
+      }
+      if (kind === "inbox" || kind === "zoom" || kind === "dropbox") return readConnectedPreview(advisorId, kind);
+      return "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent.";
     },
   };
 }

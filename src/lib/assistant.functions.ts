@@ -4780,7 +4780,7 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
     return { ok: true as const, reply, drafts: [], actions: [] };
   }
   try {
-  const writtenTurn = data.source !== "voice" && modelWrittenTurn(latest.content);
+  const writtenTurn = modelWrittenTurn(latest.content);
   if (!writtenTurn && (shouldReplacePreview(command) || shouldReplacePreview(latest.content))) {
     await discardPreviewActions(gate.row.id, true);
   }

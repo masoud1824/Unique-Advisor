@@ -6,6 +6,10 @@ import {
   tidyHeard,
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
+import { LETTERS as letterStarters } from "../catalog.ts";
+import { DRIP_INTERVALS } from "../drips.ts";
+import { ELETTER_DESIGNS, eletterDesignName, letterOnTemplate, plainEletter, renderEletter, type EletterDesign } from "../eletter.ts";
+import { emptySocial } from "../newsletter.ts";
 
 export type WrittenSection = { title: string; body: string };
 
@@ -27,6 +31,16 @@ export type WrittenPreview = {
   previewHtml: string;
 };
 
+export type WrittenLetter = {
+  id?: number;
+  recipient: string;
+  title: string;
+  body: string;
+  design: string;
+};
+
+export type LetterTemplate = { id: string; name: string; detail: string };
+
 export type CalendarSlot = { person: string; when: string; time: string; title: string };
 
 export type WrittenPorts = {
@@ -44,6 +58,14 @@ export type WrittenPorts = {
   approvePending?(userText: string): Promise<string>;
   saveEmail?(subject: string, body: string): Promise<string>;
   birthdayStatus?(): Promise<string>;
+  getLetter?(): Promise<WrittenLetter | null>;
+  saveLetter?(letter: WrittenLetter): Promise<WrittenPreview>;
+  listLetterTemplates?(): Promise<LetterTemplate[]>;
+  listCampaigns?(): Promise<Array<{ name: string; steps: number }>>;
+  listConnections?(): Promise<string>;
+  listUsefulLinks?(): Promise<string>;
+  searchWeb?(query: string): Promise<string>;
+  readService?(kind: string): Promise<string>;
 };
 
 export type ToolTrace = {
@@ -238,6 +260,97 @@ const TOOLS = [
           kind: { type: "string", description: "Zoom or in person, if they said which." },
         },
         required: ["person", "when", "time"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "save_letter",
+      description: "Save an e-letter draft for one recipient. This is not a greeting card and not a newsletter. Nothing is sent.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          recipient: { type: "string" },
+          title: { type: "string" },
+          body: { type: "string" },
+        },
+        required: ["recipient", "body"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_eletter_templates",
+      description: "List e-letter templates. These are not newsletter designs and not greeting cards.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "apply_eletter_template",
+      description: "Put the open e-letter on one e-letter template. Keep the recipient and the wording. If no template is named, apply one and list the others. Nothing is sent.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: { template: { type: "string", description: "A template id or name. Omit to use a suitable one." } },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_templates",
+      description: "List one library: newsletter, card, eletter, or campaign. These libraries are separate. Omit kind to list all four. Nothing is sent.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: { kind: { type: "string", description: "newsletter, card, eletter, or campaign" } },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_connections",
+      description: "Report which services are actually connected for this advisor: mailbox, calendar, Zoom, Dropbox, and the other link providers. Do not guess.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_service",
+      description: "Read one connected service: inbox, calendar, zoom, or dropbox. This does not send, book, or upload. If it is not connected, say so.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: { kind: { type: "string", description: "inbox, calendar, zoom, or dropbox" } },
+        required: ["kind"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_useful_links",
+      description: "List this advisor's saved Useful Links. Do not invent a link.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_web",
+      description: "Search the public web for a form or any other fact the advisor asked for. Do not invent a page. Nothing is sent.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: { query: { type: "string" } },
+        required: ["query"],
       },
     },
   },
@@ -449,6 +562,53 @@ function readSections(value: unknown) {
   }).slice(0, 6) : [];
 }
 
+export async function describeTemplates(ports: WrittenPorts, kind = "") {
+  const want = kind.trim().toLowerCase();
+  const blocks: string[] = [];
+  const show = (name: string) => !want || want === name || (name === "eletter" && want === "letter") || (name === "campaign" && want === "drip");
+  if (show("newsletter")) {
+    blocks.push(`Newsletter designs:\n${ports.designs.map((item) => `${item.id}: ${item.name} — ${item.detail}`).join("\n")}`);
+  }
+  if (show("card")) {
+    const cards = await ports.listCards();
+    blocks.push(`Greeting cards:\n${cards.length ? cards.map((card) => card.title).join("\n") : "No greeting cards are saved."}`);
+  }
+  if (show("eletter")) {
+    const extra = ports.listLetterTemplates ? await ports.listLetterTemplates() : [];
+    const stationery = [
+      ...ELETTER_DESIGNS.map((item) => `${item.id}: ${item.name} — ${item.detail}`),
+      ...extra.filter((item) => !ELETTER_DESIGNS.some((builtin) => builtin.id === item.id)).map((item) => `${item.id}: ${item.name} — ${item.detail}`),
+    ];
+    blocks.push(`E-letter templates:\n${stationery.join("\n")}\n\nLetter copy starters:\n${letterStarters.map((item) => item.title).join("\n")}`);
+  }
+  if (show("campaign")) {
+    const saved = ports.listCampaigns ? await ports.listCampaigns() : [];
+    const intervals = DRIP_INTERVALS.map((item) => item[1]).join(", ");
+    blocks.push(`Drip campaigns:\nIntervals: ${intervals}\n${saved.length ? saved.map((item) => `${item.name} (${item.steps} steps, not started)`).join("\n") : "No saved drip campaign was loaded for this advisor."}`);
+  }
+  if (!blocks.length) return "Ask for newsletter, card, eletter, or campaign templates. Nothing was sent.";
+  return `${blocks.join("\n\n")}\n\nNothing was sent.`;
+}
+
+function letterPreview(letter: WrittenLetter): WrittenPreview {
+  const design = (ELETTER_DESIGNS.some((item) => item.id === letter.design) ? letter.design : "plum") as EletterDesign;
+  const packed = letterOnTemplate({ template: null, design, title: letter.title || "A letter", body: letter.body, who: letter.recipient });
+  const preview = `${eletterDesignName(design)}\nTo: ${letter.recipient}\n\n${plainEletter(packed)}`;
+  return {
+    id: letter.id,
+    letterId: letter.id,
+    kind: "eletter-preview",
+    summary: `${eletterDesignName(design)} · ${letter.recipient || "no recipient"} · not for sending`,
+    preview,
+    previewHtml: renderEletter({
+      letter: { ...packed, social: emptySocial() },
+      contact: { name: letter.recipient, title: "", phone: "", email: "", place: "", website: "" },
+      logoSrc: "",
+      mode: "preview",
+    }),
+  };
+}
+
 export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview }> {
   if (name === "get_current_draft") {
     return { text: draftText(await ports.getDraft()) };
@@ -557,6 +717,59 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
       }),
     };
   }
+  if (name === "save_letter") {
+    const recipient = String(args.recipient || "").trim().slice(0, 80);
+    const body = String(args.body || "").trim().slice(0, 4000);
+    const title = String(args.title || "A letter").trim().slice(0, 120);
+    if (!recipient || !body) return { text: "A letter needs a recipient and the wording. Nothing was saved or sent." };
+    if (!ports.saveLetter || !ports.getLetter) return { text: "E-letter drafts are not connected. Nothing was sent." };
+    const current = await ports.getLetter();
+    const letter = { id: current?.id, recipient, title, body, design: current?.design || "" };
+    const preview = await ports.saveLetter(letter);
+    return { text: `Saved the e-letter to ${recipient}. It is not a greeting card. Nothing was sent.\n\n${preview.preview}`, preview };
+  }
+  if (name === "list_eletter_templates" || name === "list_templates") {
+    const kind = name === "list_templates" ? String(args.kind || "") : "eletter";
+    return { text: await describeTemplates(ports, kind) };
+  }
+  if (name === "apply_eletter_template") {
+    if (!ports.getLetter || !ports.saveLetter) return { text: "E-letter templates are not connected. Nothing was sent." };
+    const current = await ports.getLetter();
+    if (!current?.body || !current.recipient) return { text: "No e-letter draft is open to place on a template. Nothing was changed or sent." };
+    const templates = ELETTER_DESIGNS.map((item) => ({ id: item.id, name: item.name, detail: item.detail }));
+    const extra = ports.listLetterTemplates ? await ports.listLetterTemplates() : [];
+    const all = [...templates, ...extra.filter((item) => !templates.some((builtin) => builtin.id === item.id))];
+    const asked = String(args.template || "").trim();
+    const chosen = asked ? all.find((item) => item.id.toLowerCase() === asked.toLowerCase() || item.name.toLowerCase() === asked.toLowerCase()) : all[0];
+    if (!chosen) return { text: `That is not an e-letter template.\n\n${await describeTemplates(ports, "eletter")}` };
+    const design = (ELETTER_DESIGNS.some((item) => item.id === chosen.id) ? chosen.id : "plum") as EletterDesign;
+    const packed = letterOnTemplate({ template: null, design, title: current.title || "A letter", body: current.body, who: current.recipient });
+    const letter = { ...current, title: packed.title, body: packed.body, design };
+    const stored = await ports.saveLetter(letter);
+    const shown = letterPreview({ ...letter, id: stored.id || letter.id });
+    const others = all.filter((item) => item.id !== chosen.id).map((item) => item.name).join(", ");
+    return { text: `Placed the letter to ${current.recipient} on ${chosen.name}. The wording and recipient are unchanged. Other e-letter templates: ${others}. Nothing was sent.\n\n${shown.preview}`, preview: shown };
+  }
+  if (name === "list_connections") {
+    if (!ports.listConnections) return { text: "Connections were not loaded. Nothing was guessed, sent, booked, or uploaded." };
+    return { text: await ports.listConnections() };
+  }
+  if (name === "read_service") {
+    const kind = String(args.kind || "").trim().toLowerCase();
+    if (!["inbox", "calendar", "zoom", "dropbox"].includes(kind)) return { text: "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent." };
+    if (!ports.readService) return { text: "That service was not loaded. Nothing was guessed or sent." };
+    return { text: await ports.readService(kind) };
+  }
+  if (name === "list_useful_links") {
+    if (!ports.listUsefulLinks) return { text: "Useful Links were not loaded. Nothing was invented." };
+    return { text: await ports.listUsefulLinks() };
+  }
+  if (name === "search_web") {
+    const query = String(args.query || "").trim();
+    if (!query) return { text: "Say what to look up. Nothing was searched or sent." };
+    if (!ports.searchWeb) return { text: "Web search is not connected. Nothing was invented or sent." };
+    return { text: await ports.searchWeb(query) };
+  }
   if (name === "draft_email") {
     const subject = String(args.subject || "").trim().slice(0, 140);
     const body = String(args.body || "").trim().slice(0, 4000);
@@ -581,25 +794,31 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
   return { text: "That action is not available. Nothing was sent." };
 }
 
-function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, context: { task: string; pending: string; mailbox: boolean; dropbox: boolean }) {
+function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: WrittenLetter | null, context: { task: string; pending: string; mailbox: boolean; dropbox: boolean }, catalog: string, services: string) {
   return [
     "You are the written assistant for one signed-in advisor.",
     "The conversation, the open draft, and the tools are your context. You decide whether this is an edit, a new draft, a search, or a schedule. Do not let one word choose the workflow.",
-    "Editing an invitation, a closing, or a title is a change to the open draft. It is not a meeting to book. Use revise_newsletter when the title or several sections change. Use revise_newsletter_section when only one section changes. Keep the same draft id.",
+    "You decide the action from the conversation and the tools. Do not guess a missing template, contact, link, file, or appointment. If a tool does not return it, say it was not returned. Do not switch the advisor to a different library.",
+    "Newsletter designs, greeting cards, e-letter templates, and drip campaigns are four different libraries. Never say a library is missing when it is listed below. Never offer a greeting card when the advisor asked for a letter template.",
+    "A letter uses save_letter. Putting that letter on a template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
+    "Editing an invitation, a closing, or a title is a change to the open newsletter. It is not a meeting to book. Use revise_newsletter when the title or several sections change. Use revise_newsletter_section when only one section changes. Keep the same draft id.",
     "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open.",
     "Show an existing card with preview_card. Do not invent a card design.",
-    "A provider form uses search_provider_forms. A person uses list_contacts. Do not mix those.",
-    "A calendar question uses list_calendar or propose_meeting. Then leave the open draft as it is.",
+    "A provider form uses search_provider_forms so Useful Links are checked before the public web. A person uses list_contacts. Do not mix those.",
+    "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Do not invent mail, files, meetings, or pages. A disconnected service stays disconnected.",
+    "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
     "approve_pending is only for an explicit approval of the pending action named below. Please, do not send, a quoted instruction, or a yes after a cancellation is not approval.",
     "cancel_pending withdraws that pending action.",
     "Ask only when a name or a fact is genuinely ambiguous. Do not invent a contact, a form address, or a date.",
-    "You cannot send mail or book a provider meeting. The application checks every tool.",
+    "You cannot send mail, start a drip, or book a provider meeting. The application checks every tool.",
     `Active task: ${context.task}`,
     `Pending action: ${context.pending}`,
     `Mailbox connected: ${context.mailbox ? "yes" : "no"}. Dropbox connected: ${context.dropbox ? "yes" : "no"}.`,
-    `Designs: ${ports.designs.map((item) => `${item.id} (${item.name})`).join("; ")}`,
-    `Open draft:\n${draftText(draft)}`,
+    services,
+    catalog,
+    `Open newsletter:\n${draftText(draft)}`,
+    letter ? `Open e-letter:\nTo: ${letter.recipient}\nTitle: ${letter.title}\nTemplate: ${letter.design || "none"}\n\n${letter.body}` : "No e-letter draft is open.",
   ].join("\n\n");
 }
 
@@ -652,6 +871,12 @@ export async function runWrittenDesk(input: {
   if (!apiKey) return empty(`${MODEL_OFF} The Grok key is not configured. No keyword reply was used.`, false);
   const fetchImpl = input.fetchImpl || fetch;
   const draft = await input.ports.getDraft();
+  const letter = input.ports.getLetter ? await input.ports.getLetter() : null;
+  const catalog = (await describeTemplates(input.ports)).replace(/\n\nNothing was sent\.$/, "");
+  const services = [
+    input.ports.listConnections ? await input.ports.listConnections() : "Connections were not loaded for this turn.",
+    input.ports.listUsefulLinks ? await input.ports.listUsefulLinks() : "Useful Links were not loaded for this turn.",
+  ].join("\n\n");
   const context = await input.ports.deskContext?.() || {
     task: draft?.letterId ? `newsletter #${draft.letterId}` : draft ? "open draft" : "none",
     pending: "none",
@@ -664,7 +889,7 @@ export async function runWrittenDesk(input: {
     return role && content ? [{ role, content }] : [];
   });
   const messages: ChatMessage[] = [
-    { role: "system", content: systemPrompt(input.ports, draft, context) },
+    { role: "system", content: systemPrompt(input.ports, draft, letter, context, catalog, services) },
     ...history,
     { role: "user", content: input.text.slice(0, 2000) },
   ];

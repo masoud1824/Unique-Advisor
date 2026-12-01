@@ -1,4 +1,5 @@
 import { lookup } from "node:dns/promises";
+import { isolatedDataDir, isolatedTestRequested, ISOLATED_TEST_DIR } from "./isolated-test-desk.ts";
 import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
@@ -359,6 +360,21 @@ export async function searchPublicFormPages(request: string, fetchImpl: typeof f
     return `${read.access} The wider web search did not finish, so I did not call the form missing.`;
   }
   return webResultsNote(request, publicResultLinks(read.text));
+}
+
+/** Read-only public search. Mail, bookings, and uploads stay closed. */
+export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = fetch) {
+  const query = String(request || "").replace(/\s+/g, " ").trim().slice(0, 180);
+  if (!query) return "Say what to look up. Nothing was searched or sent.";
+  if (isolatedTestRequested() && isolatedDataDir() === ISOLATED_TEST_DIR) {
+    return "This isolated test copy did not search the public web. Nothing was invented. Nothing was sent.";
+  }
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+  const read = await readApprovedUsefulLink(url, fetchImpl);
+  if (!read.ok) return `${"access" in read ? read.access : "The search page did not open."} Nothing was invented. Nothing was sent.`;
+  const links = publicResultLinks(read.text || "");
+  if (!links.length) return `The public search ran for “${query}” and returned no pages. Nothing was invented. Nothing was sent.`;
+  return webResultsNote(query, links);
 }
 
 export function formsOnSavedPage(html: string, pageUrl: string, request: string): FormChoice[] {

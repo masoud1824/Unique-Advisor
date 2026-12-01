@@ -363,7 +363,8 @@ describe("written desk", { concurrency: 1 }, () => {
     const rewriter = answer.indexOf("hearWithGrok");
     assert.ok(written > 0);
     assert.ok(rewriter > written);
-    assert.match(answer, /source !== "voice"/);
+    assert.match(answer, /const writtenTurn = modelWrittenTurn\(latest\.content\)/);
+    assert.doesNotMatch(answer.slice(Math.max(0, written - 250), written), /source !== "voice"/);
     assert.match(answer, /model-unavailable/);
     assert.match(answer, /No keyword reply was used/);
     const hold = answer.indexOf("transcriptHold");
@@ -440,3 +441,42 @@ describe("written desk", { concurrency: 1 }, () => {
     }
   });
 });
+
+describe("template and service tools", () => {
+  it("places an open letter on an e-letter template and does not turn it into a card", async () => {
+    let letter = { id: 3, recipient: "Casey Sample", title: "From article 3", body: "Pick one goal and check it against the current plan.", design: "" };
+    const desk = ports(OPEN);
+    const toolPorts: WrittenPorts = {
+      ...desk,
+      async getLetter() { return letter; },
+      async saveLetter(next) {
+        letter = { ...next, id: next.id || 3 };
+        return { id: letter.id, letterId: letter.id, kind: "eletter-preview", summary: "saved", preview: next.body, previewHtml: "" };
+      },
+      async listCampaigns() { return [{ name: "Acceptance series", steps: 3 }]; },
+      async listConnections() { return "Mailbox: not connected\nZoom: connected\nDropbox: not connected"; },
+      async listUsefulLinks() { return "Saved Useful Links:\n- Manulife forms: https://example.invalid/manulife"; },
+      async searchWeb(query) { return `Public search for ${query}. Nothing was sent.`; },
+      async readService(kind) { return kind === "dropbox" ? "Dropbox is not connected.\nNothing was uploaded." : "Nothing was read."; },
+    };
+    const listed = await executeWrittenTool(toolPorts, "list_templates", {}, "");
+    assert.match(listed.text, /Royal Plum/);
+    assert.match(listed.text, /Birthday Wishes/);
+    assert.match(listed.text, /Pine/);
+    assert.match(listed.text, /Acceptance series/);
+    const applied = await executeWrittenTool(toolPorts, "apply_eletter_template", {}, "Put it on a letter template");
+    assert.equal(applied.preview?.kind, "eletter-preview");
+    assert.match(applied.text, /Casey Sample/);
+    assert.match(applied.text, /Pick one goal/);
+    assert.match(applied.text, /Royal Plum/);
+    assert.doesNotMatch(applied.text, /Birthday Wishes/);
+    assert.equal(letter.recipient, "Casey Sample");
+    const web = await executeWrittenTool(toolPorts, "search_web", { query: "CPP application" }, "");
+    assert.match(web.text, /CPP application/);
+    assert.match(web.text, /Nothing was sent/);
+    const files = await executeWrittenTool(toolPorts, "read_service", { kind: "dropbox" }, "");
+    assert.match(files.text, /not connected/);
+    assert.doesNotMatch(files.text, /uploaded a file/i);
+  });
+});
+
