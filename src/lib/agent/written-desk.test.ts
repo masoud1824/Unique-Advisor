@@ -6,6 +6,7 @@ import { refersToAppointment } from "../calendar-span.ts";
 import { keepsOpenPreview } from "../delivery-audience.ts";
 import { orchestrationControl } from "../orchestration.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
+import { emptySocial, renderNewsletter } from "../newsletter.ts";
 import {
   calendarListing,
   cardTemplateHtml,
@@ -573,6 +574,16 @@ describe("template and service tools", () => {
     assert.match(withBlank.text, /Nothing was sent/);
     const portsSource = readFileSync(new URL("./written-ports.ts", import.meta.url), "utf8");
     assert.match(portsSource, /import\s*\{[^}]*\bCARDS\b[^}]*\}\s*from\s*"\.\.\/catalog\.ts"/);
+  });
+
+  it("mirrors the advisor photo when the newsletter flip is on", () => {
+    const issue = { design: "pine" as const, kicker: "Newsletter", title: "Update", subject: "Update", articles: [{ title: "Note", body: "Hello." }], social: emptySocial() };
+    const contact = { name: "Advisor", phone: "", email: "", place: "", website: "" };
+    const plain = renderNewsletter({ issue, contact, logoSrc: "data:image/jpeg;base64,aaaa" });
+    const turned = renderNewsletter({ issue, contact, logoSrc: "data:image/jpeg;base64,aaaa", logoFlip: true });
+    assert.doesNotMatch(plain, /scaleX\(-1\)/);
+    assert.match(turned, /scaleX\(-1\)/);
+    assert.match(turned, /data:image\/jpeg;base64,aaaa/);
   });
 });
 

@@ -25,6 +25,8 @@ export type AdvisorBrand = {
   email: string;
   company: string;
   website: string;
+  flipNewsletter?: boolean;
+  flipWebsite?: boolean;
 };
 
 export type WrittenDraft = {

@@ -80,6 +80,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           website: brand.website,
         },
         logoSrc: brand.photoOnNewsletter ? brand.photo : "",
+        logoFlip: brand.photoOnNewsletter && (Boolean(brand.flipNewsletter) !== Boolean(brand.flipWebsite)),
         mode: "preview",
       });
       let actionId = 0;
@@ -326,11 +327,15 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         let newsletter = false;
         let letter = false;
         let card = true;
+        let flipNewsletter = false;
+        let flipWebsite = false;
         try {
-          const parsed = JSON.parse(String(row?.social || "{}")) as { photoOnNewsletter?: boolean; photoOnEletter?: boolean; photoOnCard?: boolean };
+          const parsed = JSON.parse(String(row?.social || "{}")) as { photoOnNewsletter?: boolean; photoOnEletter?: boolean; photoOnCard?: boolean; flipNewsletter?: boolean; flipWebsite?: boolean };
           newsletter = Boolean(parsed.photoOnNewsletter);
           letter = parsed.photoOnEletter === undefined ? newsletter : Boolean(parsed.photoOnEletter);
           card = parsed.photoOnCard === undefined ? true : Boolean(parsed.photoOnCard);
+          flipNewsletter = Boolean(parsed.flipNewsletter);
+          flipWebsite = Boolean(parsed.flipWebsite);
         } catch {
           newsletter = false;
         }
@@ -341,6 +346,8 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           photoOnCard: card,
           photoOnNewsletter: newsletter,
           photoOnLetter: letter,
+          flipNewsletter,
+          flipWebsite,
           name,
           title: String(row?.title || ""),
           phone: String(row?.phone || ""),

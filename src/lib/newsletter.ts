@@ -170,6 +170,7 @@ export function renderNewsletter(input: {
   issue: NewsletterIssue;
   contact: NewsletterContact;
   logoSrc: string;
+  logoFlip?: boolean;
   mode?: "preview" | "email" | "page";
   articleHref?: (index: number) => string;
 }) {
@@ -183,7 +184,7 @@ export function renderNewsletter(input: {
     .filter((item) => item.title || item.body)
     .slice(0, 12);
   const logoInk = theme.layout === "numbered" || theme.layout === "sidebar" ? theme.ink : "#ffffff";
-  const logo = logoBlock(input.logoSrc, input.contact.name, logoInk);
+  const logo = logoBlock(input.logoSrc, input.contact.name, logoInk, Boolean(input.logoFlip));
   const contact = contactLines(input.contact);
   const social = socialLinks(input.issue.social, "#ffffff");
   const stories = articles.length
@@ -229,9 +230,10 @@ function headerBlock(theme: Theme, logo: string, kicker: string) {
   return `<tr><td bgcolor="${theme.header}" style="padding:22px 28px;background:${theme.header}"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td>${logo}</td><td align="right" style="color:#ffffff;font-family:${theme.font};font-size:22px;font-weight:700">${kicker}</td></tr></table></td></tr>`;
 }
 
-function logoBlock(src: string, name: string, ink: string) {
+function logoBlock(src: string, name: string, ink: string, flip = false) {
   if (src.startsWith("cid:") || src.startsWith("data:image/") || src.startsWith("https://") || src.startsWith("http://") || src.startsWith("/")) {
-    return `<img src="${escapeAttr(src)}" alt="" style="display:block;width:auto;max-width:180px;height:auto;border:0">`;
+    const turn = flip ? "transform:scaleX(-1);-webkit-transform:scaleX(-1);" : "";
+    return `<img src="${escapeAttr(src)}" alt="" style="display:block;width:auto;max-width:180px;height:auto;border:0;${turn}">`;
   }
   return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:20px;font-weight:700;color:${ink}">${escapeHtml(name.trim() || "Your Logo")}</div>`;
 }
