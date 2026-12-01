@@ -20,6 +20,7 @@ import {
   taskKind,
   tidyHeard,
 } from "../advisor-intent.ts";
+import { editsDraftWording } from "../delivery-audience.ts";
 import { isTimeAgreement } from "../meeting-time.ts";
 
 export type WrittenSection = { title: string; body: string };
@@ -120,7 +121,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "revise_newsletter",
-      description: "Rewrite the open newsletter in the requested voice. Keep the same number of sections. Do not add product recommendations. Nothing is sent.",
+      description: "Rewrite the open newsletter. Use this for a tone change or for a title, signature, invitation, or closing edit. Keep the same number of sections. Do not book a meeting. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -228,8 +229,9 @@ export function modelWrittenTurn(text: string) {
   if (isBareRefusal(tidy) || declinesCard(tidy)) return false;
   if ((agreesToSendCard(tidy) || isTimeAgreement(tidy)) && tidy.split(/\s+/).length < 12) return false;
   if (/^change(?: the)? time\b/i.test(tidy)) return false;
-  if (isCalendarAsk(tidy) || isZoomAsk(tidy)) return false;
   if (/\bcancel\b/i.test(tidy) && /\b(?:pending|approval|staged)\b/i.test(tidy)) return false;
+  if (editsDraftWording(tidy)) return true;
+  if (isCalendarAsk(tidy) || isZoomAsk(tidy)) return false;
   const kind = taskKind(tidy);
   if (kind && kind !== "newsletter" && kind !== "e-card" && kind !== "form") return false;
   return true;
@@ -245,11 +247,18 @@ export function restylesOpenNewsletter(text: string) {
     || (/\bkeep\b/i.test(tidy) && /\b(?:sections?|articles?|parts?)\b/i.test(tidy) && /\bnewsletters?\b/i.test(tidy));
 }
 
-/** A new newsletter, not a tone edit that says “make the newsletter warm”. */
+/** A title, signature, invitation, closing, or tone edit of the draft already open. */
+export function rewritesOpenDraft(text: string) {
+  return restylesOpenNewsletter(text) || editsDraftWording(text);
+}
+
+function editsDraftFrame(text: string) {
+  return editsDraftWording(text) && /\b(?:titles?|headings?|subjects?|sign\s+it|signatures?|sign-off)\b/i.test(text);
+}
 export function startsWrittenNewsletter(text: string) {
   const tidy = tidyHeard(text);
   if (!/\bnewsletters?\b/i.test(tidy)) return false;
-  if (asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy) || restylesOpenNewsletter(tidy)) return false;
+  if (asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy) || restylesOpenNewsletter(tidy) || editsDraftWording(tidy)) return false;
   if (/\b(?:section|article)\b/i.test(tidy) && /\b(?:shorter|shorten|edit|change|rewrite|invitation)\b/i.test(tidy)) return false;
   if (/\bmake\b/i.test(tidy) && !/\bmake\s+(?:me\s+)?(?:a|an|another|new|short|brief)\b/i.test(tidy)) {
     return /\b(?:create|write|prepare|start|draft|build)\b/i.test(tidy);
@@ -334,11 +343,11 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     }).slice(0, 6) : [];
     if (sections.length < 1) return { text: "A newsletter needs at least one section with a title and body. Nothing was saved or sent." };
     const creating = startsWrittenNewsletter(userText);
-    const restyling = restylesOpenNewsletter(userText);
+    const rewriting = rewritesOpenDraft(userText);
     if (current && !creating) {
       if (sections.length !== current.sections.length) return { text: `Keep all ${current.sections.length} sections. Nothing was replaced or sent.` };
       const changed = sections.filter((section, index) => !sameSection(section, current.sections[index])).length;
-      if (changed > 1 && !restyling) return { text: "A draft is already open. Change one section with revise_newsletter_section, or rewrite the whole draft with revise_newsletter. Nothing was replaced or sent." };
+      if (changed > 1 && !rewriting) return { text: "A draft is already open. Change one section with revise_newsletter_section, or rewrite the whole draft with revise_newsletter. Nothing was replaced or sent." };
     }
     const design = knownDesign(ports, String(args.design || current?.design || "pine"));
     const draft: WrittenDraft = {
@@ -351,7 +360,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: `Saved the draft. Nothing was sent.\n\n${draftText(draft)}`, preview };
   }
   if (name === "revise_newsletter") {
-    if (!restylesOpenNewsletter(userText)) return { text: "That request does not rewrite the whole newsletter. Nothing was changed or sent." };
+    if (!rewritesOpenDraft(userText)) return { text: "That request does not rewrite the whole newsletter. Nothing was changed or sent." };
     const current = await ports.getDraft();
     if (!current) return { text: "No newsletter draft is open. Nothing was changed or sent." };
     const sections = readSections(args.sections);
@@ -361,7 +370,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: `Rewrote the open newsletter. All ${sections.length} sections remain. Nothing was sent.\n\n${draftText(draft)}`, preview };
   }
   if (name === "revise_newsletter_section") {
-    if (restylesOpenNewsletter(userText)) return { text: "This request rewrites the whole newsletter. Call revise_newsletter with all sections. Nothing was changed or sent." };
+    if (restylesOpenNewsletter(userText) || editsDraftFrame(userText)) return { text: "This request changes the open draft as a whole. Call revise_newsletter with the title and all sections. Nothing was changed or sent." };
     if (startsWrittenNewsletter(userText)) return { text: "The advisor asked for a new newsletter. Call save_newsletter. Nothing was changed or sent." };
     const current = await ports.getDraft();
     if (!current) return { text: "No newsletter draft is open. Nothing was changed or sent." };
@@ -426,15 +435,20 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, text: str
   ];
   if (startsWrittenNewsletter(text)) lines.push("The advisor is asking for a new newsletter. Call save_newsletter with every section. Do not revise an older draft.");
   else if (restylesOpenNewsletter(text) && draft) lines.push("The advisor wants this open newsletter rewritten. Keep the same number of sections and the same subjects. You may change every section's wording. Remove empty tables and disclaimer lines that are not part of the advice. Do not add product recommendations. Do not send. Call revise_newsletter with all sections.");
+  else if (editsDraftWording(text) && draft) lines.push("The advisor is editing this open draft. A meeting, Zoom, phone call, or invitation in the request is wording, not a calendar event. Do not list appointments, do not book, and do not ask whether to book. Keep the same number of sections. Apply the title, signature, invitation, or closing changes they named, and leave unrelated sentences in place. Call revise_newsletter with the title and all sections. Nothing is sent.");
   else if (draft) lines.push("A draft is open. Change only the section or design the advisor named. Leave every other section word for word.");
   return lines.join("\n\n");
 }
 
-function shownReply(message: string, preview?: WrittenPreview) {
+function shownReply(message: string, preview?: WrittenPreview, userText = "") {
   let reply = String(message || "").split(/(?<=[.!\n])\s+/).filter((sentence) => {
     if (/\bnothing was sent\b/i.test(sentence)) return true;
+    if (editsDraftWording(userText) && /\b(?:upcoming appointments|shall i book|i booked|was booked)\b/i.test(sentence)) return false;
     return !(/\b(?:was sent|i sent|i've sent|i have sent|email sent|has been emailed)\b/i.test(sentence) && !/\b(?:not|nothing|wasn't|cannot|can't)\b/i.test(sentence));
   }).join(" ").trim();
+  if (editsDraftWording(userText) && !preview && /\b(?:upcoming appointments|shall i book)\b/i.test(String(message || ""))) {
+    return "The open draft was not changed. Nothing was booked or sent. No keyword reply was used.";
+  }
   if (!preview) return reply || "I could not complete that. Nothing was sent.";
   const body = String(preview.preview || "").trim();
   if (body && !reply.includes(body.slice(0, Math.min(48, body.length)))) reply = [reply, body].filter(Boolean).join("\n\n");
@@ -522,7 +536,7 @@ export async function runWrittenDesk(input: {
       return {
         ok: true,
         keywordFallback: false,
-        reply: shownReply(String(message.content || ""), preview),
+        reply: shownReply(String(message.content || ""), preview, input.text),
         actions: preview ? [preview] : [],
         calledModel: true,
         requestedModel,

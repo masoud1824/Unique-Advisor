@@ -1,5 +1,6 @@
 import { agreesToSendCard, asksBirthdayAutomation, asksBirthdaySettings, asksBirthdayStatus, asksBirthdayTestRun, asksContactEligibilityTest, asksDeliverySimulation, asksForPlan, asksManualBirthdaySend, asksSendRecord, asksToComposeEmail, asksToResume, blocksLookup, isBareRefusal, isCalendarAsk, isNewsletterHold, isRevisionAsk, isStandaloneDraft, isTaskSwitch, isTextEdit, recipientAfterDirection, taskKind, tidyHeard } from "./advisor-intent.ts";
 import { contentHoldKind } from "./workspace-policy.ts";
+import { editsDraftWording } from "./delivery-audience.ts";
 import { refersToAppointment } from "./calendar-span.ts";
 import { isTimeAgreement } from "./meeting-time.ts";
 
@@ -31,16 +32,17 @@ function agreeing(text: string) {
 
 export function orchestrationControl(text: string): OrchestrationControl {
   const tidy = tidyHeard(text);
+  const draftEdit = editsDraftWording(tidy);
   const hold = isNewsletterHold(tidy) || Boolean(contentHoldKind(tidy));
   const editing = !hold && (isTextEdit(tidy) || (isRevisionAsk(tidy) && !isTaskSwitch(tidy)));
   const switching = !editing && (isTaskSwitch(tidy) || asksForPlan(tidy) || asksToResume(tidy) || (asksToComposeEmail(tidy) && isStandaloneDraft(tidy)));
   const namedCancel = /\bcancel\b/i.test(tidy) && /\b(?:pending|approval|card|send|draft)\b/i.test(tidy);
   const cancelling = !editing && !switching && (isBareRefusal(tidy) || namedCancel);
   const confirm = agreeing(tidy) && !cancelling && !namedCancel;
-  const followUp = !hold && refersToAppointment(tidy) && !isCalendarAsk(tidy);
+  const followUp = !draftEdit && !hold && refersToAppointment(tidy) && !isCalendarAsk(tidy);
   const deskJob = Boolean(taskKind(tidy));
   const savedRead = asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksManualBirthdaySend(tidy) || asksContactEligibilityTest(tidy) || asksDeliverySimulation(tidy) || asksBirthdayStatus(tidy) || asksSendRecord(tidy);
-  const desk = savedRead || (!editing && !confirm && !cancelling && !namedCancel && !followUp && deskJob);
+  const desk = savedRead || (!draftEdit && !editing && !confirm && !cancelling && !namedCancel && !followUp && deskJob);
   const prohibit = blocksLookup(tidy);
   return {
     blockLookups: prohibit || ((editing || followUp) && !isCalendarAsk(tidy)),
@@ -48,7 +50,7 @@ export function orchestrationControl(text: string): OrchestrationControl {
     parkDraft: switching && !namedCancel,
     cancelStaged: cancelling || namedCancel,
     keepDrafts: /\bkeep the drafts\b/i.test(tidy),
-    conversational: !desk && !confirm && !cancelling,
+    conversational: !draftEdit && !desk && !confirm && !cancelling,
     desk,
     confirm,
   };

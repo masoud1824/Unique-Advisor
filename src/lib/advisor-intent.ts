@@ -1,7 +1,7 @@
 import { hasMeetingWhen, isTimeAgreement } from "./meeting-time.ts";
 import { refersToAppointment } from "./calendar-span.ts";
 import { contentHoldKind, deliveryRequested, isNewNewsletterDraft, withoutNegatedDelivery } from "./workspace-policy.ts";
-import { asksArchiveSearch, asksContactRecord, asksExplicitWebFormSearch, namedPeople } from "./delivery-audience.ts";
+import { asksArchiveSearch, asksContactRecord, asksExplicitWebFormSearch, editsDraftWording, namedPeople, readsCalendarList } from "./delivery-audience.ts";
 import { contactDeliveryBlock } from "./desk-workflows.ts";
 import { isSignatureAsk } from "./signature-request.ts";
 
@@ -112,6 +112,7 @@ export function textHitsRuleCard(text: string, rules: Array<{ text?: string; on?
 
 export function isZoomAsk(text: string) {
   const tidy = tidyHeard(text);
+  if (editsDraftWording(tidy) || editsDraftWording(text)) return false;
   const allowed = withoutNegatedDelivery(tidy);
   if (/\b(?:book|schedule|set(?:\s+up)?|arrange|make)\b/i.test(allowed) && /\b(?:zoom|meetings?|appointments?)\b/i.test(allowed)) return true;
   return /\b(?:book(?:ed)?\s+(?:a\s+)?zoom|book\s+zoom|zoom\s+meeting|in[-\s]?person\s+(?:meetings?|appointments?))\b/i.test(allowed);
@@ -264,7 +265,7 @@ export function explicitCardEmail(text: string) {
 }
 
 export function contactPhrase(text: string) {
-  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text) || asksSendRecord(text) || asksBirthdayStatus(text) || asksBirthdaySettings(text) || asksBirthdayAutomation(text) || asksBirthdayTestRun(text) || asksManualBirthdaySend(text) || asksContactEligibilityTest(text) || asksDeliverySimulation(text)) return "";
+  if (asksTodaysBirthdayCards(text) || asksCardLibrary(text) || asksDifferentCard(text) || explicitCardEmail(text) || asksSendRecord(text) || asksBirthdayStatus(text) || asksBirthdaySettings(text) || asksBirthdayAutomation(text) || asksBirthdayTestRun(text) || asksManualBirthdaySend(text) || asksContactEligibilityTest(text) || asksDeliverySimulation(text) || editsDraftWording(text)) return "";
   const tidy = tidyHeard(text);
   const question = /[?]/.test(tidy) || /^(?:what|who|when|where|why|how|which|summarize|draft)\b/i.test(tidy);
   const found = tidy.match(/\b(?:to|with|for)\s+([^.?!]+)/i);
@@ -644,7 +645,7 @@ export function grokMayRewrite(text: string) {
   if (askedSavedLetterName(tidy)) return false;
   if (isNewsletterAsk(tidy)) return false;
   if (isEletterAsk(tidy) && eletterFromRequest(tidy)?.body) return false;
-  if (asksExplicitWebFormSearch(tidy) || isNewNewsletterDraft(tidy) || asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy) || isNewsletterArticleAdd(tidy)) return false;
+  if (asksExplicitWebFormSearch(tidy) || isNewNewsletterDraft(tidy) || asksNewsletterDesigns(tidy) || isNewsletterArticleRevision(tidy) || isNewsletterReorder(tidy) || isNewsletterArticleAdd(tidy) || editsDraftWording(tidy)) return false;
   if (isBareRefusal(tidy) || agreesToSendCard(tidy) || declinesCard(tidy)) return false;
   if (isCardAsk(tidy) || isPronounShorten(tidy)) return false;
   if (splitSecretaryTasks(tidy).length > 1) return false;
@@ -1962,12 +1963,11 @@ export function editListedText(previous: string, instruction: string) {
 
 export function isCalendarAsk(text: string) {
   const tidy = tidyHeard(text);
-  if (blocksLookup(tidy) || isTextEdit(tidy)) return false;
+  if (blocksLookup(tidy) || isTextEdit(tidy) || editsDraftWording(tidy) || editsDraftWording(text)) return false;
   const allowed = withoutProhibitions(tidy);
   if (isZoomAsk(allowed) || isCardAsk(allowed) || isNewsletterAsk(allowed) || isEletterAsk(allowed) || isCampaignAsk(allowed)) return false;
   if (/\b(?:book|schedule|set up)\b/i.test(allowed) && /\b(?:zoom|meeting|appointment)\b/i.test(allowed)) return false;
-  if (/\bcalendars?\b/i.test(allowed)) return true;
-  return /\b(?:show|see|read|check|what(?:'s| is)|list)\b/i.test(allowed) && /\b(?:meetings?|appointments?|schedule|agenda)\b/i.test(allowed);
+  return readsCalendarList(allowed);
 }
 
 export function isReviewAsk(text: string) {
@@ -2154,6 +2154,7 @@ function literalPieceRemoval(tidy: string) {
 
 export function pieceChange(text: string) {
   const tidy = tidyHeard(text);
+  if (editsDraftWording(tidy)) return "";
   if (/^(?:yes|yeah|yep|no|nope|cancel|stop)\b/i.test(tidy)) return "";
   if (splitSecretaryTasks(tidy).length > 1) return "";
   if (/\b(?:template|design|stationery|layout)\b/i.test(tidy) && /\b(?:change|switch|use|different|another|new)\b/i.test(tidy)) return "template" as const;
@@ -2283,8 +2284,8 @@ export function decideTurn(text: string, lastAssistant = ""): TurnRoute {
   if (asksForPlan(tidy)) return "plan";
   if (asksToResume(tidy)) return "resume";
   if (isRevisionAsk(tidy)) return "revise";
-  if ((isTaskSwitch(tidy) || isStandaloneDraft(tidy)) && !refersToAppointment(tidy)) return "compose";
-  if (refersToAppointment(tidy) && !isCalendarAsk(tidy)) return "appointment";
+  if ((isTaskSwitch(tidy) || isStandaloneDraft(tidy)) && !refersToAppointment(tidy) && !editsDraftWording(tidy)) return "compose";
+  if (!editsDraftWording(tidy) && refersToAppointment(tidy) && !isCalendarAsk(tidy)) return "appointment";
   if (isCalendarAsk(tidy)) return "calendar";
   if (isCancellation(tidy) && pendingQuestion(lastAssistant)) return "cancel";
   if ((agreesToSendCard(tidy) || isTimeAgreement(tidy)) && pendingQuestion(lastAssistant) === "confirm") return "confirm";

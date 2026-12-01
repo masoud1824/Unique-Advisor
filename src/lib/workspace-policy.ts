@@ -7,6 +7,7 @@ import {
   asksMeetingPreview,
   asksSavedCampaignReview,
   audienceRequest,
+  readsCalendarList,
 } from "./delivery-audience.ts";
 
 /** Drop a negated send, start, book, or create clause so it cannot count as a request to deliver. */
@@ -88,9 +89,7 @@ function isEmailHold(allowed: string) {
 }
 
 function isCalendarHold(allowed: string) {
-  if (/\bcalendars?\b/i.test(allowed)) return true;
-  return /\b(?:show|see|read|check|what(?:'s| is)|list)\b/i.test(allowed)
-    && /\b(?:meetings?|appointments?|schedule|agenda)\b/i.test(allowed);
+  return readsCalendarList(allowed);
 }
 
 function isCardHold(text: string) {

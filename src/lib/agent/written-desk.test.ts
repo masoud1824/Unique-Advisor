@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { adjustPieceText, isFileAsk, pieceChange, taskKind } from "../advisor-intent.ts";
-import { isNewNewsletterDraft } from "../workspace-policy.ts";
+import { adjustPieceText, isCalendarAsk, isFileAsk, isZoomAsk, pieceChange, taskKind } from "../advisor-intent.ts";
+import { refersToAppointment } from "../calendar-span.ts";
+import { keepsOpenPreview } from "../delivery-audience.ts";
+import { orchestrationControl } from "../orchestration.ts";
+import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import {
   executeWrittenTool,
   matchWrittenCard,
@@ -92,6 +95,13 @@ function ports(draft: WrittenDraft | null = OPEN): WrittenPorts & { saved: Writt
   };
 }
 
+const INVITE = "Change the title to 'Your Financial Check-In.' Sign it Masoud. Change the invitation to an in-person meeting.";
+const INVITE_EQUIVALENTS = [
+  "mention a Zoom meeting in the closing paragraph",
+  "replace the meeting invitation with a phone-call invitation.",
+];
+const STATED_MEETING = "Review this proposed in-person meeting with Riley Sample on November 20, 2026 at 10:00 a.m. for 30 minutes at Test Office in Toronto. Do not book it and do not contact Outlook.";
+
 describe("written desk", { concurrency: 1 }, () => {
   it("keeps operational commands on the application and sends ordinary wording to the model", () => {
     assert.equal(modelWrittenTurn("How are my automatic birthday-card settings?"), false);
@@ -150,6 +160,73 @@ describe("written desk", { concurrency: 1 }, () => {
       sections: OPEN.sections.map((section, index) => index === 1 ? { ...section, body: "Shorter." } : section),
     }, "Make the second section shorter and add an invitation to book a review.");
     assert.match(oneSection.text, /does not rewrite the whole newsletter/);
+  });
+
+  it("edits an invitation in the open draft and does not schedule a meeting", async () => {
+    for (const line of [INVITE, ...INVITE_EQUIVALENTS]) {
+      assert.equal(modelWrittenTurn(line), true, line);
+      assert.equal(isCalendarAsk(line), false, line);
+      assert.equal(isZoomAsk(line), false, line);
+      assert.equal(refersToAppointment(line), false, line);
+      assert.equal(orchestrationControl(line).conversational, false, line);
+      assert.equal(orchestrationControl(line).desk, false, line);
+      assert.notEqual(taskKind(line), "meeting", line);
+      assert.notEqual(taskKind(line), "calendar", line);
+      assert.notEqual(contentHoldKind(line), "calendar", line);
+      assert.notEqual(contentHoldKind(line), "meeting", line);
+      assert.equal(keepsOpenPreview(line), true, line);
+      assert.equal(startsWrittenNewsletter(line), false, line);
+      assert.equal(pieceChange(line), "", line);
+    }
+    assert.equal(modelWrittenTurn("Show my calendar"), false);
+    assert.equal(modelWrittenTurn("Book a zoom meeting with Avery tomorrow"), false);
+    assert.equal(isZoomAsk("Book a zoom meeting with Avery tomorrow"), true);
+    assert.equal(isCalendarAsk("Show my appointments for today"), true);
+    assert.equal(modelWrittenTurn(STATED_MEETING), false);
+    assert.equal(contentHoldKind(STATED_MEETING), "meeting");
+    const open = ports(OPEN);
+    const saved = await executeWrittenTool(open, "revise_newsletter", {
+      title: "Your Financial Check-In",
+      sections: [
+        OPEN.sections[0],
+        OPEN.sections[1],
+        { title: OPEN.sections[2].title, body: "Pick one goal and check it in person. Masoud" },
+      ],
+    }, INVITE);
+    assert.match(saved.text, /All 3 sections remain/);
+    assert.match(saved.text, /Nothing was sent/);
+    assert.doesNotMatch(saved.text, /Upcoming appointments|Shall I book/i);
+    assert.equal(open.savedDraft?.letterId, 41);
+    assert.equal(open.savedDraft?.title, "Your Financial Check-In");
+    assert.match(open.savedDraft?.sections[2].body || "", /in person/);
+    assert.match(open.savedDraft?.sections[2].body || "", /Masoud/);
+    assert.equal(open.savedDraft?.sections[0].body, OPEN.sections[0].body);
+    const sectionOnly = await executeWrittenTool(ports(OPEN), "revise_newsletter_section", {
+      section: 3,
+      body: "Please come to an in-person meeting.",
+    }, INVITE);
+    assert.match(sectionOnly.text, /revise_newsletter/);
+    assert.equal(sectionOnly.preview, undefined);
+    const zoom = ports(OPEN);
+    const closing = await executeWrittenTool(zoom, "revise_newsletter", {
+      title: OPEN.title,
+      sections: [
+        OPEN.sections[0],
+        OPEN.sections[1],
+        { title: OPEN.sections[2].title, body: "Pick one goal. We can talk by Zoom when you are ready." },
+      ],
+    }, INVITE_EQUIVALENTS[0]);
+    assert.match(closing.text, /All 3 sections remain/);
+    assert.equal(zoom.savedDraft?.sections.length, 3);
+    assert.match(zoom.savedDraft?.sections[2].body || "", /Zoom/);
+    assert.equal(zoom.savedDraft?.sections[0].body, OPEN.sections[0].body);
+    const phone = await executeWrittenTool(ports(OPEN), "revise_newsletter_section", {
+      section: 3,
+      body: "Please reply if a phone call would be easier than a meeting.",
+    }, INVITE_EQUIVALENTS[1]);
+    assert.match(phone.text, /Updated only section 3/);
+    assert.match(phone.text, /phone call/);
+    assert.doesNotMatch(phone.text, /Upcoming appointments|Shall I book/i);
   });
 
   it("does not call the model or a keyword reply when the model is off", async () => {

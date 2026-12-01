@@ -253,6 +253,38 @@ export function asksMeetingPreview(text: string) {
     && calendarHandsOff(tidy);
 }
 
+/** A prohibition is not a request to book or to read the calendar. */
+function withoutNegatedActs(text: string) {
+  return String(text || "").replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+}
+
+/**
+ * The advisor is changing title, signature, invitation, or closing copy.
+ * A meeting mentioned as that wording is not a booking and not a calendar list.
+ */
+export function editsDraftWording(text: string) {
+  const tidy = String(text || "").replace(/\s+/g, " ").trim();
+  if (!tidy) return false;
+  const actionable = withoutNegatedActs(tidy);
+  const books = /\b(?:book|schedule|set(?:\s+up)?|arrange)\b/i.test(actionable) && /\b(?:zoom|meetings?|appointments?|calls?)\b/i.test(actionable);
+  const lists = /\b(?:show|see|read|list|what(?:'s| is)|upcoming)\b/i.test(actionable) && /\b(?:calendars?|agenda|appointments?|my\s+(?:meetings?|schedule))\b/i.test(actionable);
+  if (books || lists) return false;
+  if (/\b(?:proposed|preview|sketch|outline)\b/i.test(tidy) && /\b(?:meetings?|appointments?|in[- ]person|zoom)\b/i.test(tidy) && !/\b(?:titles?|invitations?|paragraphs?|closing|newsletters?)\b/i.test(tidy)) return false;
+  const signs = /\bsign\s+it\b/i.test(tidy);
+  const edits = /\b(?:change|replace|rewrite|update|edit|revise|reword|swap|mention|retitle|rename)\b/i.test(tidy);
+  const target = /\b(?:titles?|headings?|subjects?|sign(?:ed|ature)?|sign-off|invitations?|closing|paragraphs?|wording|drafts?|newsletters?|sections?|articles?)\b/i.test(tidy);
+  return (edits && target) || signs;
+}
+
+/** A request to read the calendar. “Check-In” is a title, not “check my meetings”. */
+export function readsCalendarList(text: string) {
+  const tidy = String(text || "");
+  if (!tidy.trim() || editsDraftWording(tidy)) return false;
+  if (/\bcalendars?\b/i.test(tidy)) return true;
+  const asks = /\b(?:show|see|read|list|what(?:'s| is))\b/i.test(tidy) || /\bcheck\b(?!-)/i.test(tidy);
+  return asks && /\b(?:meetings?|appointments?|schedule|agenda)\b/i.test(tidy);
+}
+
 export function asksEmailThreadStatus(text: string) {
   const tidy = String(text || "");
   if (/\bpreview the signature request\b/i.test(tidy)) return false;
@@ -334,6 +366,7 @@ export function keepsOpenPreview(text: string) {
   const tidy = String(text || "");
   if (asksSavedCampaignReview(tidy) || asksArchiveSearch(tidy) || asksContactRecord(tidy) || asksEmailThreadStatus(tidy)) return false;
   if (/\b(?:move|shorten|shorter|reorder|rearrange|add an article|this article|that article|the open|currently open)\b/i.test(tidy)) return true;
+  if (editsDraftWording(tidy)) return true;
   if (/\b(?:first|second|third|fourth|fifth|sixth|\d+(?:st|nd|rd|th)?)\s+(?:section|article|part)\b/i.test(tidy)) return true;
   if (/\b(?:section|article|part)\b/i.test(tidy) && /\b(?:shorter|shorten|longer|rewrite|invitation|book a review)\b/i.test(tidy)) return true;
   if (/\b(?:newsletter|e-?letter|e-?card)\b/i.test(tidy) && /\b(?:preview|show|open|edit|change|update|for|rehearse|look like)\b/i.test(tidy) && !/\b(?:drips?|campaigns?)\b/i.test(tidy)) return true;

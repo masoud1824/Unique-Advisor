@@ -1,4 +1,5 @@
 import { safeZone, zoneName, zonedInstant } from "./meeting-time.ts";
+import { editsDraftWording } from "./delivery-audience.ts";
 
 export type CalendarRecord = {
   source: string;
@@ -204,6 +205,7 @@ export function calendarListingFromThread(thread: Array<{ role?: string; content
 
 export function refersToAppointment(text: string) {
   const tidy = String(text || "");
+  if (editsDraftWording(tidy)) return false;
   if (/\b(?:who can receive|which contacts can receive|eligible names|contact list|life insurance clients|exclusions?)\b/i.test(tidy) && /\b(?:clients?|contacts?|mail|email|eligible|exclusion|receive)\b/i.test(tidy)) return false;
   const pointsBack = /\b(?:it|that|this|those|the appointment|the meeting)\b/i.test(tidy);
   const asksTime = /\b(?:what time|when is|what time is it)\b/i.test(tidy);
