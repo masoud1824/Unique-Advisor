@@ -331,7 +331,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "save_letter",
-      description: "Save an e-letter draft for one recipient. This is not a greeting card and not a newsletter. Nothing is sent.",
+      description: "Save an e-letter draft for one recipient and show it on an e-letter template. This is not a greeting card and not a newsletter. The body is what the template shows, including the greeting and any signature the advisor asked for. Do not leave that name only in the chat reply. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -703,6 +703,27 @@ export async function describeTemplates(ports: WrittenPorts, kind = "") {
   return `${blocks.join("\n\n")}\n\nNothing was sent.`;
 }
 
+/** The name the advisor asked to sign with, if this message names one. */
+export function requestedSigner(userText: string) {
+  const match = String(userText || "").match(/\b(?:sign(?:\s+(?:it|this|off))?(?:\s+as)?|signed(?:\s+by)?)\s*:?\s+([A-Za-z][A-Za-z'-]*)/i);
+  const name = String(match?.[1] || "").trim();
+  if (!name || /^(?:it|this|off|as|the|a|an|my|by)$/i.test(name)) return "";
+  return name.slice(0, 40);
+}
+
+/** Keep a requested closing on the letter body the template shows. */
+export function withRequestedSignature(body: string, userText: string) {
+  const name = requestedSigner(userText);
+  const text = String(body || "").trim();
+  if (!name || !text) return text;
+  const tail = text.slice(-160);
+  if (new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(tail)) return text;
+  const lastLine = text.split("\n").at(-1)?.trim() || "";
+  if (/^(?:warmly|sincerely|regards|best|yours|thank you),?$/i.test(lastLine)) return `${text}\n${name}`;
+  const warm = /\bwarm(?:ly)?\b/i.test(userText);
+  return `${text}\n\n${warm ? `Warmly,\n${name}` : name}`;
+}
+
 function letterPreview(letter: WrittenLetter, logoSrc = "", advisor?: AdvisorBrand): WrittenPreview {
   const design = (ELETTER_DESIGNS.some((item) => item.id === letter.design) ? letter.design : "plum") as EletterDesign;
   const packed = letterOnTemplate({ template: null, design, title: letter.title || "A letter", body: letter.body, who: letter.recipient });
@@ -965,7 +986,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
   }
   if (name === "save_letter") {
     const recipient = String(args.recipient || "").trim().slice(0, 80);
-    const body = String(args.body || "").trim().slice(0, 4000);
+    const body = withRequestedSignature(String(args.body || "").trim().slice(0, 3800), userText).slice(0, 4000);
     const title = String(args.title || "A letter").trim().slice(0, 120);
     if (!recipient || !body) return { text: "A letter needs a recipient and the wording. Nothing was saved or sent." };
     if (!ports.saveLetter || !ports.getLetter) return { text: "E-letter drafts are not connected. Nothing was sent." };
@@ -1052,6 +1073,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "Newsletter designs, greeting cards, e-letter templates, and drip campaigns are four different libraries. Never say a library is missing when it is listed below. Never offer a greeting card when the advisor asked for a letter template.",
     "Creating or sending a card, newsletter, letter, or drip campaign means showing it on that library's template. Use preview_card, save_newsletter, save_letter or apply_eletter_template, or preview_campaign. Do not answer with an unformatted note. Do not invent a template name or a card message.",
     "A letter uses save_letter, which places it on an e-letter template. Putting that letter on another template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
+    "Turning one newsletter section into a letter, and leaving the newsletter unchanged, is save_letter. Do not revise that newsletter. The letter body includes the point of that section, the recipient, and the signature the advisor named. The template shows that whole body, including the closing and the name. Do not add the signature only in the chat reply.",
     "Editing an invitation, a closing, or a title is a change to the open newsletter. It is not a meeting to book. Use revise_newsletter when the title or several sections change. Use revise_newsletter_section when only one section changes. Keep the same draft id.",
     "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open. The saved result is the newsletter template.",
     "Changing the open newsletter template uses apply_newsletter_design. Forest Brief is one of those designs. Keep every section as it is and show that template. Do not rewrite the articles to imitate the design, and do not answer with the article text alone.",

@@ -22,6 +22,7 @@ import {
   runWrittenDesk,
   sendNotAuthorized,
   startsWrittenNewsletter,
+  withRequestedSignature,
   writtenDeskBypass,
   type WrittenDraft,
   type WrittenPorts,
@@ -481,6 +482,45 @@ describe("template and service tools", () => {
     const files = await executeWrittenTool(toolPorts, "read_service", { kind: "dropbox" }, "");
     assert.match(files.text, /not connected/);
     assert.doesNotMatch(files.text, /uploaded a file/i);
+  });
+
+  it("puts a requested signature on the e-letter template and leaves the newsletter", async () => {
+    const ask = "Turn section 3 into a warm letter to Casey Sample. Sign it Masoud. Keep the newsletter unchanged.";
+    const unsigned = "Dear Casey Sample,\n\nI hope you are doing well. Just tell me a time that works for you, and I will look forward to it.";
+    assert.match(withRequestedSignature(unsigned, ask), /Warmly,\nMasoud$/);
+    assert.equal(withRequestedSignature(`${unsigned}\n\nWarmly,\nMasoud`, ask).split("Masoud").length - 1, 1);
+    assert.equal(withRequestedSignature("Hello there.", "Write a letter to Casey Sample."), "Hello there.");
+    let letter = { id: 4, recipient: "Casey Sample", title: "Earlier", body: "Earlier note.", design: "azure" };
+    const desk = ports(OPEN);
+    const before = desk.savedDraft?.sections.map((section) => `${section.title}\n${section.body}`).join("\n");
+    const toolPorts: WrittenPorts = {
+      ...desk,
+      async getLetter() { return letter; },
+      async saveLetter(next) {
+        letter = { id: next.id || 4, recipient: next.recipient, title: next.title, body: next.body, design: next.design || "" };
+        return { id: letter.id, letterId: letter.id, kind: "eletter-preview", summary: "saved", preview: next.body, previewHtml: "" };
+      },
+    };
+    const saved = await executeWrittenTool(toolPorts, "save_letter", {
+      recipient: "Casey Sample",
+      title: "How we can start",
+      body: unsigned,
+    }, ask);
+    assert.equal(letter.design, "azure");
+    assert.match(letter.body, /Warmly,\nMasoud/);
+    assert.match(saved.text, /Azure Ribbon/);
+    assert.match(saved.text, /Nothing was sent/);
+    assert.match(saved.preview?.preview || "", /Warmly,\nMasoud/);
+    assert.match(saved.preview?.previewHtml || "", /Warmly/);
+    assert.match(saved.preview?.previewHtml || "", /Masoud/);
+    assert.match(saved.preview?.previewHtml || "", /Dear Casey Sample/);
+    assert.equal(desk.savedDraft?.sections.map((section) => `${section.title}\n${section.body}`).join("\n"), before);
+    const again = await executeWrittenTool(toolPorts, "save_letter", {
+      recipient: "Casey Sample",
+      title: "How we can start",
+      body: letter.body,
+    }, ask);
+    assert.equal((again.preview?.preview || "").split("Masoud").length - 1, 1);
   });
 
   it("shows a season greeting on the card template, with the profile photo when it is on", async () => {
