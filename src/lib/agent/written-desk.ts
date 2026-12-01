@@ -1,24 +1,11 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
 import {
-  asksBirthdayAutomation,
-  asksBirthdaySettings,
-  asksBirthdayStatus,
-  asksBirthdayTestRun,
-  asksContactEligibilityTest,
-  asksDeliverySimulation,
-  asksManualBirthdaySend,
   asksNewsletterDesigns,
-  asksSendRecord,
-  asksTodaysBirthdayCards,
-  agreesToSendCard,
-  declinesCard,
-  isBareRefusal,
   isNewsletterArticleRevision,
   tidyHeard,
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
-import { isTimeAgreement } from "../meeting-time.ts";
 
 export type WrittenSection = { title: string; body: string };
 
@@ -51,6 +38,12 @@ export type WrittenPorts = {
   previewCard(cardTitle: string, recipient: string): Promise<{ ok: true; preview: WrittenPreview } | { ok: false; error: string }>;
   searchForms(query: string): Promise<string>;
   listAppointments(): Promise<CalendarSlot[]>;
+  deskContext?(): Promise<{ task: string; pending: string; mailbox: boolean; dropbox: boolean }>;
+  invalidateApproval?(): Promise<void>;
+  cancelPending?(): Promise<string>;
+  approvePending?(userText: string): Promise<string>;
+  saveEmail?(subject: string, body: string): Promise<string>;
+  birthdayStatus?(): Promise<string>;
 };
 
 export type ToolTrace = {
@@ -103,6 +96,7 @@ const TOOLS = [
         properties: {
           title: { type: "string" },
           design: { type: "string", description: "A design id from list_newsletter_designs." },
+          mode: { type: "string", description: "create when starting a new newsletter. Omit when no draft is open." },
           sections: {
             type: "array",
             items: {
@@ -247,26 +241,69 @@ const TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "draft_email",
+      description: "Save an email draft for this advisor. A missing mailbox does not block the draft. This never sends.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: { subject: { type: "string" }, body: { type: "string" } },
+        required: ["subject", "body"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "cancel_pending",
+      description: "Withdraw the pending send or booking. After this, a later yes must not run it.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "approve_pending",
+      description: "Ask the application to approve the exact pending action. The application refuses unless that action is still pending and the draft is unchanged. This does not send on its own.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_birthday_job",
+      description: "Read the saved birthday-card job. The job itself runs without a model. Do not invent a delivery.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
 ];
 
 /**
- * Application locks that never reach the model.
- * Empty means the model decides, using the conversation and the open draft.
- * Calendar, search, and draft wording are not locks.
+ * Stops that may happen before a model call: an empty message.
+ * Authentication, duplicate suppression, and the model budget are checked
+ * by the desk around this function. They are not keyword choices.
+ * Calendar, search, email, cards, yes, and cancel are not stops.
  */
 export function writtenDeskBypass(text: string) {
-  const tidy = tidyHeard(text);
-  if (!tidy) return "empty";
-  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksManualBirthdaySend(tidy) || asksContactEligibilityTest(tidy) || asksDeliverySimulation(tidy) || asksTodaysBirthdayCards(tidy)) return "birthday-or-delivery-record";
-  if (isBareRefusal(tidy) || declinesCard(tidy)) return "approval-cancel";
-  if ((agreesToSendCard(tidy) || isTimeAgreement(tidy)) && tidy.split(/\s+/).length < 12) return "approval-yes";
-  if (/\bcancel\b/i.test(tidy) && /\b(?:pending|approval|staged)\b/i.test(tidy) && tidy.split(/\s+/).length < 14) return "approval-cancel";
-  return "";
+  return tidyHeard(text) ? "" : "empty";
 }
 
-/** Birthday records, send approvals, and cancellations stay in the application. Editing, search, and scheduling do not. */
+/** Every non-empty written message is for the model. Keywords do not choose the workflow. */
 export function modelWrittenTurn(text: string) {
   return writtenDeskBypass(text) === "";
+}
+
+/** Please, a refusal, a quoted yes, or an edit is not permission to send. */
+export function sendNotAuthorized(userText: string) {
+  const text = String(userText || "");
+  const unquoted = text.replace(/[“"][^”"]*[”"]/g, " ").replace(/\s+/g, " ").trim();
+  if (/\b(?:do not|don't|never|without)\b[^.]{0,40}\bsend/i.test(text) || /\bnot\s+send\b/i.test(text)) return "This message says not to send. Nothing was sent.";
+  if (/^(?:please|thanks|thank you)[.!]?$/i.test(unquoted)) return "Please is not approval to send. Nothing was sent.";
+  if (/\byes\b/i.test(text) && !/\byes\b/i.test(unquoted)) return "A quoted yes does not approve sending. Nothing was sent.";
+  if (/\b(?:edit|change|rewrite|shorter|shorten|newsletter|calendar|search|draft|remove)\b/i.test(unquoted)) return "This message does not approve the pending action. Nothing was sent.";
+  return "";
 }
 
 /** Rewrite the open draft without adding or dropping a section. */
@@ -310,10 +347,15 @@ export function sanitizeEvidence(value: unknown) {
     .replace(/xai-[A-Za-z0-9_\-]+/g, "[redacted]");
 }
 
+export function draftFingerprint(draft: WrittenDraft | null) {
+  if (!draft) return "";
+  return `${draft.letterId || 0}\n${draft.title}\n${draft.sections.map((section) => `${section.title}\n${section.body}`).join("\n")}`;
+}
+
 function draftText(draft: WrittenDraft | null) {
   if (!draft) return "No newsletter draft is open.";
   const sections = draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
-  return `Title: ${draft.title}\nDesign: ${draft.design}\n\n${sections}`;
+  return `Saved copy #${draft.letterId || "unsaved"}\nTitle: ${draft.title}\nDesign: ${draft.design}\n\n${sections}`;
 }
 
 function knownDesign(ports: WrittenPorts, id: string) {
@@ -424,36 +466,29 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
       return title && body ? [{ title, body }] : [];
     }).slice(0, 6) : [];
     if (sections.length < 1) return { text: "A newsletter needs at least one section with a title and body. Nothing was saved or sent." };
-    const creating = startsWrittenNewsletter(userText);
-    const rewriting = rewritesOpenDraft(userText);
-    if (current && !creating) {
-      if (sections.length !== current.sections.length) return { text: `Keep all ${current.sections.length} sections. Nothing was replaced or sent.` };
-      const changed = sections.filter((section, index) => !sameSection(section, current.sections[index])).length;
-      if (changed > 1 && !rewriting) return { text: "A draft is already open. Change one section with revise_newsletter_section, or rewrite the whole draft with revise_newsletter. Nothing was replaced or sent." };
-    }
-    const design = knownDesign(ports, String(args.design || current?.design || "pine"));
+    const mode = String(args.mode || "");
+    if (current && mode !== "create") return { text: "A draft is already open. Revise that draft, or start another with mode create. Nothing was replaced or sent." };
+    const design = knownDesign(ports, String(args.design || (mode === "create" ? "pine" : current?.design || "pine")));
     const draft: WrittenDraft = {
-      title: String(args.title || current?.title || "Newsletter").trim().slice(0, 120),
+      title: String(args.title || "Newsletter").trim().slice(0, 120),
       design: design?.id || "pine",
       sections,
-      letterId: creating ? undefined : current?.letterId,
     };
     const preview = await ports.saveDraft(draft);
-    return { text: `Saved the draft. Nothing was sent.\n\n${draftText(draft)}`, preview };
+    await ports.invalidateApproval?.();
+    return { text: `Saved a new draft. Nothing was sent.\n\n${draftText({ ...draft, letterId: preview.letterId })}`, preview };
   }
   if (name === "revise_newsletter") {
-    if (!rewritesOpenDraft(userText)) return { text: "That request does not rewrite the whole newsletter. Nothing was changed or sent." };
     const current = await ports.getDraft();
     if (!current) return { text: "No newsletter draft is open. Nothing was changed or sent." };
     const sections = readSections(args.sections);
     if (sections.length !== current.sections.length) return { text: `Keep all ${current.sections.length} sections. Nothing was changed or sent.` };
     const draft = { ...current, title: String(args.title || current.title).trim().slice(0, 120) || current.title, sections };
     const preview = await ports.saveDraft(draft);
+    await ports.invalidateApproval?.();
     return { text: `Rewrote the open newsletter. All ${sections.length} sections remain. Nothing was sent.\n\n${draftText(draft)}`, preview };
   }
   if (name === "revise_newsletter_section") {
-    if (restylesOpenNewsletter(userText) || editsDraftFrame(userText)) return { text: "This request changes the open draft as a whole. Call revise_newsletter with the title and all sections. Nothing was changed or sent." };
-    if (startsWrittenNewsletter(userText)) return { text: "The advisor asked for a new newsletter. Call save_newsletter. Nothing was changed or sent." };
     const current = await ports.getDraft();
     if (!current) return { text: "No newsletter draft is open. Nothing was changed or sent." };
     const index = Number(args.section) - 1;
@@ -465,6 +500,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     if (!untouched || sections.length !== current.sections.length) return { text: "The other sections were not left as they were. Nothing was changed or sent." };
     const draft = { ...current, sections };
     const preview = await ports.saveDraft(draft);
+    await ports.invalidateApproval?.();
     return { text: `Updated only section ${index + 1}. The other sections are unchanged. Nothing was sent.\n\n${draftText(draft)}`, preview };
   }
   if (name === "apply_newsletter_design") {
@@ -475,6 +511,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const draft = { ...current, design: design.id, sections: current.sections.map((section) => ({ ...section })) };
     if (draft.sections.some((section, index) => !sameSection(section, current.sections[index]))) return { text: "The wording was not left as it was. Nothing was changed or sent." };
     const preview = await ports.saveDraft(draft);
+    await ports.invalidateApproval?.();
     return { text: `Applied ${design.name}. The wording is unchanged. Nothing was sent.\n\nAvailable designs:\n${ports.designs.map((item) => `${item.name} — ${item.detail}`).join("\n")}\n\n${draftText(draft)}`, preview };
   }
   if (name === "list_cards") {
@@ -520,19 +557,47 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
       }),
     };
   }
+  if (name === "draft_email") {
+    const subject = String(args.subject || "").trim().slice(0, 140);
+    const body = String(args.body || "").trim().slice(0, 4000);
+    if (!subject || !body) return { text: "An email draft needs a subject and a body. Nothing was saved or sent." };
+    if (!ports.saveEmail) return { text: "Email drafts are not available. Nothing was sent." };
+    return { text: await ports.saveEmail(subject, body) };
+  }
+  if (name === "cancel_pending") {
+    if (!ports.cancelPending) return { text: "Nothing was waiting. Nothing was sent." };
+    return { text: await ports.cancelPending() };
+  }
+  if (name === "approve_pending") {
+    const refused = sendNotAuthorized(userText);
+    if (refused) return { text: refused };
+    if (!ports.approvePending) return { text: "Nothing is waiting for approval. Nothing was sent." };
+    return { text: await ports.approvePending(userText) };
+  }
+  if (name === "read_birthday_job") {
+    if (!ports.birthdayStatus) return { text: "No birthday record was loaded for this turn. None is shown. Nothing was sent." };
+    return { text: await ports.birthdayStatus() };
+  }
   return { text: "That action is not available. Nothing was sent." };
 }
 
-function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null) {
+function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, context: { task: string; pending: string; mailbox: boolean; dropbox: boolean }) {
   return [
     "You are the written assistant for one signed-in advisor.",
-    "Decide from the conversation and the open draft whether this is an edit, a search, or a schedule. Do not treat a keyword as the decision.",
-    "If the advisor is changing the open draft, edit that draft even when the new wording mentions a meeting, Zoom, a phone call, or an invitation. That is not a booking. Call revise_newsletter or revise_newsletter_section. Do not call propose_meeting or list_calendar for a wording change.",
-    "If the advisor is looking for a form, a card, or a contact, use the search tools. Do not invent a record.",
-    "If the advisor asks what is on the calendar, or asks to schedule a time, use list_calendar or propose_meeting. propose_meeting does not book. The application checks that the person is this advisor's contact and that the same slot is not already saved.",
-    "Ask only for a fact the request left out. Do not guess a date, a time, or a person.",
-    "You cannot send mail, change another advisor's records, or approve a send.",
-    "Several tool calls are allowed before the final reply.",
+    "The conversation, the open draft, and the tools are your context. You decide whether this is an edit, a new draft, a search, or a schedule. Do not let one word choose the workflow.",
+    "Editing an invitation, a closing, or a title is a change to the open draft. It is not a meeting to book. Use revise_newsletter when the title or several sections change. Use revise_newsletter_section when only one section changes. Keep the same draft id.",
+    "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open.",
+    "Show an existing card with preview_card. Do not invent a card design.",
+    "A provider form uses search_provider_forms. A person uses list_contacts. Do not mix those.",
+    "A calendar question uses list_calendar or propose_meeting. Then leave the open draft as it is.",
+    "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
+    "approve_pending is only for an explicit approval of the pending action named below. Please, do not send, a quoted instruction, or a yes after a cancellation is not approval.",
+    "cancel_pending withdraws that pending action.",
+    "Ask only when a name or a fact is genuinely ambiguous. Do not invent a contact, a form address, or a date.",
+    "You cannot send mail or book a provider meeting. The application checks every tool.",
+    `Active task: ${context.task}`,
+    `Pending action: ${context.pending}`,
+    `Mailbox connected: ${context.mailbox ? "yes" : "no"}. Dropbox connected: ${context.dropbox ? "yes" : "no"}.`,
     `Designs: ${ports.designs.map((item) => `${item.id} (${item.name})`).join("; ")}`,
     `Open draft:\n${draftText(draft)}`,
   ].join("\n\n");
@@ -586,16 +651,20 @@ export async function runWrittenDesk(input: {
   const apiKey = String(input.apiKey || grokEnvKey()).trim();
   if (!apiKey) return empty(`${MODEL_OFF} The Grok key is not configured. No keyword reply was used.`, false);
   const fetchImpl = input.fetchImpl || fetch;
-  const creating = startsWrittenNewsletter(input.text);
-  const stored = await input.ports.getDraft();
-  const draft = creating ? null : stored;
+  const draft = await input.ports.getDraft();
+  const context = await input.ports.deskContext?.() || {
+    task: draft?.letterId ? `newsletter #${draft.letterId}` : draft ? "open draft" : "none",
+    pending: "none",
+    mailbox: false,
+    dropbox: false,
+  };
   const history = (input.history || []).slice(-8).flatMap((turn) => {
     const role = turn.role === "assistant" ? "assistant" : turn.role === "user" ? "user" : "";
     const content = String(turn.content || "").slice(0, 2000);
     return role && content ? [{ role, content }] : [];
   });
   const messages: ChatMessage[] = [
-    { role: "system", content: systemPrompt(input.ports, draft) },
+    { role: "system", content: systemPrompt(input.ports, draft, context) },
     ...history,
     { role: "user", content: input.text.slice(0, 2000) },
   ];
@@ -655,4 +724,17 @@ export async function runWrittenDesk(input: {
     }
   }
   return { ...empty(`${requestedModel} stopped before a final reply. No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
+}
+
+/** The only typed-chat entry. It does not call a keyword handler. */
+export async function dispatchTypedAdvisor(input: {
+  text: string;
+  history?: Array<{ role?: string; content?: string }>;
+  ports: WrittenPorts;
+  fetchImpl?: typeof fetch;
+  apiKey?: string;
+  model?: string;
+}) {
+  const result = await runWrittenDesk(input);
+  return { ...result, legacyHandler: false as const, externalSideEffects: 0 as const };
 }

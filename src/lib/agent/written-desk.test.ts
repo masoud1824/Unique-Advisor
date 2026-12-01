@@ -8,6 +8,7 @@ import { orchestrationControl } from "../orchestration.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import {
   calendarListing,
+  dispatchTypedAdvisor,
   executeWrittenTool,
   matchWrittenCard,
   matchWrittenContact,
@@ -15,6 +16,7 @@ import {
   proposeMeetingCheck,
   restylesOpenNewsletter,
   runWrittenDesk,
+  sendNotAuthorized,
   startsWrittenNewsletter,
   writtenDeskBypass,
   type WrittenDraft,
@@ -109,12 +111,17 @@ const INVITE_EQUIVALENTS = [
 const STATED_MEETING = "Review this proposed in-person meeting with Riley Sample on November 20, 2026 at 10:00 a.m. for 30 minutes at Test Office in Toronto. Do not book it and do not contact Outlook.";
 
 describe("written desk", { concurrency: 1 }, () => {
-  it("keeps operational commands on the application and sends ordinary wording to the model", () => {
-    assert.equal(modelWrittenTurn("How are my automatic birthday-card settings?"), false);
-    assert.equal(modelWrittenTurn("Test a contact without an email or with an applicable opt-out."), false);
-    assert.equal(modelWrittenTurn("yes"), false);
-    assert.equal(modelWrittenTurn("please send it"), false);
-    assert.equal(modelWrittenTurn("cancel the pending approval"), false);
+  it("keeps an empty message off the model and sends ordinary wording to it", () => {
+    assert.equal(modelWrittenTurn(""), false);
+    assert.equal(writtenDeskBypass(""), "empty");
+    assert.equal(modelWrittenTurn("How are my automatic birthday-card settings?"), true);
+    assert.equal(modelWrittenTurn("yes"), true);
+    assert.equal(modelWrittenTurn("Cancel that."), true);
+    assert.equal(modelWrittenTurn("please send it"), true);
+    assert.equal(sendNotAuthorized("please send it"), "");
+    assert.equal(sendNotAuthorized("Please"), "Please is not approval to send. Nothing was sent.");
+    assert.match(sendNotAuthorized("Please make this email shorter. Do not send it."), /not to send/);
+    assert.match(sendNotAuthorized('The note says "yes".'), /quoted yes/);
     assert.equal(modelWrittenTurn("Show my calendar"), true);
     assert.equal(modelWrittenTurn("Book a zoom meeting with Avery tomorrow"), true);
     assert.equal(modelWrittenTurn("change the time"), true);
@@ -166,7 +173,8 @@ describe("written desk", { concurrency: 1 }, () => {
     const oneSection = await executeWrittenTool(ports(OPEN), "revise_newsletter", {
       sections: OPEN.sections.map((section, index) => index === 1 ? { ...section, body: "Shorter." } : section),
     }, "Make the second section shorter and add an invitation to book a review.");
-    assert.match(oneSection.text, /does not rewrite the whole newsletter/);
+    assert.match(oneSection.text, /All 3 sections remain/);
+    assert.equal((await open.getDraft())?.sections.length, 3);
   });
 
   it("edits an invitation in the open draft and does not schedule a meeting", async () => {
@@ -196,8 +204,8 @@ describe("written desk", { concurrency: 1 }, () => {
     const draftEdit = "Change the closing paragraph so it invites them to an in-person meeting next Tuesday. Leave the other sections. Do not book it.";
     assert.equal(modelWrittenTurn(draftEdit), true);
     assert.equal(writtenDeskBypass(draftEdit), "");
-    assert.equal(writtenDeskBypass("yes"), "approval-yes");
-    assert.equal(writtenDeskBypass("How are my automatic birthday-card settings?"), "birthday-or-delivery-record");
+    assert.equal(writtenDeskBypass("yes"), "");
+    assert.equal(writtenDeskBypass("How are my automatic birthday-card settings?"), "");
     const open = ports(OPEN);
     const saved = await executeWrittenTool(open, "revise_newsletter", {
       title: "Your Financial Check-In",
@@ -219,8 +227,8 @@ describe("written desk", { concurrency: 1 }, () => {
       section: 3,
       body: "Please come to an in-person meeting.",
     }, INVITE);
-    assert.match(sectionOnly.text, /revise_newsletter/);
-    assert.equal(sectionOnly.preview, undefined);
+    assert.match(sectionOnly.text, /Updated only section 3/);
+    assert.equal(sectionOnly.preview?.letterId, 41);
     const zoom = ports(OPEN);
     const closing = await executeWrittenTool(zoom, "revise_newsletter", {
       title: OPEN.title,
@@ -351,7 +359,7 @@ describe("written desk", { concurrency: 1 }, () => {
   it("answers ordinary typed requests before the keyword rewriter", () => {
     const source = readFileSync(new URL("../assistant.functions.ts", import.meta.url), "utf8");
     const answer = source.slice(source.indexOf("export async function answerAdvisor"), source.indexOf("export const askAssistant"));
-    const written = answer.indexOf("runWrittenDesk");
+    const written = answer.indexOf("dispatchTypedAdvisor");
     const rewriter = answer.indexOf("hearWithGrok");
     assert.ok(written > 0);
     assert.ok(rewriter > written);
@@ -360,6 +368,8 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.match(answer, /No keyword reply was used/);
     const hold = answer.indexOf("transcriptHold");
     assert.ok(hold > written);
+    const between = answer.slice(written, answer.indexOf("return replyWith", written));
+    assert.doesNotMatch(between, /taskKind|hearWithGrok|pieceChange|directAdvisorCommand/);
   });
 
   it("checks a real calendar request and refuses a duplicate without booking", () => {
@@ -378,5 +388,55 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.match(open, /Meeting proposal only/);
     assert.match(open, /Nothing was booked/);
     assert.match(open, /Approval is still required/);
+  });
+
+  it("withdraws a pending action on cancel and does not run it on a later yes", async () => {
+    const state = { status: "pending" as string, sends: 0 };
+    const gate = ports(OPEN);
+    gate.cancelPending = async () => {
+      state.status = "cancelled";
+      return "Cancelled approval #7. It will not run. Nothing was sent.";
+    };
+    gate.approvePending = async () => {
+      if (state.status !== "pending") return "Nothing is waiting for approval. Nothing was sent.";
+      state.sends += 1;
+      return "Sent.";
+    };
+    const cancelled = await executeWrittenTool(gate, "cancel_pending", {}, "Cancel that.");
+    assert.match(cancelled.text, /will not run/);
+    const yes = await executeWrittenTool(gate, "approve_pending", {}, "Yes.");
+    assert.match(yes.text, /Nothing is waiting/);
+    assert.equal(state.sends, 0);
+    const edited = await executeWrittenTool(gate, "approve_pending", {}, "Please make this email shorter. Do not send it.");
+    assert.match(edited.text, /not to send/);
+    assert.equal(state.sends, 0);
+  });
+
+  it("does not call the model when the budget is closed", async () => {
+    const previous = process.env.UA_BUDGET_HALT;
+    process.env.UA_AI_ENABLED = "1";
+    process.env.UA_BUDGET_HALT = "1";
+    let called = 0;
+    try {
+      const result = await dispatchTypedAdvisor({
+        text: "Create a three-section newsletter about reviewing financial goals.",
+        ports: ports(null),
+        apiKey: "test-key",
+        fetchImpl: () => {
+          called += 1;
+          throw new Error("fetch should not run");
+        },
+      });
+      assert.equal(called, 0);
+      assert.equal(result.legacyHandler, false);
+      assert.equal(result.externalSideEffects, 0);
+      assert.equal(result.keywordFallback, false);
+      assert.match(result.reply, /budget is closed/);
+      assert.match(result.reply, /No keyword reply was used/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_BUDGET_HALT;
+      else process.env.UA_BUDGET_HALT = previous;
+      delete process.env.UA_AI_ENABLED;
+    }
   });
 });

@@ -3,7 +3,7 @@ import { getSql } from "../db.ts";
 import { foundFormNote, linksForFormRequest, searchPublicFormPages } from "../form-lookup.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
-import type { WrittenDraft, WrittenPorts, WrittenPreview } from "./written-desk.ts";
+import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
 
 function previewText(draft: WrittenDraft) {
   return draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
@@ -129,6 +129,45 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         time: String(meeting.time || ""),
         title: String(meeting.title || "Appointment"),
       }));
+    },
+    async deskContext() {
+      const draft = await this.getDraft();
+      const sql = await getSql();
+      const pending = await sql<{ id: number; status: string; summary: string }>`select id, status, summary from assistant_actions where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending' order by id desc limit 1`.catch(() => []);
+      return {
+        task: draft?.letterId ? `newsletter #${draft.letterId}` : "none",
+        pending: pending[0] ? `#${pending[0].id} ${pending[0].summary}` : "none",
+        mailbox: false,
+        dropbox: false,
+      };
+    },
+    async invalidateApproval() {
+      const sql = await getSql();
+      await sql`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending'`.catch(() => undefined);
+    },
+    async cancelPending() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number }>`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending' returning id`.catch(() => []);
+      return rows.length ? `Cancelled approval #${rows[0].id}. It will not run. Nothing was sent.` : "Nothing was waiting. Nothing was sent.";
+    },
+    async approvePending() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending' order by id desc limit 1`.catch(() => []);
+      const row = rows[0];
+      if (!row) return "Nothing is waiting for approval. Nothing was sent.";
+      const draft = await this.getDraft();
+      let fingerprint = "";
+      try { fingerprint = String(JSON.parse(String(row.payload || "{}")).fingerprint || ""); } catch { fingerprint = ""; }
+      if (fingerprint && fingerprint !== draftFingerprint(draft)) {
+        await sql`update assistant_actions set status = 'withdrawn' where id = ${row.id} and advisor_id = ${advisorId}`;
+        return "The draft changed after that approval was prepared. The approval is withdrawn. Nothing was sent.";
+      }
+      return `Approval #${row.id} still matches this draft. Outbound mail is blocked, so it was not sent.`;
+    },
+    async saveEmail(subject, body) {
+      const sql = await getSql();
+      await sql`insert into assistant_actions (advisor_id, kind, summary, payload) values (${advisorId}, 'email-draft', ${subject}, ${JSON.stringify({ subject, body })})`.catch(() => undefined);
+      return `Draft email “${subject}” is saved. The mailbox is not required for a draft. Nothing was sent.\n\n${body}`;
     },
   };
 }

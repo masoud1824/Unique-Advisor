@@ -24,7 +24,7 @@ import { CARDS, personalize } from "@/lib/catalog";
 import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard, setDailyBirthdayCards } from "@/lib/birthday-desk";
 import { birthdayCardsToSend, birthdayRequestReply, claimKey, personHasBirthday, planBirthdayRun, yesterday, zonedParts, type BirthdayClaim, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
-import { modelWrittenTurn, runWrittenDesk } from "@/lib/agent/written-desk.ts";
+import { dispatchTypedAdvisor, modelWrittenTurn } from "@/lib/agent/written-desk.ts";
 import { createWrittenPorts } from "@/lib/agent/written-ports.ts";
 import { factsFromResponse, publicAssistantError, type ProviderCall } from "@/lib/assistant-diagnostics";
 import { getSql } from "@/lib/db";
@@ -4789,9 +4789,9 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
   let handled = null;
   try {
     if (writtenTurn) {
-      let written: Awaited<ReturnType<typeof runWrittenDesk>>;
+      let written: Awaited<ReturnType<typeof dispatchTypedAdvisor>>;
       try {
-        written = await runWrittenDesk({
+        written = await dispatchTypedAdvisor({
           text: latest.content,
           history: priorThread.map((turn) => ({ role: turn.role, content: turn.content })),
           ports: createWrittenPorts(gate.row.id, data.slug || "", data.code || "", preferredNewsletter || draftCopyId(priorThread) || 0),
