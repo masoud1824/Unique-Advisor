@@ -2,6 +2,7 @@ import { CARDS, personalize } from "../catalog.ts";
 import { getSql } from "../db.ts";
 import { foundFormNote, linksForFormRequest, searchPublicFormPages } from "../form-lookup.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
+import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import type { WrittenDraft, WrittenPorts, WrittenPreview } from "./written-desk.ts";
 
 function previewText(draft: WrittenDraft) {
@@ -119,6 +120,15 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       if (matched.length > 1) return `Which saved page?\n${matched.map((link) => `- ${link.label}`).join("\n")}\nNothing was sent.`;
       if (matched.length === 1) return foundFormNote(matched[0].label, matched[0].url, matched[0].label);
       return searchPublicFormPages(query);
+    },
+    async listAppointments() {
+      const listed = await listUpcomingMeetings(advisorId);
+      return listed.meetings.map((meeting) => ({
+        person: String(meeting.client || ""),
+        when: String(meeting.when || ""),
+        time: String(meeting.time || ""),
+        title: String(meeting.title || "Appointment"),
+      }));
     },
   };
 }

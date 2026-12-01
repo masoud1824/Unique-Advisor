@@ -4780,18 +4780,13 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
     return { ok: true as const, reply, drafts: [], actions: [] };
   }
   try {
-  const writtenTurn = data.source !== "voice" && modelWrittenTurn(latest.content) && modelWrittenTurn(command);
+  const writtenTurn = data.source !== "voice" && modelWrittenTurn(latest.content);
   if (!writtenTurn && (shouldReplacePreview(command) || shouldReplacePreview(latest.content))) {
     await discardPreviewActions(gate.row.id, true);
   }
   await remember(gate.row.id, chatId, "user", latest.content);
   const calls: ProviderCall[] = [];
   let handled = null;
-  const uncertain = data.transcriptConfirmed ? null : transcriptHold(latest.content);
-  if (uncertain) {
-    const reply = `${uncertain.question}\nTranscript: ${latest.content}\nNothing was sent.`;
-    return replyWith(gate.row.id, chatId, reply, onDelta);
-  }
   try {
     if (writtenTurn) {
       let written: Awaited<ReturnType<typeof runWrittenDesk>>;
@@ -4821,6 +4816,11 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
       }
       handled = written.calledModel ? "grok" : "model-unavailable";
       return replyWith(gate.row.id, chatId, written.reply, onDelta, written.actions);
+    }
+    const uncertain = data.transcriptConfirmed ? null : transcriptHold(latest.content);
+    if (uncertain) {
+      const reply = `${uncertain.question}\nTranscript: ${latest.content}\nNothing was sent.`;
+      return replyWith(gate.row.id, chatId, reply, onDelta);
     }
     const rules = await readRules(gate.row.id);
     const note = (rules.rules || []).filter((rule) => rule.on).map((rule) => rule.text).join("\n");

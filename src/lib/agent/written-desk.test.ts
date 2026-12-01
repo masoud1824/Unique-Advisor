@@ -7,13 +7,16 @@ import { keepsOpenPreview } from "../delivery-audience.ts";
 import { orchestrationControl } from "../orchestration.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import {
+  calendarListing,
   executeWrittenTool,
   matchWrittenCard,
   matchWrittenContact,
   modelWrittenTurn,
+  proposeMeetingCheck,
   restylesOpenNewsletter,
   runWrittenDesk,
   startsWrittenNewsletter,
+  writtenDeskBypass,
   type WrittenDraft,
   type WrittenPorts,
 } from "./written-desk.ts";
@@ -89,6 +92,9 @@ function ports(draft: WrittenDraft | null = OPEN): WrittenPorts & { saved: Writt
     async searchForms(query) {
       return `Web search is unavailable for “${query}”. Nothing was sent.`;
     },
+    async listAppointments() {
+      return [{ person: "Avery Sample", when: "December 2, 2026", time: "10:00 a.m.", title: "Review" }];
+    },
     get savedDraft() {
       return state.saved;
     },
@@ -109,8 +115,9 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.equal(modelWrittenTurn("yes"), false);
     assert.equal(modelWrittenTurn("please send it"), false);
     assert.equal(modelWrittenTurn("cancel the pending approval"), false);
-    assert.equal(modelWrittenTurn("Show my calendar"), false);
-    assert.equal(modelWrittenTurn("Book a zoom meeting with Avery tomorrow"), false);
+    assert.equal(modelWrittenTurn("Show my calendar"), true);
+    assert.equal(modelWrittenTurn("Book a zoom meeting with Avery tomorrow"), true);
+    assert.equal(modelWrittenTurn("change the time"), true);
     assert.equal(modelWrittenTurn("Create a short newsletter with three sections about reviewing financial goals. Show me a draft. Do not send."), true);
     assert.equal(modelWrittenTurn("Make the second section shorter and add an invitation to book a review."), true);
     assert.equal(modelWrittenTurn("Show available newsletter designs and apply one to this draft."), true);
@@ -178,12 +185,19 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.equal(startsWrittenNewsletter(line), false, line);
       assert.equal(pieceChange(line), "", line);
     }
-    assert.equal(modelWrittenTurn("Show my calendar"), false);
-    assert.equal(modelWrittenTurn("Book a zoom meeting with Avery tomorrow"), false);
+    assert.equal(modelWrittenTurn("Show my calendar"), true);
+    assert.equal(writtenDeskBypass("Show my calendar"), "");
+    assert.equal(modelWrittenTurn("Book a zoom meeting with Avery tomorrow"), true);
     assert.equal(isZoomAsk("Book a zoom meeting with Avery tomorrow"), true);
     assert.equal(isCalendarAsk("Show my appointments for today"), true);
-    assert.equal(modelWrittenTurn(STATED_MEETING), false);
+    assert.equal(modelWrittenTurn(STATED_MEETING), true);
+    assert.equal(writtenDeskBypass(STATED_MEETING), "");
     assert.equal(contentHoldKind(STATED_MEETING), "meeting");
+    const draftEdit = "Change the closing paragraph so it invites them to an in-person meeting next Tuesday. Leave the other sections. Do not book it.";
+    assert.equal(modelWrittenTurn(draftEdit), true);
+    assert.equal(writtenDeskBypass(draftEdit), "");
+    assert.equal(writtenDeskBypass("yes"), "approval-yes");
+    assert.equal(writtenDeskBypass("How are my automatic birthday-card settings?"), "birthday-or-delivery-record");
     const open = ports(OPEN);
     const saved = await executeWrittenTool(open, "revise_newsletter", {
       title: "Your Financial Check-In",
@@ -344,5 +358,25 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.match(answer, /source !== "voice"/);
     assert.match(answer, /model-unavailable/);
     assert.match(answer, /No keyword reply was used/);
+    const hold = answer.indexOf("transcriptHold");
+    assert.ok(hold > written);
+  });
+
+  it("checks a real calendar request and refuses a duplicate without booking", () => {
+    const slots = [{ person: "Avery Sample", when: "December 2, 2026", time: "10:00 a.m.", title: "Review" }];
+    const contacts = [{ name: "Avery Sample" }, { name: "Quinn Sample" }];
+    assert.match(calendarListing(slots), /Avery Sample/);
+    assert.match(calendarListing([]), /No upcoming appointments/);
+    const duplicate = proposeMeetingCheck({ person: "Avery Sample", when: "December 2, 2026", time: "10:00 a.m.", contacts, slots });
+    assert.match(duplicate, /did not book it again/);
+    assert.doesNotMatch(duplicate, /was booked/i);
+    const stranger = proposeMeetingCheck({ person: "Jordan Example", when: "December 3, 2026", time: "11:00 a.m.", contacts, slots });
+    assert.match(stranger, /not a saved contact/);
+    const incomplete = proposeMeetingCheck({ person: "Quinn Sample", when: "December 3, 2026", time: "", contacts, slots });
+    assert.match(incomplete, /did not guess/);
+    const open = proposeMeetingCheck({ person: "Quinn Sample", when: "December 3, 2026", time: "11:00 a.m.", minutes: 30, kind: "Zoom", contacts, slots });
+    assert.match(open, /Meeting proposal only/);
+    assert.match(open, /Nothing was booked/);
+    assert.match(open, /Approval is still required/);
   });
 });

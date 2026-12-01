@@ -14,10 +14,7 @@ import {
   agreesToSendCard,
   declinesCard,
   isBareRefusal,
-  isCalendarAsk,
   isNewsletterArticleRevision,
-  isZoomAsk,
-  taskKind,
   tidyHeard,
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
@@ -43,6 +40,8 @@ export type WrittenPreview = {
   previewHtml: string;
 };
 
+export type CalendarSlot = { person: string; when: string; time: string; title: string };
+
 export type WrittenPorts = {
   designs: WrittenDesign[];
   getDraft(): Promise<WrittenDraft | null>;
@@ -51,6 +50,7 @@ export type WrittenPorts = {
   listContacts(query: string): Promise<Array<{ name: string; email: string; tags: string }>>;
   previewCard(cardTitle: string, recipient: string): Promise<{ ok: true; preview: WrittenPreview } | { ok: false; error: string }>;
   searchForms(query: string): Promise<string>;
+  listAppointments(): Promise<CalendarSlot[]>;
 };
 
 export type ToolTrace = {
@@ -219,22 +219,54 @@ const TOOLS = [
       },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "list_calendar",
+      description: "Read upcoming appointments saved for this advisor only. Does not book and does not send.",
+      parameters: { type: "object", properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "propose_meeting",
+      description: "Check a meeting time against this advisor's saved contacts and calendar. Does not book, does not contact a calendar provider, and does not send. Use this only when the advisor asked to schedule, not when a meeting is wording in a draft.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          person: { type: "string" },
+          when: { type: "string", description: "The date the advisor stated." },
+          time: { type: "string", description: "The start time the advisor stated." },
+          minutes: { type: "integer" },
+          place: { type: "string" },
+          kind: { type: "string", description: "Zoom or in person, if they said which." },
+        },
+        required: ["person", "when", "time"],
+      },
+    },
+  },
 ];
 
-/** Birthday checks, send approvals, cancellations, and calendar bookings stay in the application. */
-export function modelWrittenTurn(text: string) {
+/**
+ * Application locks that never reach the model.
+ * Empty means the model decides, using the conversation and the open draft.
+ * Calendar, search, and draft wording are not locks.
+ */
+export function writtenDeskBypass(text: string) {
   const tidy = tidyHeard(text);
-  if (!tidy) return false;
-  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksManualBirthdaySend(tidy) || asksContactEligibilityTest(tidy) || asksDeliverySimulation(tidy) || asksTodaysBirthdayCards(tidy)) return false;
-  if (isBareRefusal(tidy) || declinesCard(tidy)) return false;
-  if ((agreesToSendCard(tidy) || isTimeAgreement(tidy)) && tidy.split(/\s+/).length < 12) return false;
-  if (/^change(?: the)? time\b/i.test(tidy)) return false;
-  if (/\bcancel\b/i.test(tidy) && /\b(?:pending|approval|staged)\b/i.test(tidy)) return false;
-  if (editsDraftWording(tidy)) return true;
-  if (isCalendarAsk(tidy) || isZoomAsk(tidy)) return false;
-  const kind = taskKind(tidy);
-  if (kind && kind !== "newsletter" && kind !== "e-card" && kind !== "form") return false;
-  return true;
+  if (!tidy) return "empty";
+  if (asksSendRecord(tidy) || asksBirthdayStatus(tidy) || asksBirthdaySettings(tidy) || asksBirthdayAutomation(tidy) || asksBirthdayTestRun(tidy) || asksManualBirthdaySend(tidy) || asksContactEligibilityTest(tidy) || asksDeliverySimulation(tidy) || asksTodaysBirthdayCards(tidy)) return "birthday-or-delivery-record";
+  if (isBareRefusal(tidy) || declinesCard(tidy)) return "approval-cancel";
+  if ((agreesToSendCard(tidy) || isTimeAgreement(tidy)) && tidy.split(/\s+/).length < 12) return "approval-yes";
+  if (/\bcancel\b/i.test(tidy) && /\b(?:pending|approval|staged)\b/i.test(tidy) && tidy.split(/\s+/).length < 14) return "approval-cancel";
+  return "";
+}
+
+/** Birthday records, send approvals, and cancellations stay in the application. Editing, search, and scheduling do not. */
+export function modelWrittenTurn(text: string) {
+  return writtenDeskBypass(text) === "";
 }
 
 /** Rewrite the open draft without adding or dropping a section. */
@@ -309,6 +341,56 @@ export function matchWrittenContact(people: Array<{ name: string }>, recipient: 
     return { ok: false as const, error: matches.length ? `Which contact? ${matches.map((person) => person.name).join(", ")}. Nothing was sent.` : `${recipient.trim()} is not a saved contact for this advisor. Nothing was sent.` };
   }
   return { ok: true as const, name: matches[0].name };
+}
+
+export function sameAppointment(slot: CalendarSlot, person: string, when: string, time: string) {
+  if (slot.person.trim().toLowerCase() !== person.trim().toLowerCase()) return false;
+  const hay = `${slot.when} ${slot.time}`.toLowerCase();
+  return hay.includes(when.trim().toLowerCase()) && hay.includes(time.trim().toLowerCase());
+}
+
+/** This advisor's appointments only. The list does not book. */
+export function calendarListing(slots: CalendarSlot[]) {
+  if (!slots.length) return "No upcoming appointments are saved for this advisor. Nothing was booked or sent.";
+  return [
+    "Appointments saved for this advisor only. Nothing was booked or sent.",
+    ...slots.map((slot) => `${slot.when} ${slot.time} · ${slot.person} · ${slot.title}`),
+  ].join("\n");
+}
+
+/**
+ * Permission, missing facts, and a duplicate slot are checked here.
+ * The tool never books and never contacts a calendar provider.
+ */
+export function proposeMeetingCheck(input: {
+  person?: string;
+  when?: string;
+  time?: string;
+  minutes?: number;
+  place?: string;
+  kind?: string;
+  contacts: Array<{ name: string }>;
+  slots: CalendarSlot[];
+}) {
+  const person = matchWrittenContact(input.contacts, String(input.person || ""));
+  if (!person.ok) return person.error.replace("Nothing was sent.", "Nothing was booked or sent.");
+  const when = String(input.when || "").trim();
+  const time = String(input.time || "").trim();
+  if (!when || !time) return "The date and start time are still required. I did not guess them. Nothing was booked or sent.";
+  if (input.slots.some((slot) => sameAppointment(slot, person.name, when, time))) {
+    return `${person.name} already has an appointment on ${when} at ${time.replace(/[.]+$/g, "")}. I did not book it again. Nothing was sent.`;
+  }
+  const minutes = Number(input.minutes);
+  return [
+    "Meeting proposal only. Nothing was booked.",
+    `With: ${person.name}`,
+    `Date: ${when}`,
+    `Time: ${time}`,
+    Number.isFinite(minutes) && minutes > 0 ? `Length: ${minutes} minutes` : "",
+    String(input.place || "").trim() ? `Place: ${String(input.place).trim()}` : "",
+    String(input.kind || "").trim() ? `Kind: ${String(input.kind).trim()}` : "",
+    "This advisor's calendar was checked for the same person, date, and time. Approval is still required. No calendar provider was contacted. Nothing was sent.",
+  ].filter(Boolean).join("\n");
 }
 
 function sameSection(left: WrittenSection, right: WrittenSection) {
@@ -419,36 +501,49 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     if (!query) return { text: "Say which provider form to look for. Nothing was searched or sent." };
     return { text: await ports.searchForms(query) };
   }
+  if (name === "list_calendar") {
+    return { text: calendarListing(await ports.listAppointments()) };
+  }
+  if (name === "propose_meeting") {
+    const people = await ports.listContacts(String(args.person || ""));
+    const slots = await ports.listAppointments();
+    return {
+      text: proposeMeetingCheck({
+        person: String(args.person || ""),
+        when: String(args.when || ""),
+        time: String(args.time || ""),
+        minutes: Number(args.minutes || 0),
+        place: String(args.place || ""),
+        kind: String(args.kind || ""),
+        contacts: people,
+        slots,
+      }),
+    };
+  }
   return { text: "That action is not available. Nothing was sent." };
 }
 
-function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, text: string) {
-  const lines = [
+function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null) {
+  return [
     "You are the written assistant for one signed-in advisor.",
-    "Use the tools for newsletter drafts, existing cards, saved contacts, and provider forms. Do not invent a contact, card, design, form address, or section that a tool did not return.",
-    "The application checks every tool. You cannot send mail, change another advisor's records, or approve a send.",
-    "Outbound mail is blocked. Never say that something was sent.",
-    "Ask a question only when a required fact is missing.",
+    "Decide from the conversation and the open draft whether this is an edit, a search, or a schedule. Do not treat a keyword as the decision.",
+    "If the advisor is changing the open draft, edit that draft even when the new wording mentions a meeting, Zoom, a phone call, or an invitation. That is not a booking. Call revise_newsletter or revise_newsletter_section. Do not call propose_meeting or list_calendar for a wording change.",
+    "If the advisor is looking for a form, a card, or a contact, use the search tools. Do not invent a record.",
+    "If the advisor asks what is on the calendar, or asks to schedule a time, use list_calendar or propose_meeting. propose_meeting does not book. The application checks that the person is this advisor's contact and that the same slot is not already saved.",
+    "Ask only for a fact the request left out. Do not guess a date, a time, or a person.",
+    "You cannot send mail, change another advisor's records, or approve a send.",
     "Several tool calls are allowed before the final reply.",
     `Designs: ${ports.designs.map((item) => `${item.id} (${item.name})`).join("; ")}`,
     `Open draft:\n${draftText(draft)}`,
-  ];
-  if (startsWrittenNewsletter(text)) lines.push("The advisor is asking for a new newsletter. Call save_newsletter with every section. Do not revise an older draft.");
-  else if (restylesOpenNewsletter(text) && draft) lines.push("The advisor wants this open newsletter rewritten. Keep the same number of sections and the same subjects. You may change every section's wording. Remove empty tables and disclaimer lines that are not part of the advice. Do not add product recommendations. Do not send. Call revise_newsletter with all sections.");
-  else if (editsDraftWording(text) && draft) lines.push("The advisor is editing this open draft. A meeting, Zoom, phone call, or invitation in the request is wording, not a calendar event. Do not list appointments, do not book, and do not ask whether to book. Keep the same number of sections. Apply the title, signature, invitation, or closing changes they named, and leave unrelated sentences in place. Call revise_newsletter with the title and all sections. Nothing is sent.");
-  else if (draft) lines.push("A draft is open. Change only the section or design the advisor named. Leave every other section word for word.");
-  return lines.join("\n\n");
+  ].join("\n\n");
 }
 
-function shownReply(message: string, preview?: WrittenPreview, userText = "") {
+function shownReply(message: string, preview?: WrittenPreview) {
   let reply = String(message || "").split(/(?<=[.!\n])\s+/).filter((sentence) => {
-    if (/\bnothing was sent\b/i.test(sentence)) return true;
-    if (editsDraftWording(userText) && /\b(?:upcoming appointments|shall i book|i booked|was booked)\b/i.test(sentence)) return false;
+    if (/\bnothing was (?:sent|booked)\b/i.test(sentence)) return true;
+    if (/\b(?:i booked|was booked|i have booked|i've booked)\b/i.test(sentence)) return false;
     return !(/\b(?:was sent|i sent|i've sent|i have sent|email sent|has been emailed)\b/i.test(sentence) && !/\b(?:not|nothing|wasn't|cannot|can't)\b/i.test(sentence));
   }).join(" ").trim();
-  if (editsDraftWording(userText) && !preview && /\b(?:upcoming appointments|shall i book)\b/i.test(String(message || ""))) {
-    return "The open draft was not changed. Nothing was booked or sent. No keyword reply was used.";
-  }
   if (!preview) return reply || "I could not complete that. Nothing was sent.";
   const body = String(preview.preview || "").trim();
   if (body && !reply.includes(body.slice(0, Math.min(48, body.length)))) reply = [reply, body].filter(Boolean).join("\n\n");
@@ -500,7 +595,7 @@ export async function runWrittenDesk(input: {
     return role && content ? [{ role, content }] : [];
   });
   const messages: ChatMessage[] = [
-    { role: "system", content: systemPrompt(input.ports, draft, input.text) },
+    { role: "system", content: systemPrompt(input.ports, draft) },
     ...history,
     { role: "user", content: input.text.slice(0, 2000) },
   ];
@@ -536,7 +631,7 @@ export async function runWrittenDesk(input: {
       return {
         ok: true,
         keywordFallback: false,
-        reply: shownReply(String(message.content || ""), preview, input.text),
+        reply: shownReply(String(message.content || ""), preview),
         actions: preview ? [preview] : [],
         calledModel: true,
         requestedModel,
