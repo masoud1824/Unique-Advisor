@@ -198,7 +198,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "apply_newsletter_design",
-      description: "Apply one existing design to the open draft. The wording is not changed. Nothing is sent.",
+      description: "Put the open newsletter on one existing design. Use this when the advisor names a template, including Forest Brief, Pine, Navy & Gold, Ink Sidebar, Warm Sand, or Slate Feature. Pass that design name. Leave every word as it is. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -537,7 +537,15 @@ function draftText(draft: WrittenDraft | null) {
 
 function knownDesign(ports: WrittenPorts, id: string) {
   const wanted = String(id || "").trim().toLowerCase();
-  return ports.designs.find((item) => item.id.toLowerCase() === wanted || item.name.toLowerCase() === wanted) || null;
+  if (!wanted) return null;
+  const exact = ports.designs.find((item) => item.id.toLowerCase() === wanted || item.name.toLowerCase() === wanted);
+  if (exact) return exact;
+  const loose = ports.designs.filter((item) => {
+    const name = item.name.toLowerCase();
+    const key = item.id.toLowerCase();
+    return wanted.includes(name) || name.includes(wanted) || wanted.includes(key) || key.includes(wanted);
+  });
+  return loose.length === 1 ? loose[0] : null;
 }
 
 export function mergeWrittenCards<T extends { title: string; message: string; image?: string; saved?: boolean }>(cards: T[]) {
@@ -835,7 +843,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     if (draft.sections.some((section, index) => !sameSection(section, current.sections[index]))) return { text: "The wording was not left as it was. Nothing was changed or sent." };
     const preview = await ports.saveDraft(draft);
     await ports.invalidateApproval?.();
-    return { text: `Applied ${design.name}. The wording is unchanged. Nothing was sent.\n\nAvailable designs:\n${ports.designs.map((item) => `${item.name} — ${item.detail}`).join("\n")}\n\n${draftText(draft)}`, preview };
+    return { text: `Shown on the ${design.name} newsletter template. The wording is unchanged. Nothing was sent.\n\n${draftText(draft)}`, preview };
   }
   if (name === "list_cards") {
     const cards = await ports.listCards();
@@ -1046,6 +1054,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "A letter uses save_letter, which places it on an e-letter template. Putting that letter on another template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
     "Editing an invitation, a closing, or a title is a change to the open newsletter. It is not a meeting to book. Use revise_newsletter when the title or several sections change. Use revise_newsletter_section when only one section changes. Keep the same draft id.",
     "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open. The saved result is the newsletter template.",
+    "Changing the open newsletter template uses apply_newsletter_design. Forest Brief is one of those designs. Keep every section as it is and show that template. Do not rewrite the articles to imitate the design, and do not answer with the article text alone.",
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "A provider form uses search_provider_forms so Useful Links are checked before the public web. A person uses list_contacts. Do not mix those.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Do not invent mail, files, meetings, or pages. A disconnected service stays disconnected.",

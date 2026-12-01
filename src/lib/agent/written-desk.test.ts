@@ -585,6 +585,18 @@ describe("template and service tools", () => {
     assert.match(turned, /scaleX\(-1\)/);
     assert.match(turned, /data:image\/jpeg;base64,aaaa/);
   });
+
+  it("puts the open newsletter on Forest Brief without rewriting it", async () => {
+    const desk = ports(OPEN);
+    desk.designs = [...DESIGNS, { id: "brief", name: "Forest Brief", detail: "A tight list" }];
+    const applied = await executeWrittenTool(desk, "apply_newsletter_design", { design: "forest brief" }, "change the template to forest brief");
+    assert.equal(desk.savedDraft?.design, "brief");
+    assert.equal(desk.savedDraft?.sections[0]?.body, OPEN.sections[0]?.body);
+    assert.equal(applied.preview?.kind, "newsletter-preview");
+    assert.match(applied.text, /Forest Brief newsletter template/);
+    assert.match(applied.text, /The plan still matches/);
+    assert.match(applied.preview?.previewHtml || "", /<article>draft<\/article>/);
+  });
 });
 
 
