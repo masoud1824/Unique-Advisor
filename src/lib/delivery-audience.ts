@@ -333,7 +333,9 @@ export function clearsStalePreview(text: string) {
 export function keepsOpenPreview(text: string) {
   const tidy = String(text || "");
   if (asksSavedCampaignReview(tidy) || asksArchiveSearch(tidy) || asksContactRecord(tidy) || asksEmailThreadStatus(tidy)) return false;
-  if (/\b(?:move|shorten|reorder|rearrange|add an article|this article|that article|the open|currently open)\b/i.test(tidy)) return true;
+  if (/\b(?:move|shorten|shorter|reorder|rearrange|add an article|this article|that article|the open|currently open)\b/i.test(tidy)) return true;
+  if (/\b(?:first|second|third|fourth|fifth|sixth|\d+(?:st|nd|rd|th)?)\s+(?:section|article|part)\b/i.test(tidy)) return true;
+  if (/\b(?:section|article|part)\b/i.test(tidy) && /\b(?:shorter|shorten|longer|rewrite|invitation|book a review)\b/i.test(tidy)) return true;
   if (/\b(?:newsletter|e-?letter|e-?card)\b/i.test(tidy) && /\b(?:preview|show|open|edit|change|update|for|rehearse|look like)\b/i.test(tidy) && !/\b(?:drips?|campaigns?)\b/i.test(tidy)) return true;
   if (/^(?:please\s+)?(?:up|down|move it|shorten it|keep it)\b/i.test(tidy)) return true;
   return false;

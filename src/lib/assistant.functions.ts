@@ -4051,9 +4051,18 @@ async function revisePreparedPiece(advisorId: number, slug: string, code: string
     where advisor_id = ${advisorId} and kind in (${kinds[0]}, ${kinds[1]}) and status <> 'discarded'
     order by id desc limit 1
   `)[0];
-  if (!row) return { reply: `I do not have a ${taskHeading(piece).toLowerCase()} waiting to change. Show it again, then tell me the change. Nothing was sent.`, actions: [] as DeskAction[] };
   let payload: Record<string, unknown> = {};
-  try { payload = JSON.parse(String(row.payload || "{}")) as Record<string, unknown>; } catch { payload = {}; }
+  if (row) {
+    try { payload = JSON.parse(String(row.payload || "{}")) as Record<string, unknown>; } catch { payload = {}; }
+  } else if (piece === "newsletter") {
+    const saved = await sql<{ id: number; title: string; body: string }>`select id, title, body from saved_letters where advisor_id = ${advisorId} order by id desc limit 8`;
+    const found = saved.find((item) => unpackNewsletter(String(item.body || "")));
+    const issue = found ? unpackNewsletter(String(found.body || "")) : null;
+    if (found && issue) payload = { ...(issue as unknown as Record<string, unknown>), letterId: Number(found.id), articles: issue.articles };
+  }
+  if (!row && !Array.isArray(payload.articles) && !String(payload.body || payload.message || "")) {
+    return { reply: `I do not have a ${taskHeading(piece).toLowerCase()} waiting to change. Show it again, then tell me the change. Nothing was sent.`, actions: [] as DeskAction[] };
+  }
   await withdrawPending(advisorId, kinds);
   if (change === "template") {
     if (piece === "e-card") {
@@ -4092,15 +4101,21 @@ async function revisePreparedPiece(advisorId: number, slug: string, code: string
     const index = target.index != null && blocks[target.index] ? target.index : blocks.length - 1;
     const adjusted = adjustPieceText(blocks[index].body, change, command);
     if (!adjusted.ok) return { reply: `${adjusted.note} Nothing was sent.`, actions: [] };
-    blocks[index] = { ...blocks[index], body: adjusted.body };
+    let nextBody = adjusted.body;
+    let note = adjusted.note;
+    if (/\bbook a review\b/i.test(command) && !/book a review/i.test(nextBody)) {
+      nextBody = `${nextBody} Please reply if you would like to book a review.`.trim();
+      note = `I made section ${index + 1} shorter and added an invitation to book a review. Nothing was sent.`;
+    }
+    blocks[index] = { ...blocks[index], body: nextBody };
     if (piece === "campaign") {
       const preview = blocks.map((item, itemIndex) => `${itemIndex + 1}. ${item.title}\n${item.body}`).join("\n\n");
       const stored = await saveAction(advisorId, "campaign-preview", `${String(payload.name || payload.title || "Campaign")} · not started`, { ...payload, steps: blocks });
-      return { reply: `${adjusted.note}\n\n${preview}`, actions: [{ id: stored.actionId, kind: "campaign-preview", summary: `${String(payload.name || "Campaign")} · not started`, preview, previewHtml: "", previewImage: "" }] };
+      return { reply: `${note}\n\n${preview}`, actions: [{ id: stored.actionId, kind: "campaign-preview", summary: `${String(payload.name || "Campaign")} · not started`, preview, previewHtml: "", previewImage: "" }] };
     }
     const issue = { ...(payload as unknown as NewsletterIssue), articles: blocks };
     if (payload.letterId) await sql`update saved_letters set body = ${packNewsletter(issue)} where id = ${Number(payload.letterId)} and advisor_id = ${advisorId}`;
-    return rememberNewsletterPreview(advisorId, slug, code, issue, payload.letterId, adjusted.note);
+    return rememberNewsletterPreview(advisorId, slug, code, issue, payload.letterId, note);
   }
   const body = piece === "e-card" ? String(payload.message || "") : String(payload.body || "");
   const adjusted = adjustPieceText(body, change, command);

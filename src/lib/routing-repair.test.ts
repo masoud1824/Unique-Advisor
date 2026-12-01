@@ -427,6 +427,7 @@ describe("held-out wording for rehearsal, sketched meetings, and typed Farsi rec
     assert.equal(shouldReplacePreview(visit), true);
     assert.equal(shouldReplacePreview(other), true);
     assert.equal(shouldReplacePreview("Show what newsletter number 1 would look like for my life-insurance group. Do not deliver it."), false);
+    assert.equal(shouldReplacePreview("Make the second section shorter and add an invitation to book a review."), false);
     const facts = meetingPreviewFacts(visit);
     assert.equal(facts.person, "Jordan Example");
     assert.equal(facts.place, "Training Room");
