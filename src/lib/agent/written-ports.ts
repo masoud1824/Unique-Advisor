@@ -1,4 +1,6 @@
+import { cardLabelKey } from "../advisor-intent.ts";
 import { shownWebsite } from "../advisor-website.ts";
+import { mergeWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { foundFormNote, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
 import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
@@ -95,11 +97,13 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const sql = await getSql();
       const saved = await sql<{ id: number; title: string; message: string }>`select id, title, message from saved_cards where advisor_id = ${advisorId} order by id desc limit 40`.catch(() => []);
       const shared = await sql<{ id: number; name: string; body: string }>`select id, name, body from platform_templates where kind = 'card' order by id desc limit 40`.catch(() => []);
-      return [
-        ...CARDS.map((card) => ({ title: card.title, message: card.message, image: card.image || "" })),
-        ...saved.map((row) => ({ title: row.title, message: row.message, image: `/api/cards/${row.id}?v=2` })),
-        ...shared.map((row) => ({ title: String(row.name || ""), message: String(row.body || ""), image: `/api/platform-cards/${row.id}?v=2` })).filter((card) => card.title),
-      ];
+      const edits = await sql<{ card_id: string; message: string }>`select card_id, message from platform_card_edits`.catch(() => []);
+      const editById = new Map(edits.map((row) => [String(row.card_id), String(row.message || "")]));
+      return mergeWrittenCards([
+        ...CARDS.map((card) => ({ title: card.title, message: editById.get(card.id) || card.message, image: card.image || "", saved: false })),
+        ...shared.map((row) => ({ title: String(row.name || ""), message: String(row.body || ""), image: `/api/platform-cards/${row.id}?v=2`, saved: false })).filter((card) => card.title),
+        ...saved.map((row) => ({ title: row.title, message: row.message, image: `/api/cards/${row.id}?v=2`, saved: true })),
+      ]);
     },
     async listContacts(query) {
       const sql = await getSql();
@@ -129,6 +133,24 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         previewHtml: `<article><h1>${matches[0].title}</h1><p>${message.replace(/\n/g, "<br>")}</p></article>`,
       };
       return { ok: true as const, preview };
+    },
+    async saveCardMessage(title, message) {
+      const wording = message.trim().slice(0, 800);
+      if (wording.length < 2) return { ok: false as const, error: "Write the card wording to save." };
+      try {
+        const sql = await getSql();
+        const rows = await sql<{ id: number; title: string }>`select id, title from saved_cards where advisor_id = ${advisorId} order by id desc limit 40`;
+        const key = cardLabelKey(title);
+        const row = rows.find((item) => cardLabelKey(item.title) === key) || rows.find((item) => item.title.trim().toLowerCase() === title.trim().toLowerCase());
+        if (row) {
+          await sql`update saved_cards set message = ${wording} where id = ${row.id} and advisor_id = ${advisorId}`;
+          return { ok: true as const, title: String(row.title || title) };
+        }
+        await sql`insert into saved_cards (advisor_id, title, message, image_data) values (${advisorId}, ${title.trim().slice(0, 60)}, ${wording}, ${""})`;
+        return { ok: true as const, title: title.trim() };
+      } catch {
+        return { ok: false as const, error: "The card wording was not saved." };
+      }
     },
     async searchForms(query) {
       const sql = await getSql();

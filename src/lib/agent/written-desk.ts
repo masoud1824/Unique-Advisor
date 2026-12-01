@@ -4,10 +4,11 @@ import {
   asksNewsletterDesigns,
   isNewsletterArticleRevision,
   matchCardByName,
+  cardLabelKey,
   tidyHeard,
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
-import { LETTERS as letterStarters } from "../catalog.ts";
+import { LETTERS as letterStarters, personalize } from "../catalog.ts";
 import { DRIP_INTERVALS } from "../drips.ts";
 import { ELETTER_DESIGNS, eletterDesignName, letterOnTemplate, plainEletter, renderEletter, type EletterDesign } from "../eletter.ts";
 import { emptySocial } from "../newsletter.ts";
@@ -61,7 +62,8 @@ export type WrittenPorts = {
   designs: WrittenDesign[];
   getDraft(): Promise<WrittenDraft | null>;
   saveDraft(draft: WrittenDraft): Promise<WrittenPreview>;
-  listCards(): Promise<Array<{ title: string; message: string; image: string }>>;
+  listCards(): Promise<Array<{ title: string; message: string; image: string; saved?: boolean }>>;
+  saveCardMessage?(title: string, message: string): Promise<{ ok: true; title: string } | { ok: false; error: string }>;
   listContacts(query: string): Promise<Array<{ name: string; email: string; tags: string }>>;
   previewCard(cardTitle: string, recipient: string): Promise<{ ok: true; preview: WrittenPreview } | { ok: false; error: string }>;
   searchForms(query: string): Promise<string>;
@@ -236,6 +238,23 @@ const TOOLS = [
           recipient: { type: "string" },
         },
         required: ["cardTitle", "recipient"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "save_card_message",
+      description: "Save the advisor's added or changed wording onto an existing card. The next preview uses that wording on the same card template. Does not send.",
+      parameters: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          cardTitle: { type: "string" },
+          message: { type: "string" },
+          recipient: { type: "string" },
+        },
+        required: ["cardTitle", "message"],
       },
     },
   },
@@ -519,6 +538,19 @@ function knownDesign(ports: WrittenPorts, id: string) {
   return ports.designs.find((item) => item.id.toLowerCase() === wanted || item.name.toLowerCase() === wanted) || null;
 }
 
+export function mergeWrittenCards<T extends { title: string; message: string; image?: string; saved?: boolean }>(cards: T[]) {
+  const saved = cards.filter((card) => card.saved);
+  const base = cards.filter((card) => !card.saved);
+  const used = new Set<T>();
+  const merged = base.map((card) => {
+    const copy = saved.find((item) => !used.has(item) && (item.title.trim().toLowerCase() === card.title.trim().toLowerCase() || cardLabelKey(item.title) === cardLabelKey(card.title)));
+    if (!copy) return card;
+    used.add(copy);
+    return { ...card, message: String(copy.message || card.message), image: String(copy.image || card.image || ""), saved: true };
+  });
+  return [...merged, ...saved.filter((card) => !used.has(card))];
+}
+
 export function matchWrittenCard(cards: Array<{ title: string }>, title: string) {
   const wanted = title.trim().toLowerCase();
   if (!wanted) return { ok: false as const, error: "Which card? Nothing was sent." };
@@ -787,32 +819,43 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const rows = await ports.listContacts(String(args.query || ""));
     return { text: rows.length ? rows.map((row) => `${row.name} <${row.email || "no email"}> ${row.tags}`.trim()).join("\n") : "No matching contact is saved for this advisor." };
   }
-  if (name === "preview_card") {
-    const cards = await ports.listCards();
+  if (name === "preview_card" || name === "save_card_message") {
+    const cards = mergeWrittenCards(await ports.listCards());
     const picked = matchWrittenCard(cards, String(args.cardTitle || ""));
     if (!picked.ok) return { text: picked.error };
-    const people = await ports.listContacts(String(args.recipient || ""));
-    const person = matchWrittenContact(people, String(args.recipient || ""));
+    const card = cards.find((item) => item.title === picked.title) || cards.find((item) => cardLabelKey(item.title) === cardLabelKey(picked.title));
+    if (!card) return { text: "That card is not on this desk. Nothing was sent." };
+    let wording = String(card.message || "");
+    if (name === "save_card_message") {
+      wording = String(args.message || "").trim().slice(0, 800);
+      if (wording.length < 2) return { text: "Write the card wording to save. Nothing was changed or sent." };
+      if (!ports.saveCardMessage) return { text: "The card wording could not be saved. Nothing was sent." };
+      const saved = await ports.saveCardMessage(picked.title, wording);
+      if (!saved.ok) return { text: `${saved.error} Nothing was sent.` };
+    }
+    const recipient = String(args.recipient || "").trim();
+    const people = recipient ? await ports.listContacts(recipient) : [];
+    const person = recipient ? matchWrittenContact(people, recipient) : { ok: true as const, name: "" };
     if (!person.ok) return { text: person.error };
-    const shown = await ports.previewCard(picked.title, person.name);
-    if (!shown.ok) return { text: shown.error };
-    const card = cards.find((item) => item.title === picked.title);
+    const message = personalize(wording, person.name || "[Contact Name]").replace(/^(?:[^\n]*@[^\n]*\n+)+/, "");
     const advisor = ports.brand ? await ports.brand() : undefined;
+    const who = person.name || "no recipient yet";
     const preview = {
-      ...shown.preview,
       kind: "card-preview",
-      summary: `${picked.title} · ${person.name} · not for sending`,
+      summary: `${picked.title} · ${who} · not for sending`,
+      preview: message,
       previewHtml: cardTemplateHtml({
         title: picked.title,
-        message: shown.preview.preview,
-        image: card?.image,
+        message,
+        image: card.image,
         photo: advisor && advisor.photoOnCard !== false ? advisor.photo : "",
         advisor,
       }),
-      previewImage: card?.image || "",
+      previewImage: card.image || "",
     };
-    const stored = await publishPreview(ports, preview, { title: picked.title, message: shown.preview.preview, image: card?.image || "", recipient: person.name });
-    return { text: `Shown on the ${picked.title} card template for ${person.name}. Nothing was sent.\n\n${shown.preview.preview}`, preview: stored };
+    const stored = await publishPreview(ports, preview, { title: picked.title, message, image: card.image || "", recipient: person.name });
+    const savedNote = name === "save_card_message" ? "The added wording is saved on" : "Shown on";
+    return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.\n\n${message}`, preview: stored };
   }
   if (name === "preview_campaign") {
     const campaignName = String(args.name || "").trim().slice(0, 120);
@@ -977,7 +1020,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "A letter uses save_letter, which places it on an e-letter template. Putting that letter on another template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
     "Editing an invitation, a closing, or a title is a change to the open newsletter. It is not a meeting to book. Use revise_newsletter when the title or several sections change. Use revise_newsletter_section when only one section changes. Keep the same draft id.",
     "A request for a new newsletter uses save_newsletter with mode create, even if another draft is open. The saved result is the newsletter template.",
-    "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. Do not invent a card design.",
+    "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "A provider form uses search_provider_forms so Useful Links are checked before the public web. A person uses list_contacts. Do not mix those.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Do not invent mail, files, meetings, or pages. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",

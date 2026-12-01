@@ -12,6 +12,7 @@ import {
   dispatchTypedAdvisor,
   executeWrittenTool,
   matchWrittenCard,
+  mergeWrittenCards,
   matchWrittenContact,
   modelWrittenTurn,
   proposeMeetingCheck,
@@ -517,6 +518,30 @@ describe("template and service tools", () => {
     assert.match(shown.preview?.previewHtml || "", /desk@example\.invalid/);
     assert.equal(shown.preview?.kind, "card-preview");
     assert.doesNotMatch(shown.text, /no card template/i);
+    const merged = mergeWrittenCards([
+      { title: "Season's Greetings", message: "Dear [Contact Name],\n\nOriginal line.", image: "/cards/holiday.jpg", saved: false },
+      { title: "Seasons Greeting", message: "Dear [Contact Name],\n\nAdded line for the season.", image: "/api/cards/4?v=2", saved: true },
+    ]);
+    assert.equal(merged.length, 1);
+    assert.match(merged[0].message, /Added line/);
+    const cardDesk = ports(OPEN);
+    let stored = "Dear [Contact Name],\n\nOriginal line.";
+    const changed = await executeWrittenTool({
+      ...cardDesk,
+      async listCards() {
+        return [{ title: "Season's Greetings", message: stored, image: "/cards/holiday.jpg", saved: true }];
+      },
+      async listContacts() {
+        return [{ name: "Avery Sample", email: "", tags: "" }];
+      },
+      async saveCardMessage(_title, message) {
+        stored = message;
+        return { ok: true as const, title: "Season's Greetings" };
+      },
+    }, "save_card_message", { cardTitle: "season greeting", message: "Dear [Contact Name],\n\nAdded line for the season.", recipient: "Avery Sample" }, "add this to the season greeting card");
+    assert.match(changed.text, /saved/i);
+    assert.match(changed.preview?.previewHtml || "", /Added line for the season/);
+    assert.equal(stored, "Dear [Contact Name],\n\nAdded line for the season.");
     const html = cardTemplateHtml({ title: "Season's Greetings", message: "Dear Avery", image: "/cards/holiday.jpg", photo: "" });
     assert.match(html, /<img/);
   });
