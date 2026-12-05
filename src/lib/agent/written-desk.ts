@@ -1,5 +1,5 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
-import { agreesToPendingFormSearch, clipDeskHistory, formRequestText, withPendingForm, withSearchUrls } from "../form-lookup.ts";
+import { agreesToPendingFormSearch, clipDeskHistory, formRequestText, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
@@ -411,7 +411,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "search_web",
-      description: "Search the public web and return the source pages. When the advisor asked for official Canadian provider sites, the query must name the insurer and say official Canadian provider sites. Quote only the URLs the tool returns. Do not invent or rewrite a page. A refused search is an access failure, not a missing form. Nothing is sent.",
+      description: "Search the public web. For a form, return the PDF or the direct file link, not the HTML page that only lists it. When the advisor asked for official Canadian provider sites, the query must name the insurer and say official Canadian provider sites. Quote only the URLs the tool returns. Do not invent or rewrite a page. A refused search is an access failure, not a missing form. Do not upload the file. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -1124,7 +1124,8 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "Changing the open newsletter template uses apply_newsletter_design. Forest Brief is one of those designs. Keep every section as it is and show that template. Do not rewrite the articles to imitate the design, and do not answer with the article text alone.",
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
-    "A provider form uses search_provider_forms so the saved page is opened before the public web. If that page does not list the form, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved link as the result. A person uses list_contacts. Do not mix those.",
+    "A provider form uses search_provider_forms first, so Useful Links are opened before the public web. If that page does not list the PDF or the direct file link, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved page as the form. A person uses list_contacts. Do not mix those.",
+    "A form result is the PDF or the direct file link. Do not stop on the HTML page that only lists the form. When the tool returns a Form file, ask whether to save it in Dropbox and which client folder. Do not upload it, and do not invent a folder.",
     "A follow-up that names the form more narrowly, such as an individual change of ownership form, is still search_web. Keep the insurer from the conversation in that query.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
@@ -1242,9 +1243,9 @@ export async function runWrittenDesk(input: {
   const replyFrom = (message: string) => {
     if (agreedPending) {
       const searched = searchBodies.find((text) => /Provenance:|access failure|was not searched|did not open|Web search is not connected|No form URL was invented|public search/i.test(text)) || "";
-      if (searched) return shownReply(searched, previews);
+      if (searched) return withDropboxSaveAsk(shownReply(searched, previews));
     }
-    return withPendingForm(withSearchUrls(shownReply(message, previews), searchBodies), searchBodies);
+    return withDropboxSaveAsk(withPendingForm(withSearchUrls(shownReply(message, previews), searchBodies), searchBodies));
   };
   const ensureAuthorizedSearch = async () => {
     if (!agreedPending || didAuthorizedSearch) return;

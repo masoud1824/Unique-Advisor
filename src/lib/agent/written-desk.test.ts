@@ -830,6 +830,9 @@ describe("useful link then authorized search", () => {
       assert.match(second.reply, new RegExp(formFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
       assert.match(second.reply, /how-to-change-a-beneficiary/);
       assert.match(second.reply, /Provenance: public web search/);
+      assert.match(second.reply, /save this form in Dropbox/);
+      assert.match(second.reply, /client folder/);
+      assert.match(second.reply, /Nothing has been saved/);
       assert.doesNotMatch(second.reply, /No form found/);
       assert.doesNotMatch(second.reply, /find-a-form/);
       step = 0;

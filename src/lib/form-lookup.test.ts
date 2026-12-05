@@ -243,6 +243,8 @@ describe("official provider search", () => {
     assert.equal(calls.some((href) => href.includes("duckduckgo")), false);
     assert.match(reply, new RegExp(`Form file: ${pdf.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
     assert.match(reply, /how-to-change-a-beneficiary/);
+    assert.match(reply, /save this form in Dropbox/);
+    assert.match(reply, /Nothing has been saved/);
     assert.doesNotMatch(reply, /wikipedia|GL1435|did not open \(403\)|manulife-com/);
     assert.match(reply, /Nothing was invented/);
     if (previous === undefined) delete process.env.XAI_API_KEY;
@@ -260,7 +262,8 @@ describe("official provider search", () => {
       }
       return new Response("no", { status: 500 });
     }) as typeof fetch);
-    assert.match(reply, /manulife\.ca\/personal\/support\/faq\/how-to-change-a-beneficiary\.html/);
+    assert.match(reply, /did not return the PDF or the direct link/);
+    assert.doesNotMatch(reply, /Form file:/);
     assert.doesNotMatch(reply, /wikipedia|did not open \(403\)/);
     if (previous === undefined) delete process.env.XAI_API_KEY;
     else process.env.XAI_API_KEY = previous;
@@ -317,6 +320,8 @@ describe("saved page before the authorized search", () => {
     const note = await inspectSavedFormPage(request, { label: "Manulife forms", url: "https://www.manulife.com/forms" }, (async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch, lookup);
     assert.match(note, /https:\/\/cdn\.example\.com\/beneficiary-change\.pdf/);
     assert.match(note, /saved page was opened/);
+    assert.match(note, /save this form in Dropbox/);
+    assert.match(note, /Nothing has been saved/);
     assert.doesNotMatch(note, /Would you like me to search online/);
   });
 
@@ -331,13 +336,19 @@ describe("saved page before the authorized search", () => {
   it("reads the individual ownership form from the official forms page and drops the homepage", async () => {
     const query = "Empire Life individual change of ownership form";
     const page = "https://www.example.com/forms-tools/investment-and-insurance-forms";
-    const html = `<a href="/document/976">Transfer Of Ownership</a><a href="/document/966">Corporation Organization Owner Supplement</a><a href="https://www.example.com/">Home</a>`;
+    const html = `<a href="/document/976">Transfer Of Ownership</a><a href="/document/966">Corporation Organization Owner Supplement</a><a href="/how-to-transfer">How do I transfer the ownership</a><a href="https://www.example.com/">Home</a>`;
     assert.equal(isJunkResult(query, { title: "Home", href: "https://www.empire.ca/" }), true);
     assert.equal(isJunkResult(query, { title: "Login", href: "https://pmw.empire.ca/pmwweb/login.jsp" }), true);
-    const found = await formFileFromPages(query, [{ title: "Forms", href: page }], (async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch);
+    const found = await formFileFromPages(query, [{ title: "Forms", href: page }], (async (url: string | URL) => {
+      const href = String(url);
+      if (href.endsWith("/document/976")) return new Response("", { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+    }) as typeof fetch);
     assert.equal(found[0]?.href, "https://www.example.com/document/976");
     assert.equal(found[0]?.title, "Transfer Of Ownership");
     assert.equal(found[1]?.href, page);
     assert.equal(pickLinkedForm(query, found)?.href, "https://www.example.com/document/976");
+    const articleOnly = await formFileFromPages(query, [{ title: "Article", href: "https://www.example.com/faq" }], (async () => new Response(`<a href="/how-to-transfer">How do I transfer the ownership</a>`, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch);
+    assert.equal(articleOnly.length, 0);
   });
 });

@@ -7,6 +7,7 @@ import type { FormChoice, SavedLink } from "./desk-workflows.ts";
 import { chooseSavedLink, chooseForm, formsFromPage } from "./desk-workflows.ts";
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
+export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
 
 const STOP = new Set(["form", "forms", "application", "applications", "find", "search", "please", "from", "with", "that", "this", "your", "useful", "link", "links", "library"]);
 
@@ -530,13 +531,13 @@ export function reportedSearchNote(request: string, links: Array<{ title: string
     `Provenance: public web search just now for “${request}”. These URLs were returned by that search. They are not a saved Useful Link. The file was not downloaded, so it was not marked verified.`,
   ];
   if (kind === "form") {
-    for (const link of links) lines.push(/\.pdf(?:$|\?)|\/document\/\d+/i.test(link.href) ? `Form file: ${link.href}` : `Source page: ${link.href}`);
+    for (const link of links) lines.push(isFormFileHref(link.href) ? `Form file: ${link.href}` : `Source page: ${link.href}`);
   } else {
     lines.push("None of these pages is the form file. No form URL was invented.");
     for (const link of links) lines.push(`Source page: ${link.href}`);
   }
   lines.push("Nothing was invented. Nothing was sent or uploaded.");
-  return lines.join("\n");
+  return withDropboxSaveAsk(lines.join("\n"));
 }
 
 export function withPendingForm(reply: string, toolTexts: string[]) {
@@ -558,16 +559,26 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
     return [`Saved Useful Link: ${link.label}`, link.url, `${access} The saved page was not inspected. This is an access failure, not a missing form. I did not search online.`, ask, closed].join("\n");
   }
   if (/\.pdf(?:$|\?)/i.test(read.finalUrl)) {
-    return [`Saved Useful Link: ${link.label}`, `The saved file was opened: ${read.finalUrl}`, "This is a stored Useful Link, not a new web search. The file was not marked a newly verified official form.", closed].join("\n");
+    return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `Form file: ${read.finalUrl}`, "The saved file was opened. This is a stored Useful Link, not a new web search. The file was not marked a newly verified official form.", closed].join("\n"));
   }
+  const anchors = anchorsOnPage(read.text, read.finalUrl);
+  const listed = pickLinkedForm(pending, anchors);
   const choice = chooseForm(formsOnSavedPage(read.text, read.finalUrl, pending), pending);
-  if (choice.kind === "one") {
-    return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form listed on that page: ${choice.form.title}`, choice.form.href, "This address was listed on the saved page. It is not a new web search.", closed].join("\n");
+  const fromChoice = choice.kind === "one" && isFormFileHref(choice.form.href) ? { title: choice.form.title, href: choice.form.href } : undefined;
+  const chosen = listed || fromChoice;
+  if (chosen && isFormFileHref(chosen.href)) {
+    const file = await acceptedFormFile(chosen.href, fetchImpl);
+    if (file) {
+      return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
+    }
   }
   if (choice.kind === "many") {
-    return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "Which listed form?", ...choice.forms.slice(0, 6).map((form) => `${form.title}\n${form.href}`), closed].join("\n");
+    const files = choice.forms.filter((form) => isFormFileHref(form.href));
+    if (files.length > 1) {
+      return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "Which form file?", ...files.slice(0, 6).map((form) => `${form.title}\n${form.href}`), closed].join("\n");
+    }
   }
-  return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form.", ask, closed].join("\n");
+  return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form. It has no PDF or direct file link.", ask, closed].join("\n");
 }
 
 export function anchorsOnPage(html: string, pageUrl: string) {
@@ -598,17 +609,39 @@ export function isJunkResult(query: string, link: { title: string; href: string 
   return false;
 }
 
-/** The form address listed on an official page. The address is not invented. */
+/** A listing page is not the form. The result has to be the PDF, or the direct file link. */
+export function isFormFileHref(href: string) {
+  return /\.pdf(?:$|\?)/i.test(href) || /\/document\/\d+(?:$|\?)/i.test(href);
+}
+
+async function acceptedFormFile(href: string, fetchImpl: typeof fetch) {
+  if (/\.pdf(?:$|\?)/i.test(href)) return href;
+  if (!/\/document\/\d+(?:$|\?)/i.test(href)) return "";
+  const read = await readApprovedUsefulLink(href, fetchImpl, resolvePublicAddresses, { search: true });
+  if (!read.ok) return "";
+  if (read.contentType === "application/pdf" || /\.pdf(?:$|\?)/i.test(read.finalUrl)) return read.finalUrl;
+  return "";
+}
+
+/** The form address listed on an official page. An HTML article is not a form file. */
 export function pickLinkedForm(query: string, links: Array<{ title: string; href: string }>) {
   const ownership = /\bowner(?:ship)?\b/i.test(query);
   const ranked = links.map((link) => {
     const hay = `${link.title} ${link.href}`.toLowerCase();
     let score = linkScore(query, link);
     if (ownership && /transfer of ownership|change of ownership|change of owner/.test(hay)) score += 8;
+    if (/\.pdf(?:$|\?)/i.test(link.href)) score += 3;
     return { link, score };
-  }).filter((item) => item.score >= 8 && /\/document\/\d+|\.pdf(?:$|\?)|transfer of ownership|change of ownership/i.test(`${item.link.title} ${item.link.href}`));
+  }).filter((item) => item.score >= 8 && isFormFileHref(item.link.href));
   ranked.sort((left, right) => right.score - left.score || left.link.href.localeCompare(right.link.href));
   return ranked[0]?.link;
+}
+
+export function withDropboxSaveAsk(reply: string) {
+  const urls = [...String(reply || "").matchAll(/https:\/\/[^\s<>"']+/g)].map((match) => match[0].replace(/[),.;]+$/g, ""));
+  if (!urls.some((url) => isFormFileHref(url))) return reply;
+  if (/save this form in Dropbox/i.test(reply)) return reply;
+  return `${reply.trim()}\n${FORM_DROPBOX_ASK}`;
 }
 
 export async function formFileFromPages(query: string, pages: Array<{ title: string; href: string }>, fetchImpl: typeof fetch = fetch) {
@@ -617,16 +650,21 @@ export async function formFileFromPages(query: string, pages: Array<{ title: str
     .map((link) => ({ link, score: linkScore(query, link) }))
     .sort((left, right) => right.score - left.score)
     .map((item) => item.link);
+  const candidates: Array<{ title: string; href: string; source?: { title: string; href: string } }> = [];
   const direct = pickLinkedForm(query, ordered);
-  if (direct && /\.pdf(?:$|\?)|\/document\/\d+/i.test(direct.href)) {
-    const source = ordered.find((link) => link.href !== direct.href && !/\.pdf(?:$|\?)|\/document\/\d+/i.test(link.href));
-    return [direct, ...(source ? [source] : [])];
-  }
-  for (const page of ordered.filter((link) => !/\.pdf(?:$|\?)|\/document\/\d+/i.test(link.href)).slice(0, 2)) {
+  if (direct) candidates.push({ ...direct });
+  for (const page of ordered.filter((link) => !isFormFileHref(link.href)).slice(0, 2)) {
     const read = await readApprovedUsefulLink(page.href, fetchImpl, resolvePublicAddresses, { search: true });
     if (!read.ok) continue;
     const linked = pickLinkedForm(query, anchorsOnPage(read.text, read.finalUrl));
-    if (linked) return [linked, { title: page.title || read.finalUrl, href: read.finalUrl }];
+    if (linked) candidates.push({ ...linked, source: { title: page.title || read.finalUrl, href: read.finalUrl } });
+  }
+  candidates.sort((left, right) => Number(/\.pdf(?:$|\?)/i.test(right.href)) - Number(/\.pdf(?:$|\?)/i.test(left.href)));
+  for (const candidate of candidates) {
+    const file = await acceptedFormFile(candidate.href, fetchImpl);
+    if (!file) continue;
+    const source = candidate.source || ordered.find((link) => link.href !== file && !isFormFileHref(link.href));
+    return [{ title: candidate.title || file, href: file }, ...(source ? [source] : [])];
   }
   return [];
 }
@@ -670,7 +708,7 @@ async function searchWithGrok(query: string, fetchImpl: typeof fetch): Promise<{
         max_output_tokens: 400,
         max_tool_calls: 4,
         reasoning: { effort: "low" },
-        input: [{ role: "user", content: `Find the official form that matches this request. If it is a change of owner or transfer of ownership, cite that form and the forms page that links to it, not a different service form. Skip the homepage, login, and group-benefits pages. Request: ${query}` }],
+        input: [{ role: "user", content: `Find the PDF file for this official form, not the HTML page that merely lists it. Cite the .pdf address and the page that links to it. If it is a change of owner or transfer of ownership, cite that PDF, not a different service form. Skip the homepage, login, and group-benefits pages. Request: ${query}` }],
         tools: [tool],
       }),
       signal: AbortSignal.timeout(40000),
@@ -717,14 +755,10 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   if (!cited.ok && cited.access) lastAccess = cited.access;
   const formQuery = /\bform\b|\bbeneficiar|\.pdf\b|\bownership\b|\bowner\b/i.test(query);
   if (cited.ok && formQuery) {
-    const picked = pickReportedLinks(query, cited.links);
-    if (picked.kind === "form") return reportedSearchNote(query, picked.links, picked.kind);
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link));
     const opened = await formFileFromPages(query, pages, fetchImpl);
-    if (opened.length) return reportedSearchNote(query, opened, "form");
-    const useful = (picked.kind === "pages" ? picked.links : pages).filter((link) => !isJunkResult(query, link)).slice(0, 3);
-    if (useful.length) return reportedSearchNote(query, useful, "pages");
-    return "The public search ran and did not return a form file. No form URL was invented. Nothing was sent.";
+    if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
+    return "The public search ran. It did not return the PDF or the direct link to that form. A page that only lists the form is not the form. No form URL was invented. Nothing was saved or sent.";
   }
   if (cited.ok && !formQuery) {
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link) && !/bing\.com|duckduckgo\.com|microsoft\.com|x\.ai|grok\.com/i.test(link.href)).slice(0, 5);
@@ -744,8 +778,18 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
     const official = officialResultLinks(query, parsed);
     if (!official.length) continue;
     const forms = official.filter((link) => formLikeLink(link) && !isJunkResult(query, link));
-    if (forms.length) return webResultsNote(query, forms);
+    if (forms.length && !formQuery) return webResultsNote(query, forms);
+    if (forms.length && formQuery) {
+      const opened = await formFileFromPages(query, forms, fetchImpl);
+      if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
+    }
     generalOfficial = official.filter((link) => !isJunkResult(query, link));
+  }
+  if (formQuery) {
+    const opened = await formFileFromPages(query, generalOfficial, fetchImpl);
+    if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
+    if (!generalOfficial.length) return `${lastAccess} Nothing was invented. Nothing was sent.`;
+    return "The public search ran. It did not return the PDF or the direct link to that form. A page that only lists the form is not the form. No form URL was invented. Nothing was saved or sent.";
   }
   if (generalOfficial.length) {
     return webResultsNote(query, generalOfficial.slice(0, 5), "None of these pages is the form file. No form URL was invented.");
