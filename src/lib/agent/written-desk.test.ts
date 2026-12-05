@@ -870,6 +870,47 @@ describe("useful link then authorized search", () => {
     }
   });
 
+  it("searches after a plain yes when the question was paraphrased", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const pending = "i need change of owner form from empire life";
+    const asked = `The Empire Life change of owner form is not in Useful Links. The saved pages offered were Equitable Life Forms and Manulife Forms, not Empire Life.\nForm requested: ${pending}\nI have not searched online. Should I search official Canadian provider sites for that form?`;
+    const queries: string[] = [];
+    const desk = {
+      ...ports(null),
+      async searchWeb(query: string) {
+        queries.push(query);
+        return `Provenance: public web search just now for “${query}”.\nForm file: https://www.empire.ca/docs/pdf/CI-C-0050-TransferOfOwnership-EN-web.pdf\nSource page: https://www.empire.ca/advisor/forms/ci-forms-applications\nNothing was invented. Nothing was sent.`;
+      },
+    };
+    try {
+      const answer = await runWrittenDesk({
+        text: "yes",
+        history: [
+          { role: "user", content: pending },
+          { role: "assistant", content: asked },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "yes-repeat",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 8, completion_tokens: 4 },
+          choices: [{ message: { content: asked } }],
+        }), { headers: { "Content-Type": "application/json" } }),
+      });
+      assert.deepEqual(queries, [pending]);
+      assert.equal(answer.tools[0]?.name, "search_web");
+      assert.match(answer.reply, /CI-C-0050-TransferOfOwnership-EN-web\.pdf/);
+      assert.doesNotMatch(answer.reply, /Should I search official/);
+      assert.match(answer.reply, /save this form in Dropbox/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
   it("retries a missed model call and still searches for the individual ownership form", async () => {
     const previous = process.env.UA_AI_ENABLED;
     process.env.UA_AI_ENABLED = "1";

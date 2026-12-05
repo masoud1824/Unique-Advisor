@@ -18,8 +18,11 @@ export function formWebPrompt(request: string) {
 
 export function pendingFormRequest(lastAssistant: string) {
   const text = String(lastAssistant || "");
-  if (!text.includes(FORM_WEB_ASK)) return "";
-  return text.match(/Form requested: (.+)/)?.[1]?.trim() || "";
+  if (/Form file:|Provenance: public web search|save this form in Dropbox/i.test(text)) return "";
+  const pending = text.match(/Form requested: (.+)/)?.[1]?.trim() || "";
+  if (!pending) return "";
+  const asking = text.includes(FORM_WEB_ASK) || /\b(?:search online|have not searched|not searched online|should i search|would you like me to search|search official)\b/i.test(text);
+  return asking ? pending : "";
 }
 
 export function agreesToPendingFormSearch(text: string, lastAssistant: string) {
@@ -543,9 +546,11 @@ export function reportedSearchNote(request: string, links: Array<{ title: string
 export function withPendingForm(reply: string, toolTexts: string[]) {
   const source = toolTexts.find((text) => pendingFormRequest(text));
   const pending = source ? pendingFormRequest(source) : "";
-  if (!pending || reply.includes(`Form requested: ${pending}`)) return reply;
-  const ask = reply.includes(FORM_WEB_ASK) ? "" : FORM_WEB_ASK;
-  return [reply.trim(), ask, `Form requested: ${pending}`].filter(Boolean).join("\n");
+  if (!pending) return reply;
+  let next = reply.trim();
+  if (!next.includes(FORM_WEB_ASK)) next = [next, FORM_WEB_ASK].filter(Boolean).join("\n");
+  if (!next.includes(`Form requested: ${pending}`)) next = `${next}\nForm requested: ${pending}`;
+  return next;
 }
 
 /** Open one saved forms page. A blocked read is not a missing form and is not a web search. */

@@ -28,6 +28,7 @@ import {
   searchOpenWeb,
   pickReportedLinks,
   withSearchUrls,
+  withPendingForm,
   verifySavedDocument,
   webSearchBlockedNote,
 } from "./form-lookup.ts";
@@ -50,6 +51,11 @@ describe("useful links before the web", () => {
     assert.equal(isFormWebAgreement("yes", "Just to confirm: send the card?"), false);
     assert.equal(formRequestText("Find Manulife Canada individual life insurance beneficiary-change form", "Manulife"), "Find Manulife Canada individual life insurance beneficiary-change form");
     assert.equal(formRequestText("yes", "Manulife Canada individual life insurance beneficiary-change form"), "Manulife Canada individual life insurance beneficiary-change form");
+    const paraphrased = "The Empire Life change of owner form is not in Useful Links. The saved pages offered were Equitable Life Forms and Manulife Forms, not Empire Life.\nForm requested: i need change of owner form from empire life\nI have not searched online. Should I search official Canadian provider sites for that form?";
+    assert.equal(agreesToPendingFormSearch("yes", paraphrased), "i need change of owner form from empire life");
+    assert.equal(isFormWebAgreement("yes send it", paraphrased), false);
+    const kept = withPendingForm("The Empire Life form is not in Useful Links.\nForm requested: i need change of owner form from empire life", [prompt]);
+    assert.match(kept, new RegExp(FORM_WEB_ASK.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   });
 
   it("matches a saved link without calling a miss an access failure", () => {
