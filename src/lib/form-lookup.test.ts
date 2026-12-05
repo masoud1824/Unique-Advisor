@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   FORM_WEB_ASK,
+  FORM_DROPBOX_ASK,
+  FORM_SPEAK_MISS,
+  FORM_SPEAK_FOUND,
+  formSpeechLine,
   blockedReadNote,
   explainFormLookup,
   formWebPrompt,
@@ -56,6 +60,9 @@ describe("useful links before the web", () => {
     assert.equal(isFormWebAgreement("yes send it", paraphrased), false);
     const kept = withPendingForm("The Empire Life form is not in Useful Links.\nForm requested: i need change of owner form from empire life", [prompt]);
     assert.match(kept, new RegExp(FORM_WEB_ASK.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(formSpeechLine(paraphrased), FORM_SPEAK_MISS);
+    assert.equal(formSpeechLine(`Form file: https://www.empire.ca/docs/pdf/CI-C-0050-TransferOfOwnership-EN-web.pdf\n${FORM_DROPBOX_ASK}`), FORM_SPEAK_FOUND);
+    assert.equal(formSpeechLine("The newsletter is ready."), "");
   });
 
   it("matches a saved link without calling a miss an access failure", () => {

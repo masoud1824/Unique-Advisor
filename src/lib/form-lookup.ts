@@ -8,6 +8,16 @@ import { chooseSavedLink, chooseForm, formsFromPage } from "./desk-workflows.ts"
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
+export const FORM_SPEAK_MISS = "I could not find the form in Useful Links. Do you want me to search the web?";
+export const FORM_SPEAK_FOUND = "Here is the form I found. Click on the link to download it. Do you want me to save it in a client file in Dropbox?";
+
+/** The only lines spoken for a form lookup. The link stays on screen. */
+export function formSpeechLine(reply: string) {
+  const text = String(reply || "");
+  if (/Form file:\s*https:\/\//i.test(text)) return FORM_SPEAK_FOUND;
+  const asking = text.includes(FORM_WEB_ASK) || (/\bForm requested:/i.test(text) && /\b(?:search online|search the web|have not searched|should i search|search official)\b/i.test(text));
+  return asking ? FORM_SPEAK_MISS : "";
+}
 
 const STOP = new Set(["form", "forms", "application", "applications", "find", "search", "please", "from", "with", "that", "this", "your", "useful", "link", "links", "library"]);
 

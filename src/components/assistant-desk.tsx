@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { approveAssistantAction, approveAssistantDraft, askAssistant, deleteAssistantChat, discardAssistantAction, discardAssistantDraft, listAssistantActions, listAssistantDrafts, listAssistantMessages, runMorningCheck, saveAssistantRules, speakAssistant, startAssistantChat, transcribeAssistant, warmAssistantVoice } from "@/lib/assistant.functions";
 import { assistantPieces } from "@/lib/assistant-reply";
+import { formSpeechLine } from "@/lib/form-lookup";
 import { isEcho, playStoredReply, playableReplyLine, prepareDeskCommand, preferredBrowserVoice, repeatsRequest, shouldBargeIn, shouldCaptureSpeech, spokenBrief, transcriptHold, voiceAudible, type ClipPlay } from "@/lib/voice-desk";
 import { applyChosenName, isHearingCheck, resolveSpokenContact, spokenNameOptions, type SpokenMatch } from "@/lib/contact-match";
 import { assistantQuestions, isOnboardingDemo, openQuestions, questionAnswer, questionKey, showUnclearChoice } from "@/lib/advisor-intent";
@@ -914,6 +915,31 @@ function AssistantText({ text }: { text: string }) {
     : <span key={index}>{piece.text}</span>);
 }
 
+function FormFolderChoices({ busy, onAnswer }: { busy: boolean; onAnswer: (line: string) => void }) {
+  const [folder, setFolder] = useState("");
+  const name = folder.trim();
+  return (
+    <div className="mt-2 grid gap-2">
+      <label className="grid gap-1 text-sm font-semibold">
+        Client folder
+        <input
+          value={folder}
+          onChange={(event) => setFolder(event.target.value)}
+          placeholder="Client folder name"
+          className="ua-field font-normal"
+          style={{ maxWidth: 320, padding: "6px 10px" }}
+          aria-label="Client folder name"
+          disabled={busy}
+        />
+      </label>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className="ua-btn" style={{ padding: "6px 12px" }} disabled={busy || !name} onClick={() => onAnswer(`Yes, save it in the client folder ${name}`)}>Yes</button>
+        <button type="button" className="ua-btn-line" style={{ padding: "6px 12px" }} disabled={busy} onClick={() => onAnswer("No, do not save it in Dropbox.")}>No</button>
+      </div>
+    </div>
+  );
+}
+
 function QuestionChoices({ question, busy, onAnswer }: { question: string; busy: boolean; onAnswer: (line: string) => void }) {
   const [other, setOther] = useState("");
   const sendOther = () => {
@@ -1458,6 +1484,36 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     void askRef.current(line, { voice: true });
   }
 
+  async function speakScript(script: string) {
+    const line = script.replace(/\s+/g, " ").trim();
+    if (!line) return;
+    const minePlay = ++playbackToken.current;
+    invalidatePlayback();
+    dropAudio = false;
+    const owner = playbackGeneration;
+    setPlaybackNote("");
+    const markStarted = () => {
+      if (minePlay !== playbackToken.current || owner !== playbackGeneration) return;
+      setPlayingReply(true);
+      setPlaybackNote("");
+    };
+    const outcome = await playStoredReply({
+      line,
+      speakServer: async (text) => {
+        if (owner !== playbackGeneration) return { started: false, dropped: true, blocked: false };
+        const audio = await speakAssistant({ data: { slug: desk.slug, code, text } }).catch(() => ({ ok: false as const, error: "" }));
+        if (minePlay !== playbackToken.current || owner !== playbackGeneration) return { started: false, dropped: true, blocked: false };
+        if (audio && "audio" in audio && audio.ok && audio.audio) return playVoiceClip(audio.audio, audio.mime || "audio/mpeg", markStarted, owner);
+        return { started: false, dropped: false, blocked: true };
+      },
+      speakBrowser: (text) => owner === playbackGeneration ? speakInBrowser(text, markStarted, owner) : Promise.resolve({ started: false, dropped: true, blocked: false }),
+    });
+    if (minePlay === playbackToken.current) {
+      setPlayingReply(false);
+      if (!outcome.spoke) setPlaybackNote(outcome.note);
+    }
+  }
+
   async function ask(spoken?: string, options?: { confirmed?: boolean; voice?: boolean }) {
     const fromVoice = options?.voice === true;
     const content = (spoken ?? text).trim();
@@ -1606,6 +1662,10 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
           setChoiceNote("");
         }
         await offerSpeech(reply);
+        if (!fromVoice) {
+          const script = formSpeechLine(reply);
+          if (script) void speakScript(script);
+        }
         await refresh(id);
         if (mine !== generation.current) return;
         setTurns((current) => current.some((turn) => turn.role === "assistant" && turn.content === reply) ? current : [...current, { role: "user" as const, content, at: new Date().toISOString() }, { role: "assistant" as const, content: reply, at: new Date().toISOString() }]);
@@ -2066,7 +2126,15 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
                       ? openQuestions(turn.content, answeredQuestions).map((item, itemIndex) => (
                         <div key={itemIndex} className={itemIndex ? "mt-3" : ""}>
                           <AssistantText text={item.text} />
-                          {item.open && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => {
+                          {item.open && /Form file:\s*https:\/\//i.test(item.text) ? (
+                            <FormFolderChoices busy={busy} onAnswer={(line) => {
+                              const key = questionKey(item.text);
+                              setAnsweredQuestions((current) => current.includes(key) ? current : [...current, key]);
+                              setChoices([]);
+                              setChoiceNote("");
+                              void ask(line);
+                            }} />
+                          ) : item.open && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => {
                             const key = questionKey(item.text);
                             setAnsweredQuestions((current) => current.includes(key) ? current : [...current, key]);
                             setChoices([]);

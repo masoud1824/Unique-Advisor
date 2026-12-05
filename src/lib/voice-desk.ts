@@ -1,6 +1,7 @@
 import { spokenReply } from "./assistant-reply.ts";
 import { spokenSummary } from "./assistant-operating.ts";
 import { namedPeople } from "./delivery-audience.ts";
+import { formSpeechLine } from "./form-lookup.ts";
 
 const recentTurns = new Map<string, number>();
 const turnsInFlight = new Set<string>();
@@ -42,6 +43,8 @@ export function wantsReadAloud(text: string) {
 
 /** A short line for the speaker. The full draft stays on screen unless reading aloud was requested. */
 export function spokenBrief(reply: string, request = "") {
+  const formLine = formSpeechLine(reply);
+  if (formLine) return formLine;
   const spoken = spokenReply(String(reply || ""));
   if (!spoken) return "";
   if (wantsReadAloud(request)) {
