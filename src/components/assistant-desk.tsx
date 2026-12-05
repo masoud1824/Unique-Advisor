@@ -982,13 +982,13 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
   const asked = useRef(0);
   const freshSeen = useRef(0);
   const rulesOpenRef = useRef(false);
-  const askRef = useRef<(line?: string, options?: { confirmed?: boolean }) => Promise<void>>(async () => {});
+  const askRef = useRef<(line?: string, options?: { confirmed?: boolean; voice?: boolean }) => Promise<void>>(async () => {});
   const newChatRef = useRef<() => Promise<void>>(async () => {});
   const chatIdRef = useRef(0);
   const busyRef = useRef(false);
   const nameChoice = useRef<{ text: string; start: number; end: number } | null>(null);
   const transcriptChoice = useRef<{ suggestion: string } | null>(null);
-  const pendingVoice = useRef<Array<{ text: string; confirmed?: boolean }>>([]);
+  const pendingVoice = useRef<Array<{ text: string; confirmed?: boolean; voice?: boolean }>>([]);
   const activeNewsletterId = useRef(0);
   const lastQuestion = useRef("");
   const replayClips = useRef<Array<{ audio: string; mime: string }>>([]);
@@ -1417,7 +1417,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       transcriptChoice.current = null;
       setHeard(text);
       setText(text);
-      void askRef.current(text);
+      void askRef.current(text, { voice: true });
       return;
     }
     if (isHearingCheck(text)) {
@@ -1455,10 +1455,11 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     const line = hit.kind === "one" ? hit.text : text;
     setHeard(line);
     setText(line);
-    void askRef.current(line);
+    void askRef.current(line, { voice: true });
   }
 
-  async function ask(spoken?: string, options?: { confirmed?: boolean }) {
+  async function ask(spoken?: string, options?: { confirmed?: boolean; voice?: boolean }) {
+    const fromVoice = options?.voice === true;
     const content = (spoken ?? text).trim();
     if (!content) return;
     if (spoken && !options?.confirmed) {
@@ -1473,7 +1474,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       setHeard(content);
     }
     if (busyRef.current) {
-      if (spoken) pendingVoice.current.push({ text: content, confirmed: options?.confirmed });
+      if (fromVoice) pendingVoice.current.push({ text: content, confirmed: options?.confirmed, voice: true });
       return;
     }
     busyRef.current = true;
@@ -1499,7 +1500,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     };
     try {
       setChats((current) => current.map((chat) => chat.id === id && (chat.title === "New chat" || !chat.title.trim()) ? { ...chat, title: content.replace(/\s+/g, " ").slice(0, 42), at: new Date().toISOString() } : chat));
-      const streamed = spoken ? await askByVoice(content, id, mine, Boolean(options?.confirmed)) : null;
+      const streamed = fromVoice ? await askByVoice(content, id, mine, Boolean(options?.confirmed)) : null;
       const result = readAssistantAnswer(streamed || await askAssistant({ data: { slug: desk.slug, code, chatId: id, page: pageCue, transcriptConfirmed: Boolean(options?.confirmed), activeNewsletterId: activeNewsletterId.current, messages: [{ role: "user", content }] } }));
       if (mine !== generation.current) return;
       if (spoken) setText("");
@@ -1515,7 +1516,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
         }
       };
       const offerSpeech = async (line: string) => {
-        if (!spoken) return;
+        if (!fromVoice) return;
         showReply(line);
         voiceSending = false;
         keepListening = false;
@@ -1635,7 +1636,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       }
     }
     const next = pendingVoice.current.shift();
-    if (next && mine === generation.current) void ask(next.text, { confirmed: next.confirmed });
+    if (next && mine === generation.current) void ask(next.text, { confirmed: next.confirmed, voice: next.voice });
   }
 
   askRef.current = ask;
