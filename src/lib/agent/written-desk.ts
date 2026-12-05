@@ -474,6 +474,18 @@ export function modelWrittenTurn(text: string) {
   return writtenDeskBypass(text) === "";
 }
 
+const NAMED_INSURER = /\b(empire life|manulife|canada life|sun life|equitable|ivari|assumption life|assumption|desjardins|rbc insurance|industrial alliance)\b/i;
+
+/** Used only when the model cannot be reached. It keeps the insurer already in the conversation. */
+export function narrowedFormQuery(text: string, history: Array<{ content?: string }> = []) {
+  const tidy = String(text || "").replace(/\s+/g, " ").trim();
+  if (!tidy || tidy.length > 180 || !/\b(?:form|ownership|owner|beneficiar)\b/i.test(tidy)) return "";
+  const prior = history.map((turn) => String(turn.content || "")).join(" ");
+  const named = prior.match(NAMED_INSURER)?.[1] || "";
+  if (!named || new RegExp(named.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i").test(tidy)) return `${tidy} official Canadian provider`.slice(0, 180);
+  return `${named} ${tidy} official Canadian provider`.slice(0, 180);
+}
+
 /** Please, a refusal, a quoted yes, or an edit is not permission to send. */
 export function sendNotAuthorized(userText: string) {
   const text = String(userText || "");
@@ -1113,6 +1125,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
     "A provider form uses search_provider_forms so the saved page is opened before the public web. If that page does not list the form, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved link as the result. A person uses list_contacts. Do not mix those.",
+    "A follow-up that names the form more narrowly, such as an individual change of ownership form, is still search_web. Keep the insurer from the conversation in that query.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
@@ -1249,17 +1262,45 @@ export async function runWrittenDesk(input: {
     tools.push({ name: "search_web", arguments: { query: agreedPending }, result: clip(text, 1200) });
   };
   for (let step = 0; step < 5; step += 1) {
-    let response: Response;
-    try {
-      response = await fetchImpl(`${XAI_BASE}/chat/completions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model: requestedModel, max_tokens: 1800, messages, tools: TOOLS }),
-        signal: AbortSignal.timeout(45000),
-      });
-    } catch {
-      return { ...empty(`${requestedModel} could not be reached. No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
+    let response: Response | null = null;
+    let reached = false;
+    for (let attempt = 0; attempt < 2 && !reached; attempt += 1) {
+      try {
+        response = await fetchImpl(`${XAI_BASE}/chat/completions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+          body: JSON.stringify({ model: requestedModel, max_tokens: 1800, messages, tools: TOOLS }),
+          signal: AbortSignal.timeout(45000),
+        });
+        reached = true;
+      } catch {
+        if (attempt === 1) {
+          const query = narrowedFormQuery(input.text, history);
+          if (query && input.ports.searchWeb) {
+            let text = "";
+            try { text = await input.ports.searchWeb(query); } catch {
+              text = "The public search did not open. That is an access failure, not a missing form. Nothing was invented or sent.";
+            }
+            tools.push({ name: "search_web", arguments: { query }, result: clip(text, 1200) });
+            return {
+              ok: true,
+              keywordFallback: false,
+              reply: `${requestedModel} could not be reached. The search was run directly. That is an access failure of the model, not a missing form.\n\n${text}`,
+              actions: previews,
+              calledModel: true,
+              requestedModel,
+              returnedModel,
+              requestId: requestIds.join(","),
+              tools,
+              inputTokens,
+              outputTokens,
+            };
+          }
+          return { ...empty(`${requestedModel} could not be reached. That is an access failure, not a missing form. No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
+        }
+      }
     }
+    if (!response) return { ...empty(`${requestedModel} could not be reached. That is an access failure, not a missing form. No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
     if (!response.ok) return { ...empty(`${requestedModel} did not answer (${response.status}). No keyword reply was used.`, true), tools, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
     let json: Completion;
     try {

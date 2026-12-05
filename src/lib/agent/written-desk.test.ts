@@ -21,6 +21,7 @@ import {
   restylesOpenNewsletter,
   requestedCardShows,
   runWrittenDesk,
+  narrowedFormQuery,
   sendNotAuthorized,
   startsWrittenNewsletter,
   withRequestedSignature,
@@ -860,6 +861,69 @@ describe("useful link then authorized search", () => {
       assert.match(blocked.reply, /access failure, not a missing form/);
       assert.doesNotMatch(blocked.reply, /No form found/);
       assert.equal(formCalls, 1);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("retries a missed model call and still searches for the individual ownership form", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const ask = "i need individual change of ownership form";
+    const history = [{ role: "assistant", content: "Empire Life change of owner form. No form file URL was returned." }];
+    assert.match(narrowedFormQuery(ask, history), /^Empire Life i need individual change of ownership form/);
+    const queries: string[] = [];
+    const desk = {
+      ...ports(null),
+      async searchWeb(query: string) {
+        queries.push(query);
+        return `Provenance: public web search just now for “${query}”.\nForm file: https://www.example.com/document/976\nSource page: https://www.example.com/forms\nNothing was invented. Nothing was sent.`;
+      },
+    };
+    let calls = 0;
+    try {
+      const missed = await runWrittenDesk({
+        text: ask,
+        history,
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          calls += 1;
+          throw new Error("timeout");
+        },
+      });
+      assert.equal(calls, 2);
+      assert.equal(queries.length, 1);
+      assert.match(queries[0] || "", /Empire Life/);
+      assert.match(queries[0] || "", /individual change of ownership form/);
+      assert.match(missed.reply, /could not be reached/);
+      assert.match(missed.reply, /not a missing form/);
+      assert.match(missed.reply, /document\/976/);
+      calls = 0;
+      queries.length = 0;
+      const recovered = await runWrittenDesk({
+        text: ask,
+        history,
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          calls += 1;
+          if (calls === 1) throw new Error("timeout");
+          return new Response(JSON.stringify({
+            id: "recovered",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 4, completion_tokens: 4 },
+            choices: [{ message: { content: "Say which form. Nothing was sent." } }],
+          }));
+        },
+      });
+      assert.equal(calls, 2);
+      assert.deepEqual(queries, []);
+      assert.match(recovered.reply, /Say which form/);
+      assert.doesNotMatch(recovered.reply, /could not be reached/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;

@@ -22,6 +22,9 @@ import {
   foundFormNote,
   officialFormWebSearch,
   searchPublicFormPages,
+  formFileFromPages,
+  pickLinkedForm,
+  isJunkResult,
   searchOpenWeb,
   pickReportedLinks,
   withSearchUrls,
@@ -323,5 +326,18 @@ describe("saved page before the authorized search", () => {
     assert.ok(clipped.length <= 2000);
     assert.match(clipped, /Would you like me to search online/);
     assert.match(clipped, new RegExp(pending.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  });
+
+  it("reads the individual ownership form from the official forms page and drops the homepage", async () => {
+    const query = "Empire Life individual change of ownership form";
+    const page = "https://www.example.com/forms-tools/investment-and-insurance-forms";
+    const html = `<a href="/document/976">Transfer Of Ownership</a><a href="/document/966">Corporation Organization Owner Supplement</a><a href="https://www.example.com/">Home</a>`;
+    assert.equal(isJunkResult(query, { title: "Home", href: "https://www.empire.ca/" }), true);
+    assert.equal(isJunkResult(query, { title: "Login", href: "https://pmw.empire.ca/pmwweb/login.jsp" }), true);
+    const found = await formFileFromPages(query, [{ title: "Forms", href: page }], (async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch);
+    assert.equal(found[0]?.href, "https://www.example.com/document/976");
+    assert.equal(found[0]?.title, "Transfer Of Ownership");
+    assert.equal(found[1]?.href, page);
+    assert.equal(pickLinkedForm(query, found)?.href, "https://www.example.com/document/976");
   });
 });
