@@ -910,7 +910,7 @@ function nameChoicesFrom(message: string) {
 
 function AssistantText({ text }: { text: string }) {
   return assistantPieces(text).map((piece, index) => "href" in piece
-    ? <a key={index} href={piece.href} target="_blank" rel="noreferrer">Join Zoom meeting</a>
+    ? <a key={index} href={piece.href} target="_blank" rel="noreferrer" style={{ color: "#9C5A38", textDecoration: "underline" }}>{piece.label}</a>
     : <span key={index}>{piece.text}</span>);
 }
 

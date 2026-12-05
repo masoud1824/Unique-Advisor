@@ -741,4 +741,130 @@ describe("template and service tools", () => {
   });
 });
 
+describe("useful link then authorized search", () => {
+  const pending = "Manulife Canada individual life insurance beneficiary-change form";
+  const saved = "https://www.manulife.com/ca/en/personal/support/find-a-form";
+  const formFile = "https://www.manulife.com/content/dam/consumer-portal/documents/en/forms/retail/NN0283.pdf";
+  const source = "https://www.manulife.com/ca/en/personal/support/faq/how-to-change-a-beneficiary";
+
+  it("keeps the exact request, then searches instead of repeating the saved link", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    let formCalls = 0;
+    const webQueries: string[] = [];
+    const desk = {
+      ...ports(null),
+      async searchForms() {
+        formCalls += 1;
+        return `Saved Useful Link: Manulife forms\n${saved}\nThe saved page was opened: ${saved}\nThat opened page does not list the requested form.\nI could not find this form in Useful Links. Would you like me to search online?\nForm requested: ${pending}\nNothing was filled, saved, uploaded, or sent.`;
+      },
+      async searchWeb(query: string) {
+        webQueries.push(query);
+        return `Provenance: public web search just now for “${query}”. These URLs were returned by that search. They are not a saved Useful Link.\nForm file: ${formFile}\nSource page: ${source}\nNothing was invented. Nothing was sent or uploaded.`;
+      },
+    };
+    const answer = (payload: unknown) => new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+    try {
+      let step = 0;
+      const first = await runWrittenDesk({
+        text: pending,
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return answer({
+              id: "turn1-tool",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 10, completion_tokens: 4 },
+              choices: [{ message: { content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "search_provider_forms", arguments: JSON.stringify({ query: "Manulife forms" }) } }] } }],
+            });
+          }
+          return answer({
+            id: "turn1-final",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 12, completion_tokens: 6 },
+            choices: [{ message: { content: `The saved Manulife page is ${saved}.` } }],
+          });
+        },
+      });
+      assert.equal(first.tools[0]?.name, "search_provider_forms");
+      assert.equal(formCalls, 1);
+      assert.deepEqual(webQueries, []);
+      assert.match(first.reply, new RegExp(`Form requested: ${pending}`));
+      assert.match(first.reply, /Would you like me to search online/);
+      step = 0;
+      const second = await runWrittenDesk({
+        text: "yes",
+        history: [
+          { role: "user", content: pending },
+          { role: "assistant", content: first.reply },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return answer({
+              id: "turn2-tool",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 10, completion_tokens: 4 },
+              choices: [{ message: { content: "", tool_calls: [{ id: "c2", type: "function", function: { name: "search_provider_forms", arguments: JSON.stringify({ query: "Manulife forms" }) } }] } }],
+            });
+          }
+          return answer({
+            id: "turn2-final",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 12, completion_tokens: 6 },
+            choices: [{ message: { content: `No form found. The saved link is still ${saved}.` } }],
+          });
+        },
+      });
+      assert.equal(formCalls, 1);
+      assert.deepEqual(webQueries, [pending]);
+      assert.equal(second.tools[0]?.name, "search_web");
+      assert.equal((second.tools[0]?.arguments as { query?: string }).query, pending);
+      assert.match(second.reply, new RegExp(formFile.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+      assert.match(second.reply, /how-to-change-a-beneficiary/);
+      assert.match(second.reply, /Provenance: public web search/);
+      assert.doesNotMatch(second.reply, /No form found/);
+      assert.doesNotMatch(second.reply, /find-a-form/);
+      step = 0;
+      webQueries.length = 0;
+      const blocked = await runWrittenDesk({
+        text: "Yes, search official Canadian provider websites only.",
+        history: [
+          { role: "user", content: pending },
+          { role: "assistant", content: first.reply },
+        ],
+        ports: {
+          ...desk,
+          async searchWeb(query: string) {
+            webQueries.push(query);
+            return "The public search did not open (403). That is an access failure, not a missing form. Nothing was invented. Nothing was sent.";
+          },
+        },
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => answer({
+          id: "turn2-block",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 8, completion_tokens: 4 },
+          choices: [{ message: { content: "No form found." } }],
+        }),
+      });
+      assert.deepEqual(webQueries, [pending]);
+      assert.equal(blocked.tools.some((tool) => tool.name === "search_web"), true);
+      assert.match(blocked.reply, /access failure, not a missing form/);
+      assert.doesNotMatch(blocked.reply, /No form found/);
+      assert.equal(formCalls, 1);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+});
+
 

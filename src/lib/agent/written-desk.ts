@@ -1,5 +1,5 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
-import { withSearchUrls } from "../form-lookup.ts";
+import { agreesToPendingFormSearch, clipDeskHistory, formRequestText, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
@@ -292,7 +292,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "search_provider_forms",
-      description: "Search this advisor's saved form links first. If none match, search the public web. When the advisor asked for official Canadian provider sites, put the insurer, the form, and that limit in the query. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A refused search is an access failure, not a missing form. Nothing is sent.",
+      description: "Search this advisor's saved form links first and open the matching page. If that page does not list the form, ask before any web search and keep the Form requested line. After the advisor agrees, do not call this again. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -994,7 +994,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: `Shown on the ${eletterDesignName(design)} template. The campaign was not started. Nothing was sent.\n\n${previewText}`, preview: await publishPreview(ports, preview, { name: campaignName, steps, everyDays: Number.isFinite(every) && every > 0 ? every : 7, design, previewTitle: first.title || campaignName, previewBody: first.body || "" }) };
   }
   if (name === "search_provider_forms") {
-    const query = String(args.query || "").trim();
+    const query = formRequestText(userText, String(args.query || ""));
     if (!query) return { text: "Say which provider form to look for. Nothing was searched or sent." };
     return { text: await ports.searchForms(query) };
   }
@@ -1112,7 +1112,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "Changing the open newsletter template uses apply_newsletter_design. Forest Brief is one of those designs. Keep every section as it is and show that template. Do not rewrite the articles to imitate the design, and do not answer with the article text alone.",
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
-    "A provider form uses search_provider_forms so Useful Links are checked before the public web. A person uses list_contacts. Do not mix those.",
+    "A provider form uses search_provider_forms so the saved page is opened before the public web. If that page does not list the form, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved link as the result. A person uses list_contacts. Do not mix those.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
@@ -1208,9 +1208,11 @@ export async function runWrittenDesk(input: {
   };
   const history = (input.history || []).slice(-8).flatMap((turn) => {
     const role = turn.role === "assistant" ? "assistant" : turn.role === "user" ? "user" : "";
-    const content = String(turn.content || "").slice(0, 2000);
+    const content = clipDeskHistory(String(turn.content || ""));
     return role && content ? [{ role, content }] : [];
   });
+  const lastAssistant = [...history].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  const agreedPending = agreesToPendingFormSearch(input.text, lastAssistant);
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt(input.ports, draft, letter, context, catalog, services) },
     ...history,
@@ -1223,6 +1225,29 @@ export async function runWrittenDesk(input: {
   let outputTokens = 0;
   let returnedModel = "";
   const requestIds: string[] = [];
+  let didAuthorizedSearch = false;
+  const replyFrom = (message: string) => {
+    if (agreedPending) {
+      const searched = searchBodies.find((text) => /Provenance:|access failure|was not searched|did not open|Web search is not connected|No form URL was invented|public search/i.test(text)) || "";
+      if (searched) return shownReply(searched, previews);
+    }
+    return withPendingForm(withSearchUrls(shownReply(message, previews), searchBodies), searchBodies);
+  };
+  const ensureAuthorizedSearch = async () => {
+    if (!agreedPending || didAuthorizedSearch) return;
+    didAuthorizedSearch = true;
+    let text = "Web search is not connected. The public web was not searched. This is an access limit, not a missing form. Nothing was invented or sent.";
+    if (input.ports.searchWeb) {
+      try {
+        text = await input.ports.searchWeb(agreedPending);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "failed";
+        text = `The public search did not open (${detail.slice(0, 120)}). That is an access failure, not a missing form. Nothing was invented or sent.`;
+      }
+    }
+    searchBodies.push(text);
+    tools.push({ name: "search_web", arguments: { query: agreedPending }, result: clip(text, 1200) });
+  };
   for (let step = 0; step < 5; step += 1) {
     let response: Response;
     try {
@@ -1254,10 +1279,11 @@ export async function runWrittenDesk(input: {
       if (tools.some((item) => item.name === "preview_card" || item.name === "list_cards")) {
         previews.push(...await missingCardPreviews(input.ports, input.text, previews));
       }
+      await ensureAuthorizedSearch();
       return {
         ok: true,
         keywordFallback: false,
-        reply: withSearchUrls(shownReply(String(message.content || ""), previews), searchBodies),
+        reply: replyFrom(String(message.content || "")),
         actions: previews,
         calledModel: true,
         requestedModel,
@@ -1273,19 +1299,56 @@ export async function runWrittenDesk(input: {
       const name = String(call.function?.name || "");
       let args: Record<string, unknown> = {};
       try { args = JSON.parse(String(call.function?.arguments || "{}")) as Record<string, unknown>; } catch { args = {}; }
+      let traceName = name;
+      let traceArgs = args;
       let done: { text: string; preview?: WrittenPreview };
       try {
-        done = await executeWrittenTool(input.ports, name, args, input.text);
+        const lookupAgain = agreedPending && ["search_provider_forms", "search_web", "list_useful_links"].includes(name);
+        if (lookupAgain) {
+          if (!didAuthorizedSearch) {
+            didAuthorizedSearch = true;
+            let text = "Web search is not connected. The public web was not searched. This is an access limit, not a missing form. Nothing was invented or sent.";
+            if (input.ports.searchWeb) text = await input.ports.searchWeb(agreedPending);
+            done = { text };
+          } else {
+            done = { text: "The authorized web search already ran for this turn. The saved link was not looked up again. Nothing was sent." };
+          }
+          traceName = "search_web";
+          traceArgs = { query: agreedPending };
+        } else if (agreedPending && name === "approve_pending") {
+          done = { text: "That yes approved a web search, not sending. Nothing was sent." };
+        } else {
+          done = await executeWrittenTool(input.ports, name, args, input.text);
+        }
       } catch (error) {
         const detail = error instanceof Error ? error.message : "failed";
-        done = { text: `That step could not finish (${detail.slice(0, 160)}). Nothing was sent.` };
+        done = { text: `The public search did not open (${detail.slice(0, 120)}). That is an access failure, not a missing form. Nothing was invented or sent.` };
+        if (agreedPending) {
+          traceName = "search_web";
+          traceArgs = { query: agreedPending };
+        }
       }
       if (done.preview) previews.push(done.preview);
-      if (name === "search_web" || name === "search_provider_forms") searchBodies.push(done.text);
-      const result = clip(done.text, 1200);
-      tools.push({ name, arguments: args, result });
+      if (traceName === "search_web" || name === "search_web" || name === "search_provider_forms") searchBodies.push(done.text);
+      tools.push({ name: traceName, arguments: traceArgs, result: clip(done.text, 1200) });
       messages.push({ role: "tool", tool_call_id: String(call.id || name), content: done.text.slice(0, 4000) });
     }
+  }
+  await ensureAuthorizedSearch();
+  if (agreedPending && searchBodies.length) {
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: replyFrom(""),
+      actions: previews,
+      calledModel: true,
+      requestedModel,
+      returnedModel,
+      requestId: requestIds.join(","),
+      tools,
+      inputTokens,
+      outputTokens,
+    };
   }
   return { ...empty(`${requestedModel} stopped before a final reply. No keyword reply was used.`, true), tools, actions: previews, inputTokens, outputTokens, returnedModel, requestId: requestIds.join(",") };
 }

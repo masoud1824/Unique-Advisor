@@ -15,4 +15,15 @@ describe("assistant zoom link", () => {
     assert.doesNotMatch(said, /https?:\/\//);
     assert.doesNotMatch(said, /us06web/);
   });
+
+  it("makes a form address clickable and leaves the surrounding words", () => {
+    const raw = "Form file: https://www.manulife.com/content/dam/consumer-portal/documents/en/forms/retail/NN0283.pdf\nSource page: https://www.manulife.com/ca/en/personal/support/faq/how-to-change-a-beneficiary";
+    const pieces = assistantPieces(raw);
+    const links = pieces.filter((piece) => "href" in piece);
+    assert.equal(links.length, 2);
+    assert.equal("href" in links[0] ? links[0].href : "", "https://www.manulife.com/content/dam/consumer-portal/documents/en/forms/retail/NN0283.pdf");
+    assert.equal("label" in links[0] ? links[0].label : "", links[0] && "href" in links[0] ? links[0].href : "");
+    assert.match(pieces.map((piece) => "text" in piece ? piece.text : "").join(""), /Form file:/);
+    assert.match(pieces.map((piece) => "text" in piece ? piece.text : "").join(""), /Source page:/);
+  });
 });

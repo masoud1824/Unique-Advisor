@@ -4,7 +4,7 @@ import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "./agent/model-config.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
-import { chooseSavedLink, formsFromPage } from "./desk-workflows.ts";
+import { chooseSavedLink, chooseForm, formsFromPage } from "./desk-workflows.ts";
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 
@@ -21,9 +21,39 @@ export function pendingFormRequest(lastAssistant: string) {
   return text.match(/Form requested: (.+)/)?.[1]?.trim() || "";
 }
 
+export function agreesToPendingFormSearch(text: string, lastAssistant: string) {
+  const pending = pendingFormRequest(lastAssistant);
+  if (!pending) return "";
+  const tidy = String(text || "").replace(/\s+/g, " ").trim();
+  if (!tidy || tidy.length > 220) return "";
+  if (/\b(?:do not|don't|never)\b/i.test(tidy) && /\bsearch\b/i.test(tidy)) return "";
+  if (/\bsend\b/i.test(tidy) && !/\bsearch\b/i.test(tidy)) return "";
+  if (/^(?:no|nope)[.!]?$/i.test(tidy)) return "";
+  const yes = /^(?:yes|yeah|yep|ok|okay|please do|sure|go ahead)\b/i.test(tidy);
+  const search = /\b(?:search|look)\b/i.test(tidy) && /\b(?:online|web|official|provider|canadian)\b/i.test(tidy);
+  return yes || search ? pending : "";
+}
+
 export function isFormWebAgreement(text: string, lastAssistant: string) {
-  if (!pendingFormRequest(lastAssistant)) return false;
-  return /^(?:yes|yeah|yep|ok|okay|please do|search the web|search online|yes, search the web|yes, search online)\.?$/i.test(String(text || "").trim());
+  return Boolean(agreesToPendingFormSearch(text, lastAssistant));
+}
+
+/** Keep the advisor's form words. A bare yes is not a new form request. */
+export function formRequestText(userText: string, query: string) {
+  const user = String(userText || "").replace(/\s+/g, " ").trim();
+  const asked = String(query || "").replace(/\s+/g, " ").trim();
+  if (/\b(?:form|beneficiar|application)\b/i.test(user) && user.length > 12 && !/^(?:yes|yeah|yep|ok|okay)\b/i.test(user)) return user.slice(0, 180);
+  return (asked || user).slice(0, 180);
+}
+
+export function clipDeskHistory(content: string) {
+  const full = String(content || "");
+  if (full.length <= 2000) return full;
+  const pending = full.match(/Form requested: .+/)?.[0] || "";
+  const ask = full.includes(FORM_WEB_ASK) ? FORM_WEB_ASK : "";
+  const tail = [ask, pending].filter(Boolean).join("\n");
+  if (!tail) return full.slice(0, 2000);
+  return `${full.slice(0, Math.max(0, 1999 - tail.length))}\n${tail}`;
 }
 
 export function linksForFormRequest(links: SavedLink[], request: string) {
@@ -482,6 +512,37 @@ export function reportedSearchNote(request: string, links: Array<{ title: string
   }
   lines.push("Nothing was invented. Nothing was sent or uploaded.");
   return lines.join("\n");
+}
+
+export function withPendingForm(reply: string, toolTexts: string[]) {
+  const source = toolTexts.find((text) => pendingFormRequest(text));
+  const pending = source ? pendingFormRequest(source) : "";
+  if (!pending || reply.includes(`Form requested: ${pending}`)) return reply;
+  const ask = reply.includes(FORM_WEB_ASK) ? "" : FORM_WEB_ASK;
+  return [reply.trim(), ask, `Form requested: ${pending}`].filter(Boolean).join("\n");
+}
+
+/** Open one saved forms page. A blocked read is not a missing form and is not a web search. */
+export async function inspectSavedFormPage(request: string, link: SavedLink, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses) {
+  const pending = formRequestText(request, request);
+  const ask = `${FORM_WEB_ASK}\nForm requested: ${pending}`;
+  const closed = "Nothing was filled, saved, uploaded, or sent.";
+  const read = await readApprovedUsefulLink(link.url, fetchImpl, lookupHost);
+  if (!read.ok) {
+    const access = "access" in read ? read.access : "The page did not open.";
+    return [`Saved Useful Link: ${link.label}`, link.url, `${access} The saved page was not inspected. This is an access failure, not a missing form. I did not search online.`, ask, closed].join("\n");
+  }
+  if (/\.pdf(?:$|\?)/i.test(read.finalUrl)) {
+    return [`Saved Useful Link: ${link.label}`, `The saved file was opened: ${read.finalUrl}`, "This is a stored Useful Link, not a new web search. The file was not marked a newly verified official form.", closed].join("\n");
+  }
+  const choice = chooseForm(formsOnSavedPage(read.text, read.finalUrl, pending), pending);
+  if (choice.kind === "one") {
+    return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form listed on that page: ${choice.form.title}`, choice.form.href, "This address was listed on the saved page. It is not a new web search.", closed].join("\n");
+  }
+  if (choice.kind === "many") {
+    return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "Which listed form?", ...choice.forms.slice(0, 6).map((form) => `${form.title}\n${form.href}`), closed].join("\n");
+  }
+  return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form.", ask, closed].join("\n");
 }
 
 export function withSearchUrls(reply: string, toolTexts: string[]) {

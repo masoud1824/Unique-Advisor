@@ -5,6 +5,10 @@ import {
   blockedReadNote,
   explainFormLookup,
   formWebPrompt,
+  agreesToPendingFormSearch,
+  clipDeskHistory,
+  formRequestText,
+  inspectSavedFormPage,
   isFormWebAgreement,
   linksForFormRequest,
   pendingFormRequest,
@@ -37,8 +41,12 @@ describe("useful links before the web", () => {
     assert.equal(pendingFormRequest(prompt), "find the change of beneficiary form");
     assert.equal(isFormWebAgreement("yes", prompt), true);
     assert.equal(isFormWebAgreement("search online", prompt), true);
+    assert.equal(isFormWebAgreement("Yes, search official Canadian provider websites only.", prompt), true);
+    assert.equal(agreesToPendingFormSearch("yes", prompt), "find the change of beneficiary form");
     assert.equal(isFormWebAgreement("yes send the email", prompt), false);
     assert.equal(isFormWebAgreement("yes", "Just to confirm: send the card?"), false);
+    assert.equal(formRequestText("Find Manulife Canada individual life insurance beneficiary-change form", "Manulife"), "Find Manulife Canada individual life insurance beneficiary-change form");
+    assert.equal(formRequestText("yes", "Manulife Canada individual life insurance beneficiary-change form"), "Manulife Canada individual life insurance beneficiary-change form");
   });
 
   it("matches a saved link without calling a miss an access failure", () => {
@@ -275,5 +283,45 @@ describe("official provider search", () => {
     else process.env.XAI_API_KEY = previousKey;
     if (previousBlock === undefined) delete process.env.UA_OUTBOUND_BLOCK;
     else process.env.UA_OUTBOUND_BLOCK = previousBlock;
+  });
+});
+
+describe("saved page before the authorized search", () => {
+  const request = "Manulife Canada individual life insurance beneficiary-change form";
+  const lookup = async () => ["203.0.113.10"];
+  const link = { label: "Manulife forms", url: "https://www.manulife.com/ca/en/personal/support/find-a-form" };
+
+  it("does not call a blocked saved page a missing form", async () => {
+    const note = await inspectSavedFormPage(request, link, (async () => new Response("no", { status: 403, headers: { "content-type": "text/html" } })) as typeof fetch, lookup);
+    assert.match(note, /did not open \(403\)/);
+    assert.match(note, /access failure, not a missing form/);
+    assert.match(note, /I did not search online/);
+    assert.match(note, new RegExp(`Form requested: ${request}`));
+    assert.doesNotMatch(note, /does not list|no form found/i);
+  });
+
+  it("asks to search when the opened page does not list the form", async () => {
+    const html = `<a href="https://www.manulife.com/ca/en/personal/support/find-a-form">Find a form</a>`;
+    const note = await inspectSavedFormPage(request, link, (async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch, lookup);
+    assert.match(note, /saved page was opened/);
+    assert.match(note, /does not list the requested form/);
+    assert.match(note, /Would you like me to search online/);
+    assert.match(note, new RegExp(`Form requested: ${request}`));
+  });
+
+  it("returns the form listed on the saved page and does not start a web search", async () => {
+    const html = `<a href="https://cdn.example.com/beneficiary-change.pdf">Individual life beneficiary change form</a>`;
+    const note = await inspectSavedFormPage(request, { label: "Manulife forms", url: "https://www.manulife.com/forms" }, (async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch, lookup);
+    assert.match(note, /https:\/\/cdn\.example\.com\/beneficiary-change\.pdf/);
+    assert.match(note, /saved page was opened/);
+    assert.doesNotMatch(note, /Would you like me to search online/);
+  });
+
+  it("keeps the pending form when a long reply is clipped", () => {
+    const pending = `Form requested: ${request}`;
+    const clipped = clipDeskHistory(`${"word ".repeat(900)}\n${FORM_WEB_ASK}\n${pending}`);
+    assert.ok(clipped.length <= 2000);
+    assert.match(clipped, /Would you like me to search online/);
+    assert.match(clipped, new RegExp(pending.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
   });
 });

@@ -21,14 +21,16 @@ export type ReplyPiece = { text: string } | { label: string; href: string };
 
 export function assistantPieces(content: string): ReplyPiece[] {
   const pieces: ReplyPiece[] = [];
-  const re = /(?:Zoom join link:\s*)?(?:\[Join Zoom meeting\]\((https:\/\/[^)\s]+)\)|(https?:\/\/[\w.-]*zoom\.us\/j\/[^\s)]*))/gi;
+  const re = /(?:Zoom join link:\s*)?(?:\[Join Zoom meeting\]\((https:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>"')\]]+))/gi;
   let last = 0;
   let match: RegExpExecArray | null;
   while ((match = re.exec(content))) {
     const before = content.slice(last, match.index);
     if (before) pieces.push({ text: before });
-    const href = (match[1] || match[2] || "").replace(/[).,]+$/, "");
-    if (/^https:\/\/[\w.-]*zoom\.us\/j\//i.test(href)) pieces.push({ label: "Join Zoom meeting", href });
+    const href = (match[1] || match[2] || "").replace(/[).,;:]+$/g, "");
+    if (/^https?:\/\/[\w.-]*zoom\.us\/j\//i.test(href)) pieces.push({ label: "Join Zoom meeting", href });
+    else if (/^https:\/\//i.test(href)) pieces.push({ label: href, href });
+    else pieces.push({ text: match[0] });
     last = match.index + match[0].length;
   }
   const rest = content.slice(last);

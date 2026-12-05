@@ -3,7 +3,8 @@ import { CARDS, personalize } from "../catalog.ts";
 import { shownWebsite } from "../advisor-website.ts";
 import { assembleWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
-import { foundFormNote, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
+import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
+import { declinedSavedLink, formWebPrompt, inspectSavedFormPage, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
 import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { readConnectedPreview } from "../provider-read.ts";
 import { unpackEletter } from "../eletter.ts";
@@ -158,12 +159,14 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       }
     },
     async searchForms(query) {
+      if (asksExplicitWebFormSearch(query)) return searchOpenWeb(query);
       const sql = await getSql();
       const links = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`;
-      const matched = linksForFormRequest(links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })), query);
+      const saved = links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })).filter((link) => !declinedSavedLink(query, link.label));
+      const matched = linksForFormRequest(saved, query);
       if (matched.length > 1) return `Which saved page?\n${matched.map((link) => `- ${link.label}`).join("\n")}\nNothing was sent.`;
-      if (matched.length === 1) return foundFormNote(matched[0].label, matched[0].url, matched[0].label);
-      return searchOpenWeb(query);
+      if (matched.length === 1) return inspectSavedFormPage(query, matched[0]);
+      return formWebPrompt(query);
     },
     async listAppointments() {
       const listed = await listUpcomingMeetings(advisorId);
