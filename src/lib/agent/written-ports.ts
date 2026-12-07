@@ -7,7 +7,7 @@ import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
 import { declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, matchSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
 import { accessToken, listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
-import { unclearFormAsk } from "../desk-workflows.ts";
+import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
 import { unpackEletter } from "../eletter.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
@@ -174,6 +174,11 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         const found = notes.filter((note) => /Form file:/i.test(note));
         if (found.length === 1) return found[0];
         if (found.length > 1) return `${found.join("\n\n")}\nWhich of these files do you want? Nothing was saved or sent.`;
+        const terms = requestFormTerms(query);
+        const namedNotes = terms.length
+          ? notes.filter((note) => terms.every((term) => note.toLowerCase().includes(term)))
+          : [];
+        if (namedNotes.length) return namedNotes.join("\n\n");
         const blocked = notes.find((note) => /access failure|was not inspected|did not open/i.test(note));
         if (blocked) return blocked;
         const opened = notes.filter((note) => /Saved Useful Link:/i.test(note));

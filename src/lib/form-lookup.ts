@@ -59,7 +59,7 @@ export function isFormWebAgreement(text: string, lastAssistant: string) {
 export function formRequestText(userText: string, query: string) {
   const user = String(userText || "").replace(/\s+/g, " ").trim();
   const asked = String(query || "").replace(/\s+/g, " ").trim();
-  if (/\b(?:form|beneficiar|application)\b/i.test(user) && user.length > 12 && !/^(?:yes|yeah|yep|ok|okay)\b/i.test(user)) return user.slice(0, 180);
+  if (/\b(?:form|beneficiar|application|questionnaire)\b/i.test(user) && user.length > 12 && !/^(?:yes|yeah|yep|ok|okay)\b/i.test(user)) return user.slice(0, 180);
   return (asked || user).slice(0, 180);
 }
 

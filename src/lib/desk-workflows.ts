@@ -194,7 +194,7 @@ const INSURER_ALIASES: Array<{ phrase: string; needles: string[] }> = [
   { phrase: "assumption", needles: ["assumption"] },
   { phrase: "empire", needles: ["empire"] },
   { phrase: "ivari", needles: ["ivari"] },
-  { phrase: "bmo", needles: ["bmo"] },
+  { phrase: "bmo", needles: ["bmo insurance", "bmoinsurance", "bmo"] },
   { phrase: "rbc", needles: ["rbc insurance", "rbcinsurance", "rbc"] },
 ].sort((left, right) => right.phrase.length - left.phrase.length);
 
@@ -267,16 +267,52 @@ export function isAcceptanceFixture(label: string) {
   return /^acceptance\b/i.test(String(label || "").trim());
 }
 
-/** Prefer the saved page whose label is written in the request. Otherwise return every insurer match. */
-export function chooseSavedLink(links: SavedLink[], request: string) {
-  const matched = linksForInsurer(links, request);
-  if (matched.length <= 1) return matched;
+function linkHay(link: SavedLink) {
+  try {
+    return `${link.label} ${decodeURIComponent(link.url)}`.toLowerCase();
+  } catch {
+    return `${link.label} ${link.url}`.toLowerCase();
+  }
+}
+
+function linkFormHits(link: SavedLink, terms: string[]) {
+  const hay = linkHay(link);
+  return terms.filter((term) => termSeen(term, hay)).length;
+}
+
+function linkNamesOtherCompany(link: SavedLink, request: string) {
+  const company = requestedCompany(request);
+  if (!company) return false;
+  const hay = linkHay(link);
+  return INSURER_ALIASES.some((alias) => {
+    if (alias.phrase === company.phrase || alias.needles.some((needle) => company.needles.includes(needle))) return false;
+    return hayHasNeedle(hay, alias.phrase);
+  });
+}
+
+function preferNamedLabel(links: SavedLink[], request: string) {
+  if (links.length <= 1) return links;
   const folded = request.toLowerCase();
-  const named = matched.filter((link) => {
+  const named = links.filter((link) => {
     const label = link.label.trim().toLowerCase();
     return label.length > 3 && folded.includes(label);
   });
-  return named.length === 1 ? named : matched;
+  return named.length === 1 ? named : links;
+}
+
+/** Prefer the saved form named in the request over a generic forms page for the same company. */
+export function chooseSavedLink(links: SavedLink[], request: string) {
+  const matched = linksForInsurer(links, request);
+  const terms = requestFormTerms(request);
+  const extras = terms.length
+    ? links.filter((link) => !matched.includes(link) && linkFormHits(link, terms) === terms.length && !linkNamesOtherCompany(link, request))
+    : [];
+  const pool = [...matched, ...extras];
+  if (terms.length && pool.length) {
+    const best = Math.max(...pool.map((link) => linkFormHits(link, terms)));
+    if (best > 0) return preferNamedLabel(pool.filter((link) => linkFormHits(link, terms) === best), request);
+  }
+  return preferNamedLabel(matched, request);
 }
 
 /** The live insurer page, without the labelled Acceptance fixture. */

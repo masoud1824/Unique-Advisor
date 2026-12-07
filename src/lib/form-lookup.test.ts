@@ -98,6 +98,13 @@ describe("useful links before the web", () => {
     const assumption = "i need change of beneficiary form from assumption life";
     assert.deepEqual(matchSavedFormLinks([{ label: "Assumption Life", url: "https://www.assumption.ca/en/advisor-corner" }], assumption).map((link) => link.label), ["Assumption Life"]);
     assert.deepEqual(matchSavedFormLinks([{ label: "Assomption Vie", url: "https://www.assomption.ca/en/advisor-corner" }], assumption).map((link) => link.label), ["Assomption Vie"]);
+    const aviation = "want an aviation questionnaire from BMO";
+    const bmoPage = { label: "BMO Forms", url: "https://www.bmo.com/en-ca/main/insurance-advisors/forms-and-materials/" };
+    const bmoAviation = { label: "Aviation Questionnaire", url: "https://www.bmoinsurance.com/advisor/forms/aviation-questionnaire.pdf" };
+    const otherAviation = { label: "Equitable Aviation Questionnaire", url: "https://advisor.equitable.ca/forms/aviation-questionnaire.pdf" };
+    assert.deepEqual(matchSavedFormLinks([bmoPage, bmoAviation, otherAviation], aviation).map((link) => link.label), ["Aviation Questionnaire"]);
+    assert.deepEqual(matchSavedFormLinks([bmoPage, { label: "Aviation Questionnaire", url: "https://files.example/aviation-questionnaire.pdf" }, otherAviation], aviation).map((link) => link.label), ["Aviation Questionnaire"]);
+    assert.equal(formRequestText(aviation, "BMO forms"), aviation);
     let opened = false;
     const refused = await inspectSavedFormPage(rbc, libraries[0], (async () => {
       opened = true;
