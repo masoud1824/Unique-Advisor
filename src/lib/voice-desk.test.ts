@@ -147,6 +147,7 @@ describe("spoken reply playback", () => {
 
   it("speaks a short hello and a blocked action, and keeps the clip when playback is not heard", async () => {
     assert.match(spokenBrief("Hello.", "Hello. Please say hello back."), /^Hello/);
+    assert.match(spokenBrief("The card is shown for Avery Sample. Nothing was sent.\n\nSend now?", "send a birthday card"), /Send now\?/);
     const found = "Form file: https://www.empire.ca/docs/pdf/form.pdf\nWould you like me to save this form in Dropbox?";
     assert.equal(spokenBrief(found, "yes"), "Here is the form I found. Click on the link to download it. Do you want me to save it in a client file in Dropbox?");
     assert.doesNotMatch(spokenBrief(found, "yes"), /https:|empire\.ca/);

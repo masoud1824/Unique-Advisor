@@ -43,6 +43,12 @@ export function wantsReadAloud(text: string) {
 
 /** A short line for the speaker. The full draft stays on screen unless reading aloud was requested. */
 export function spokenBrief(reply: string, request = "") {
+  const line = spokenBriefLine(reply, request);
+  if (/send now\?/i.test(reply) && line && !/send now\?/i.test(line)) return `${line} Send now?`;
+  return line;
+}
+
+function spokenBriefLine(reply: string, request = "") {
   const formLine = formSpeechLine(reply);
   if (formLine) return formLine;
   const spoken = spokenReply(String(reply || ""));

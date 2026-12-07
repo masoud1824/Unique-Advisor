@@ -1,6 +1,6 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
-import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
+import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
   isNewsletterArticleRevision,
@@ -502,6 +502,63 @@ export function sendNotAuthorized(userText: string) {
   if (/\byes\b/i.test(text) && !/\byes\b/i.test(unquoted)) return "A quoted yes does not approve sending. Nothing was sent.";
   if (/\b(?:edit|change|rewrite|shorter|shorten|newsletter|calendar|search|draft|remove)\b/i.test(unquoted)) return "This message does not approve the pending action. Nothing was sent.";
   return "";
+}
+
+/** A request to send a card, not a preview the advisor said not to send. */
+export function asksToSendShownCard(userText: string) {
+  const text = String(userText || "");
+  if (!text.trim() || sendNotAuthorized(text)) return false;
+  return /\bsend\b/i.test(text) && /\bcards?\b/i.test(text);
+}
+
+function bareDeskChoice(text: string) {
+  return tidyHeard(text).replace(/[.!]+$/g, "").trim();
+}
+
+/** Yes, No, or Schedule only while the last reply asked “Send now?”. A new card request is not a yes. */
+export function cardSendChoice(userText: string, lastAssistant: string): "" | "yes" | "no" | "schedule" {
+  if (!/send now\?/i.test(String(lastAssistant || ""))) return "";
+  const tidy = bareDeskChoice(userText);
+  if (/^(?:yes|yeah|yep)$/i.test(tidy)) return "yes";
+  if (/^(?:no|nope|nah)$/i.test(tidy)) return "no";
+  if (/^schedule$/i.test(tidy)) return "schedule";
+  return "";
+}
+
+export function cardSendChoiceReply(choice: "yes" | "no" | "schedule") {
+  if (choice === "no") return "I will not send that card. Nothing was sent.";
+  if (choice === "schedule") return "When should I send it? Name the day and time. Nothing was sent.";
+  if (outboundBlocked()) return OUTBOUND_BLOCKED;
+  return "That card is not approved to send from this desk. Nothing was sent.";
+}
+
+/** Answers the send question before the model can claim the card went out. */
+export function writtenCardSendReply(text: string, history: Array<{ role?: string; content?: string }> = []) {
+  const last = [...history].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  const choice = cardSendChoice(text, last);
+  if (choice) return cardSendChoiceReply(choice);
+  if (!/when should i send it\?/i.test(last)) return "";
+  const tidy = bareDeskChoice(text);
+  if (/^(?:no|nope|nah|cancel|stop)$/i.test(tidy)) return "I will not send that card. Nothing was sent.";
+  if (!tidy || tidy.length > 160) return "";
+  if (!/\b(?:am|pm|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|tonight|morning|afternoon|evening)\b|\d/i.test(tidy)) return "";
+  return outboundBlocked()
+    ? `That time is noted. ${OUTBOUND_BLOCKED}`
+    : "That time is noted. The card was not scheduled. Nothing was sent.";
+}
+
+export function withSendNowAsk(userText: string, reply: string, previews: Array<{ kind?: string; summary?: string }> = []) {
+  if (!asksToSendShownCard(userText) || /send now\?/i.test(reply)) return reply;
+  const ready = previews.some((item) => {
+    if (item.kind !== "card-preview") return false;
+    const summary = String(item.summary || "");
+    if (/no recipient yet/i.test(summary)) return false;
+    const who = summary.split("·")[1]?.trim() || "";
+    return who.length > 1;
+  });
+  if (!ready) return reply;
+  const body = String(reply || "").trim();
+  return body ? `${body}\n\nSend now?` : "Send now?";
 }
 
 /** Rewrite the open draft without adding or dropping a section. */
@@ -1199,6 +1256,22 @@ export async function runWrittenDesk(input: {
   model?: string;
 }): Promise<WrittenResult> {
   const requestedModel = input.model || configuredModelId();
+  const held = writtenCardSendReply(input.text, input.history || []);
+  if (held) {
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: held,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const transport = modelTransportOpen();
   const empty = (reply: string, calledModel: boolean): WrittenResult => ({
     ok: false,
@@ -1269,11 +1342,12 @@ export async function runWrittenDesk(input: {
   const requestIds: string[] = [];
   let didAuthorizedSearch = false;
   const replyFrom = (message: string) => {
+    const finish = (text: string) => withSendNowAsk(input.text, text, previews);
     if (agreedPending) {
       const searched = searchBodies.find((text) => /Provenance:|access failure|was not searched|did not open|Web search is not connected|No form URL was invented|public search/i.test(text)) || "";
-      if (searched) return withDropboxSaveAsk(shownReply(searched, previews));
+      if (searched) return finish(withDropboxSaveAsk(shownReply(searched, previews)));
     }
-    return withDropboxSaveAsk(withPendingForm(withSearchUrls(shownReply(message, previews), searchBodies), searchBodies));
+    return finish(withDropboxSaveAsk(withPendingForm(withSearchUrls(shownReply(message, previews), searchBodies), searchBodies)));
   };
   const ensureAuthorizedSearch = async () => {
     if (!agreedPending || didAuthorizedSearch) return;

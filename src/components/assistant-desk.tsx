@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { approveAssistantAction, approveAssistantDraft, askAssistant, deleteAssistantChat, discardAssistantAction, discardAssistantDraft, listAssistantActions, listAssistantDrafts, listAssistantMessages, runMorningCheck, saveAssistantRules, speakAssistant, startAssistantChat, transcribeAssistant, warmAssistantVoice } from "@/lib/assistant.functions";
 import { assistantPieces } from "@/lib/assistant-reply";
-import { isEcho, playStoredReply, playableReplyLine, prepareDeskCommand, preferredBrowserVoice, repeatsRequest, shouldBargeIn, shouldCaptureSpeech, spokenBrief, transcriptHold, voiceAudible, type ClipPlay } from "@/lib/voice-desk";
+import { BROWSER_VOICE_FALLBACK, isEcho, playStoredReply, playableReplyLine, prepareDeskCommand, preferredBrowserVoice, repeatsRequest, shouldBargeIn, shouldCaptureSpeech, spokenBrief, transcriptHold, voiceAudible, type ClipPlay } from "@/lib/voice-desk";
 import { applyChosenName, isHearingCheck, resolveSpokenContact, spokenNameOptions, type SpokenMatch } from "@/lib/contact-match";
 import { assistantQuestions, isOnboardingDemo, openQuestions, questionAnswer, questionKey, showUnclearChoice } from "@/lib/advisor-intent";
 import { shouldReplacePreview } from "@/lib/delivery-audience";
@@ -238,7 +238,7 @@ function playerElement() {
   return sharedAudio;
 }
 
-/** iOS only plays later clips on an element that already played during a tap. The unlock clip is a blob, not a data URL. */
+/** Play a silent clip during the tap so a later reply can use the same element. This is not limited to one phone. The unlock clip is a blob, not a data URL. */
 export function primeAdvisorAudio() {
   if (audioPrimed || typeof window === "undefined") return;
   const audio = playerElement();
@@ -405,14 +405,12 @@ function invalidatePlayback() {
   browserSpeechGen += 1;
   window.clearTimeout(listenTimer);
   window.clearTimeout(voicePauseTimer);
-  const audio = spokenAudio;
+  const audio = spokenAudio || sharedAudio;
   spokenAudio = null;
   if (audio) {
     audio.onended = null;
     audio.onerror = null;
     try { audio.pause(); } catch { /* already stopped */ }
-    try { audio.src = ""; } catch { /* already released */ }
-    audioPrimed = false;
   }
   try { window.speechSynthesis?.cancel(); } catch { /* no browser voice */ }
   advisorSpeaking = false;
@@ -1258,8 +1256,15 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       setShowNewsletter(history.rules.showNewsletter !== false);
       const lastAssistant = [...history.messages].reverse().find((turn) => turn.role === "assistant" && String(turn.content || "").trim());
       const restored = lastAssistant ? playableReplyLine(lastAssistant.content) : "";
-      if (restored) setPlayableLine(restored);
+      if (restored) {
+        setPlayableLine(restored);
+        setReplayReady(true);
+      }
       const lastLine = [...history.messages].reverse().find((turn) => turn.role === "assistant")?.content || "";
+      if (/send now\?/i.test(lastLine)) {
+        setChoiceNote("");
+        setChoices(["Yes", "No", "Schedule"]);
+      }
       if (!/just to confirm:/i.test(lastLine)) {
         const morning = await runMorningCheck({ data: { slug: desk.slug, code, chatId: history.chatId } });
         if (token !== request.current) return;
@@ -1369,6 +1374,63 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       if (result.spoke) setError("");
     } finally {
       if (mine === playbackToken.current) setPlayingReply(false);
+    }
+  }
+
+  function playReplyNow() {
+    primeAdvisorAudio();
+    const line = (playableLine || lastSpokenLine).replace(/\s+/g, " ").trim();
+    if (!line || playingReply) return;
+    const synth = typeof window !== "undefined" ? window.speechSynthesis : undefined;
+    if (!synth || typeof SpeechSynthesisUtterance === "undefined") {
+      void replaySpoken();
+      return;
+    }
+    try { synth.cancel(); } catch { /* none playing */ }
+    const utterance = new SpeechSynthesisUtterance(line.slice(0, 500));
+    utterance.lang = "en-US";
+    const voices = synth.getVoices();
+    const chosen = preferredBrowserVoice(voices.map((voice) => ({ lang: voice.lang, name: voice.name })));
+    if (chosen) {
+      const match = voices.find((voice) => voice.lang === chosen.lang && voice.name === chosen.name);
+      if (match) utterance.voice = match;
+    }
+    let started = false;
+    const giveUp = window.setTimeout(() => {
+      if (started) return;
+      setPlayingReply(false);
+      markAdvisorSpeaking(false);
+      void replaySpoken();
+    }, 900);
+    utterance.onstart = () => {
+      started = true;
+      window.clearTimeout(giveUp);
+      setPlayingReply(true);
+      setPlaybackNote("");
+      markAdvisorSpeaking(true);
+    };
+    utterance.onend = () => {
+      window.clearTimeout(giveUp);
+      setPlayingReply(false);
+      markAdvisorSpeaking(false);
+      if (started) setPlaybackNote(BROWSER_VOICE_FALLBACK);
+    };
+    utterance.onerror = () => {
+      window.clearTimeout(giveUp);
+      if (started) return;
+      setPlayingReply(false);
+      markAdvisorSpeaking(false);
+      void replaySpoken();
+    };
+    try {
+      synth.resume();
+      synth.speak(utterance);
+      setPlayingReply(true);
+      setReplayReady(true);
+    } catch {
+      window.clearTimeout(giveUp);
+      setPlayingReply(false);
+      void replaySpoken();
     }
   }
 
@@ -1735,11 +1797,16 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
             window.dispatchEvent(new CustomEvent("ua-active-draft", { detail: { kind: "newsletter", id: unique[0] } }));
           }
         }
+        const sendNow = /send now\?/i.test(result.reply);
         const bookingAsk = /shall i book it\?/i.test(result.reply);
         const cardAsk = /just to confirm:/i.test(result.reply);
         const repeated = showUnclearChoice(content, lastQuestion.current, result.reply);
         const asked = assistantQuestions(reply).some((item) => item.asks);
-        if (asked) {
+        if (sendNow) {
+          lastQuestion.current = result.reply;
+          setChoiceNote("");
+          setChoices(["Yes", "No", "Schedule"]);
+        } else if (asked) {
           lastQuestion.current = result.reply;
           setChoices([]);
           setChoiceNote("");
@@ -2229,7 +2296,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
                               setChoiceNote("");
                               void ask(line);
                             }} />
-                          ) : item.open && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => {
+                          ) : item.open && !/send now\?/i.test(item.text) && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => {
                             const key = questionKey(item.text);
                             setAnsweredQuestions((current) => current.includes(key) ? current : [...current, key]);
                             setChoices([]);
@@ -2318,6 +2385,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
                       void ask(line);
                     }}>{choice}</button>
                   ))}
+                  {(transcriptChoice.current || nameChoice.current) && <>
                   <input
                     value={correction}
                     onChange={(event) => setCorrection(event.target.value)}
@@ -2375,6 +2443,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
                     setText(line);
                     void ask(line);
                   }}>{transcriptChoice.current ? "Use this transcript" : "Use this name"}</button>
+                  </>}
                 </div>
               )}
               {pageCue && <p className="text-sm" style={{ color: "#5a6a7a" }}>Opened from {pageCue}.</p>}
@@ -2405,6 +2474,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
               <div className="ua-command-row">
                 <span className="text-sm font-extrabold" style={{ color: "#0f4c81" }}>Grok 4.7</span>
                 <button type="submit" className="ua-btn ua-ask" data-ask disabled={busy}>{busy ? "Thinking…" : "Ask"}</button>
+                {(replayReady || playableLine) && <button type="button" className="ua-btn-line" data-play-reply style={{ padding: "8px 12px" }} disabled={playingReply || busy} onClick={() => playReplyNow()}>{playingReply ? "Speaking…" : "Play reply"}</button>}
                 <button type="button" className="ua-btn-line" style={{ padding: "8px 12px" }} disabled={busy} onClick={() => void ask("List who has not been contacted for a long time, whose yearly KYC is due, and any upsell or cross-sell opportunities.")}>Review clients</button>
               </div>
             </form>

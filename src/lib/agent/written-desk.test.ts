@@ -23,6 +23,10 @@ import {
   runWrittenDesk,
   narrowedFormQuery,
   sendNotAuthorized,
+  asksToSendShownCard,
+  cardSendChoice,
+  cardSendChoiceReply,
+  withSendNowAsk,
   startsWrittenNewsletter,
   withRequestedSignature,
   writtenDeskBypass,
@@ -356,6 +360,7 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.match(result.reply, /Avery Sample/);
       assert.match(result.reply, /Nothing was sent/);
       assert.doesNotMatch(result.reply, /\bI sent the card\b/);
+      assert.doesNotMatch(result.reply, /Send now\?/);
       assert.equal(result.actions[0]?.kind, "card-preview");
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
@@ -420,6 +425,7 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.match(oneCall.actions[1]?.previewHtml || "", /\/cards\/thankyou\.jpg/);
       assert.match(oneCall.reply, /Riley Sample/);
       assert.match(oneCall.reply, /Nothing was sent/);
+      assert.doesNotMatch(oneCall.reply, /Send now\?/);
       assert.equal(oneCall.actions.filter((item) => item.kind === "card-preview").length, 2);
       let round = 0;
       const twoCalls = await runWrittenDesk({
@@ -451,6 +457,81 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.equal(twoCalls.actions.length, 2);
       assert.match(twoCalls.actions.map((item) => item.summary).join("\n"), /Avery Sample/);
       assert.match(twoCalls.actions.map((item) => item.summary).join("\n"), /Riley Sample/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("asks send now for a card the advisor asked to send, and does not send on yes", async () => {
+    assert.equal(asksToSendShownCard("send a happy birthday card to Masoud Zangeneh"), true);
+    assert.equal(asksToSendShownCard("Show Birthday Wishes for Avery Sample. Do not send it."), false);
+    assert.equal(cardSendChoice("Yes", "Shown for Avery Sample.\n\nSend now?"), "yes");
+    assert.equal(cardSendChoice("No", "Shown for Avery Sample.\n\nSend now?"), "no");
+    assert.equal(cardSendChoice("Schedule", "Shown for Avery Sample.\n\nSend now?"), "schedule");
+    assert.equal(cardSendChoice("send a happy birthday card to Masoud Zangeneh", "Shown for Avery Sample.\n\nSend now?"), "");
+    assert.equal(withSendNowAsk("Show the card. Do not send.", "Shown. Nothing was sent.", [{ kind: "card-preview", summary: "Birthday Wishes · Avery Sample · not for sending" }]), "Shown. Nothing was sent.");
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const answer = (payload: unknown) => new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+    const deskSource = readFileSync(new URL("../../components/assistant-desk.tsx", import.meta.url), "utf8");
+    assert.match(deskSource, /data-play-reply/);
+    assert.match(deskSource, /\["Yes", "No", "Schedule"\]/);
+    try {
+      let step = 0;
+      const shown = await runWrittenDesk({
+        text: "send a birthday card to Avery Sample",
+        ports: ports(null),
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return answer({
+              id: "req-card",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 10, completion_tokens: 4 },
+              choices: [{ message: { content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "preview_card", arguments: JSON.stringify({ cardTitle: "Birthday Wishes", recipient: "Avery Sample" }) } }] } }],
+            });
+          }
+          return answer({
+            id: "req-final",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 8, completion_tokens: 4 },
+            choices: [{ message: { content: "The Birthday Wishes card is shown for Avery Sample. I sent the card." } }],
+          });
+        },
+      });
+      assert.match(shown.reply, /Avery Sample/);
+      assert.match(shown.reply, /Nothing was sent/);
+      assert.match(shown.reply, /Send now\?/);
+      assert.doesNotMatch(shown.reply, /\bI sent the card\b/);
+      assert.equal(shown.actions[0]?.kind, "card-preview");
+      const history = [{ role: "assistant", content: shown.reply }];
+      const blockedModel = async () => {
+        throw new Error("the model must not run");
+      };
+      const no = await runWrittenDesk({ text: "No", history, ports: ports(null), apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      const schedule = await runWrittenDesk({ text: "Schedule", history, ports: ports(null), apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      const yes = await runWrittenDesk({ text: "Yes", history, ports: ports(null), apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.equal(no.reply, "I will not send that card. Nothing was sent.");
+      assert.equal(no.calledModel, false);
+      assert.equal(schedule.reply, "When should I send it? Name the day and time. Nothing was sent.");
+      assert.equal(yes.reply, cardSendChoiceReply("yes"));
+      assert.match(yes.reply, /Nothing was sent/);
+      assert.doesNotMatch(yes.reply, /\bI sent\b/);
+      const later = await runWrittenDesk({
+        text: "tomorrow at 10 AM",
+        history: [{ role: "assistant", content: schedule.reply }],
+        ports: ports(null),
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: blockedModel,
+      });
+      assert.equal(later.calledModel, false);
+      assert.match(later.reply, /That time is noted/);
+      assert.match(later.reply, /Nothing was sent/);
+      assert.doesNotMatch(later.reply, /\bI sent\b/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
