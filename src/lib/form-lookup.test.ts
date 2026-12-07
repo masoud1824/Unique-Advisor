@@ -95,6 +95,9 @@ describe("useful links before the web", () => {
     assert.deepEqual(matchSavedFormLinks(libraries, "change of beneficiary form from Sun Life"), []);
     assert.deepEqual(matchSavedFormLinks(libraries, "change of beneficiary form from Wawanesa"), []);
     assert.deepEqual(matchSavedFormLinks(libraries, "get an Equitable Life beneficiary form").map((link) => link.label), ["Equitable Life Forms"]);
+    const assumption = "i need change of beneficiary form from assumption life";
+    assert.deepEqual(matchSavedFormLinks([{ label: "Assumption Life", url: "https://www.assumption.ca/en/advisor-corner" }], assumption).map((link) => link.label), ["Assumption Life"]);
+    assert.deepEqual(matchSavedFormLinks([{ label: "Assomption Vie", url: "https://www.assomption.ca/en/advisor-corner" }], assumption).map((link) => link.label), ["Assomption Vie"]);
     let opened = false;
     const refused = await inspectSavedFormPage(rbc, libraries[0], (async () => {
       opened = true;
@@ -357,9 +360,14 @@ describe("saved page before the authorized search", () => {
     const html = `<a href="https://www.manulife.com/ca/en/personal/support/find-a-form">Find a form</a>`;
     const note = await inspectSavedFormPage(request, link, (async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch, lookup);
     assert.match(note, /saved page was opened/);
+    assert.match(note, /Manulife forms/);
     assert.match(note, /does not list the requested form/);
     assert.match(note, /Would you like me to search online/);
     assert.match(note, new RegExp(`Form requested: ${request}`));
+    assert.doesNotMatch(note, /could not find this form in Useful Links/);
+    const keptLink = withPendingForm("I checked.", [note]);
+    assert.match(keptLink, /Saved Useful Link: Manulife forms/);
+    assert.doesNotMatch(keptLink, /could not find this form in Useful Links/);
   });
 
   it("returns the form listed on the saved page and does not start a web search", async () => {

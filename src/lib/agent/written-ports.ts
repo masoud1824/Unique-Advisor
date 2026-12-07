@@ -176,6 +176,8 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         if (found.length > 1) return `${found.join("\n\n")}\nWhich of these files do you want? Nothing was saved or sent.`;
         const blocked = notes.find((note) => /access failure|was not inspected|did not open/i.test(note));
         if (blocked) return blocked;
+        const opened = notes.filter((note) => /Saved Useful Link:/i.test(note));
+        if (opened.length) return opened.join("\n\n");
         return formWebPrompt(query);
       }
       if (matched.length === 1) return inspectSavedFormPage(query, matched[0]);

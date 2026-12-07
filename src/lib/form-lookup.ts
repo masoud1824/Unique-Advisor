@@ -409,7 +409,7 @@ const PROVIDER_SITES = [
   { name: /\bsun life\b/i, hosts: ["sunlife.com", "sunlife.ca"] },
   { name: /\b(?:industrial alliance|ia financial|iag)\b/i, hosts: ["ia.ca"] },
   { name: /\bequitable\b/i, hosts: ["equitable.ca"] },
-  { name: /\bassumption\b/i, hosts: ["assumption.ca"] },
+  { name: /\bass(?:u|o)mption(?:\s+life)?\b/i, hosts: ["assumption.ca", "assomption.ca"] },
   { name: /\bempire life\b/i, hosts: ["empire.ca"] },
   { name: /\brbc(?:\s+(?:life|insurance))?\b/i, hosts: ["rbcinsurance.com"] },
   { name: /\bdesjardins\b/i, hosts: ["desjardins.com"] },
@@ -579,8 +579,11 @@ export function withPendingForm(reply: string, toolTexts: string[]) {
   const source = toolTexts.find((text) => pendingFormRequest(text));
   const pending = source ? pendingFormRequest(source) : "";
   if (!pending) return reply;
+  const saved = toolTexts.find((text) => /Saved Useful Link:/i.test(text));
   let next = reply.trim();
-  if (!next.includes(FORM_WEB_ASK)) next = [next, FORM_WEB_ASK].filter(Boolean).join("\n");
+  if (saved && !/Saved Useful Link:/i.test(next)) next = [saved.trim(), next].filter(Boolean).join("\n");
+  if (saved) next = next.replaceAll(FORM_WEB_ASK, "Would you like me to search online?");
+  if (!saved && !next.includes(FORM_WEB_ASK)) next = [next, FORM_WEB_ASK].filter(Boolean).join("\n");
   if (!next.includes(`Form requested: ${pending}`)) next = `${next}\nForm requested: ${pending}`;
   return next;
 }
@@ -589,12 +592,13 @@ export function withPendingForm(reply: string, toolTexts: string[]) {
 export async function inspectSavedFormPage(request: string, link: SavedLink, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses) {
   const pending = formRequestText(request, request);
   const ask = `${FORM_WEB_ASK}\nForm requested: ${pending}`;
+  const pageAsk = `Would you like me to search online?\nForm requested: ${pending}`;
   const closed = "Nothing was filled, saved, uploaded, or sent.";
   if (!savedLinkMatchesRequest(request, link)) return [ask, closed].join("\n");
   const read = await readApprovedUsefulLink(link.url, fetchImpl, lookupHost);
   if (!read.ok) {
     const access = "access" in read ? read.access : "The page did not open.";
-    return [`Saved Useful Link: ${link.label}`, link.url, `${access} The saved page was not inspected. This is an access failure, not a missing form. I did not search online.`, ask, closed].join("\n");
+    return [`Saved Useful Link: ${link.label}`, link.url, `${access} The saved page was not inspected. This is an access failure, not a missing form. I did not search online.`, pageAsk, closed].join("\n");
   }
   if (/\.pdf(?:$|\?)/i.test(read.finalUrl)) {
     return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `Form file: ${read.finalUrl}`, "The saved file was opened. This is a stored Useful Link, not a new web search. The file was not marked a newly verified official form.", closed].join("\n"));
@@ -615,7 +619,7 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
     const shown = (files.length ? files : choice.forms).slice(0, 6);
     return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "I am not sure which form you want. Which of these is it?", ...shown.map((form) => `${form.title}\n${form.href}`), "Name the form if none of these is it. Nothing was saved or sent."].join("\n");
   }
-  return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form. It has no PDF or direct file link.", ask, closed].join("\n");
+  return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form. It has no PDF or direct file link.", pageAsk, closed].join("\n");
 }
 
 export function anchorsOnPage(html: string, pageUrl: string) {

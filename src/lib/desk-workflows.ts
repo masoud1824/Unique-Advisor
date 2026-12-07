@@ -201,21 +201,31 @@ const INSURER_ALIASES: Array<{ phrase: string; needles: string[] }> = [
 const GENERIC_COMPANY_WORDS = new Set(["life", "insurance", "financial", "assurance", "company", "mutual", "group", "the", "and"]);
 const FROM_STOP = new Set(["form", "forms", "useful", "link", "links", "page", "library", "saved", "and", "then", "with", "please", "the", "a", "an"]);
 
+function foldCompany(value: string) {
+  return String(value || "")
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[\u00ad\u200b-\u200d\ufeff]/g, "")
+    .replace(/assomption/g, "assumption");
+}
+
 function hayHasNeedle(haystack: string, needle: string) {
-  const hay = haystack.toLowerCase();
-  const escaped = needle.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const hay = foldCompany(haystack);
+  const escaped = foldCompany(needle).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!escaped) return false;
   if (new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`).test(hay)) return true;
-  const compact = needle.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const compact = escaped.replace(/[^a-z0-9]+/g, "");
   return compact.length >= 6 && hay.includes(compact);
 }
 
 function insurerMatch(text: string) {
-  const folded = String(text || "").toLowerCase();
+  const folded = foldCompany(text);
   return INSURER_ALIASES.find((alias) => new RegExp(`\\b${alias.phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(folded)) || null;
 }
 
 function fromClause(request: string) {
-  const match = String(request || "").toLowerCase().match(/\bfrom\s+([a-z0-9]+(?:[ '&-][a-z0-9]+){0,5})/);
+  const match = foldCompany(request).match(/\bfrom\s+([a-z0-9]+(?:[ '&-][a-z0-9]+){0,5})/);
   if (!match) return "";
   const words: string[] = [];
   for (const word of match[1].split(/[^a-z0-9]+/).filter(Boolean)) {

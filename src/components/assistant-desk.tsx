@@ -210,6 +210,52 @@ let voicePauseTimer = 0;
 let latestDraft = "";
 let speechGeneration = 0;
 let playQueue: Promise<void> = Promise.resolve();
+let sharedAudio: HTMLAudioElement | null = null;
+let audioPrimed = false;
+let currentClipUrl = "";
+
+function clipObjectUrl(base64: string, mime: string) {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return URL.createObjectURL(new Blob([bytes], { type: mime || "audio/mpeg" }));
+}
+
+function playerElement() {
+  if (typeof document === "undefined") return new Audio();
+  if (!sharedAudio) {
+    const audio = document.createElement("audio");
+    audio.setAttribute("playsinline", "true");
+    audio.setAttribute("webkit-playsinline", "true");
+    audio.preload = "auto";
+    audio.setAttribute("aria-hidden", "true");
+    audio.style.display = "none";
+    (document.body || document.documentElement).appendChild(audio);
+    sharedAudio = audio;
+  }
+  sharedAudio.playsInline = true;
+  return sharedAudio;
+}
+
+/** iOS only plays later clips on an element that already played during a tap. A data URL is not used. */
+export function primeAdvisorAudio() {
+  if (audioPrimed || typeof window === "undefined") return;
+  const audio = playerElement();
+  const silent = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+  audioPrimed = true;
+  audio.src = silent;
+  const played = audio.play();
+  const finish = () => {
+    if (audio.src === silent) audio.pause();
+  };
+  if (played && typeof played.then === "function") played.then(finish).catch(() => { audioPrimed = false; });
+}
+
+if (typeof window !== "undefined") {
+  const prime = () => primeAdvisorAudio();
+  window.addEventListener("pointerdown", prime, { capture: true, passive: true });
+  window.addEventListener("touchend", prime, { capture: true, passive: true });
+}
 let clipsPlaying = 0;
 let playbackGeneration = 0;
 let lastSpokenLine = "";
@@ -425,8 +471,20 @@ export function playVoiceClip(base64: string, mime = "audio/mpeg", onStart?: () 
       resolve({ started: false, dropped: true, blocked: false });
       return;
     }
-    const audio = new Audio(`data:${mime};base64,${base64}`);
+    primeAdvisorAudio();
+    const audio = playerElement();
+    let url = "";
+    try {
+      url = clipObjectUrl(base64, mime);
+    } catch {
+      resolve({ started: false, dropped: false, blocked: true });
+      return;
+    }
+    if (currentClipUrl && currentClipUrl !== url) URL.revokeObjectURL(currentClipUrl);
+    currentClipUrl = url;
     spokenAudio = audio;
+    audio.playsInline = true;
+    audio.src = url;
     clipsPlaying += 1;
     let settled = false;
     let started = false;
@@ -439,8 +497,9 @@ export function playVoiceClip(base64: string, mime = "audio/mpeg", onStart?: () 
       clipsPlaying = Math.max(0, clipsPlaying - 1);
       if (spokenAudio === audio) spokenAudio = null;
       try { audio.pause(); } catch { /* already stopped */ }
-      if (!result.started) {
-        try { audio.src = ""; } catch { /* already released */ }
+      if (currentClipUrl === url) {
+        URL.revokeObjectURL(url);
+        currentClipUrl = "";
       }
       if (clipsPlaying === 0 && !result.started) advisorSpeaking = false;
       if (clipsPlaying === 0 && owner === playbackGeneration && result.started && !result.dropped) {
@@ -452,7 +511,6 @@ export function playVoiceClip(base64: string, mime = "audio/mpeg", onStart?: () 
     const startTimer = window.setTimeout(() => {
       if (started) return;
       try { audio.pause(); } catch { /* not playing */ }
-      try { audio.src = ""; } catch { /* already released */ }
       finish({ started: false, dropped: false, blocked: true });
     }, 6000);
     const endTimer = window.setTimeout(() => {
@@ -465,7 +523,6 @@ export function playVoiceClip(base64: string, mime = "audio/mpeg", onStart?: () 
     audio.play().then(() => {
       if (settled || dropAudio || owner !== playbackGeneration || spokenAudio !== audio) {
         try { audio.pause(); } catch { /* interrupted */ }
-        try { audio.src = ""; } catch { /* already released */ }
         if (!settled) finish({ started: false, dropped: true, blocked: false });
         return;
       }
@@ -508,7 +565,6 @@ export function speakInBrowser(line: string, onStart?: () => void, owner = playb
       voices = speech.getVoices();
     }
     if (generation !== browserSpeechGen || owner !== playbackGeneration) return { started: false, dropped: true, blocked: false };
-    if (speech.speaking || speech.pending) speech.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = "en-US";
     const chosen = preferredBrowserVoice(voices.map((voice) => ({ lang: voice.lang, name: voice.name })));
@@ -519,11 +575,17 @@ export function speakInBrowser(line: string, onStart?: () => void, owner = playb
     return new Promise<ClipPlay>((resolve) => {
       let settled = false;
       let started = false;
+      const keepAlive = window.setInterval(() => {
+        try {
+          if (speech.paused) speech.resume();
+        } catch { /* already running */ }
+      }, 4000);
       const finish = (result: ClipPlay) => {
         if (settled) return;
         settled = true;
         window.clearTimeout(startTimer);
         window.clearTimeout(endTimer);
+        window.clearInterval(keepAlive);
         resolve(result);
       };
       const startTimer = window.setTimeout(() => {
@@ -555,8 +617,18 @@ export function speakInBrowser(line: string, onStart?: () => void, owner = playb
         if (reason === "interrupted" || reason === "canceled" || generation !== browserSpeechGen) finish({ started, dropped: true, blocked: false });
         else finish({ started: false, dropped: false, blocked: true });
       };
-      try { speech.resume(); } catch { /* already running */ }
-      speech.speak(utterance);
+      const startSpeech = () => {
+        if (generation !== browserSpeechGen || owner !== playbackGeneration) {
+          finish({ started: false, dropped: true, blocked: false });
+          return;
+        }
+        try { speech.resume(); } catch { /* already running */ }
+        speech.speak(utterance);
+      };
+      if (speech.speaking || speech.pending) {
+        try { speech.cancel(); } catch { /* already clear */ }
+        window.setTimeout(startSpeech, 80);
+      } else startSpeech();
     });
   })();
 }
