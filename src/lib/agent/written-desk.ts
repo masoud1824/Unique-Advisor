@@ -4,8 +4,13 @@ import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from
 import {
   asksNewsletterDesigns,
   isNewsletterArticleRevision,
+  isNewsletterAsk,
   matchCardByName,
   cardLabelKey,
+  newsletterArticle,
+  newsletterRecipients,
+  newsletterTitle,
+  newsletterTopics,
   tidyHeard,
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
@@ -588,6 +593,28 @@ export function startsWrittenNewsletter(text: string) {
     return /\b(?:create|write|prepare|start|draft|build)\b/i.test(tidy);
   }
   return /\b(?:create|write|prepare|start|draft|make|build)\b/i.test(tidy);
+}
+
+/** The newsletter to put on screen. Sending is not required, and a missing mailbox does not hide it. */
+export function writtenNewsletterRequest(text: string): { title: string; sections: Array<{ title: string; body: string }>; recipient: string } | null {
+  if (!isNewsletterAsk(text) || isNewsletterArticleRevision(text) || restylesOpenNewsletter(text) || editsDraftWording(text)) return null;
+  let topics = newsletterTopics(text);
+  if (!topics.length) {
+    const named = tidyHeard(text).match(/\b(?:send|email|mail|create|write|prepare|draft|make|build)\s+(?:me\s+)?(?:a|an|the|my|short|brief|new)?\s*(.+?)\s+newsletters?\b/i);
+    const topic = String(named?.[1] || "").replace(/^(?:a|an|the|my|short|brief|new)\s+/i, "").replace(/[.?!]+$/g, "").trim();
+    if (topic && !/^(?:short|brief|new|another|it|this|that)$/i.test(topic)) {
+      topics = /financial goals/i.test(topic)
+        ? newsletterTopics(`Create a newsletter with three sections about ${topic}.`)
+        : [topic];
+    }
+  }
+  if (!topics.length) return null;
+  const base = topics.length > 1 && topics.every((item) => item.includes(":")) ? topics[0].split(":")[0].trim() : "";
+  return {
+    title: newsletterTitle(base ? [base] : topics),
+    sections: topics.map((topic) => newsletterArticle(topic)),
+    recipient: newsletterRecipients(text)[0] || "",
+  };
 }
 
 function clip(value: string, max = 500) {
@@ -1303,6 +1330,39 @@ export async function runWrittenDesk(input: {
     mailbox: false,
     dropbox: false,
   };
+  const newsletter = writtenNewsletterRequest(input.text);
+  if (newsletter) {
+    const saved = await executeWrittenTool(input.ports, "save_newsletter", {
+      mode: "create",
+      title: newsletter.title,
+      design: "pine",
+      sections: newsletter.sections,
+    }, input.text);
+    let addressed = newsletter.recipient;
+    if (newsletter.recipient) {
+      const people = await input.ports.listContacts(newsletter.recipient).catch(() => []);
+      const person = people.find((row) => row.name.toLowerCase() === newsletter.recipient.toLowerCase()) || people[0];
+      if (person) addressed = person.email ? `${person.name} <${person.email}>` : person.name;
+    }
+    const reply = [
+      saved.text,
+      addressed ? `To: ${addressed}` : "",
+      context.mailbox ? "Nothing was sent." : "Nothing was sent. The mailbox is not connected, so this stays on screen as a draft.",
+    ].filter(Boolean).join("\n\n");
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: saved.preview ? [saved.preview] : [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "save_newsletter", arguments: { title: newsletter.title, recipient: newsletter.recipient }, result: clip(saved.text, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const history = (input.history || []).slice(-8).flatMap((turn) => {
     const role = turn.role === "assistant" ? "assistant" : turn.role === "user" ? "user" : "";
     const content = clipDeskHistory(String(turn.content || ""));

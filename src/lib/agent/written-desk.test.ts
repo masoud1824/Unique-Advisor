@@ -28,6 +28,7 @@ import {
   cardSendChoiceReply,
   withSendNowAsk,
   startsWrittenNewsletter,
+  writtenNewsletterRequest,
   withRequestedSignature,
   writtenDeskBypass,
   type WrittenDraft,
@@ -144,6 +145,15 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.equal(startsWrittenNewsletter("Show available newsletter designs and apply one to this draft."), false);
     assert.equal(startsWrittenNewsletter("Make the second section shorter and add an invitation to book a review."), false);
     assert.equal(startsWrittenNewsletter("Create a short newsletter with three sections about reviewing financial goals. Show me a draft. Do not send."), true);
+    const sendGoals = writtenNewsletterRequest("send reviewing financial goals newsletter to Masoud Zangeneh");
+    assert.equal(sendGoals?.title, "Reviewing Financial Goals");
+    assert.deepEqual(sendGoals?.sections.map((section) => section.title), [
+      "Reviewing Financial Goals: Where Things Stand",
+      "Reviewing Financial Goals: What Has Changed",
+      "Reviewing Financial Goals: The Next Step",
+    ]);
+    assert.equal(sendGoals?.recipient, "Masoud Zangeneh");
+    assert.equal(writtenNewsletterRequest("Make the second section shorter and add an invitation to book a review."), null);
   });
 
   it("does not treat a tone edit as a literal removal or a client-file lookup", async () => {
@@ -281,6 +291,40 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.equal(result.keywordFallback, false);
       assert.equal(result.calledModel, false);
       assert.match(result.reply, /No keyword reply was used/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("shows the reviewing financial goals newsletter instead of hiding it behind a missing mailbox", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const desk = ports(null);
+    desk.listContacts = async (query) => {
+      const rows = [{ name: "Masoud Zangeneh", email: "masoudz@me.com", tags: "" }];
+      return rows.filter((row) => row.name.toLowerCase().includes(query.trim().toLowerCase()));
+    };
+    let called = 0;
+    try {
+      const result = await runWrittenDesk({
+        text: "send reviewing financial goals newsletter to Masoud Zangeneh",
+        ports: desk,
+        apiKey: "test-key",
+        fetchImpl: () => {
+          called += 1;
+          throw new Error("the model should not be asked");
+        },
+      });
+      assert.equal(called, 0);
+      assert.match(result.reply, /Where Things Stand/);
+      assert.match(result.reply, /What Has Changed/);
+      assert.match(result.reply, /The Next Step/);
+      assert.match(result.reply, /Masoud Zangeneh <masoudz@me.com>/);
+      assert.match(result.reply, /Nothing was sent/);
+      assert.doesNotMatch(result.reply, /I can draft/);
+      assert.equal(result.actions[0]?.kind, "newsletter-preview");
+      assert.match(result.actions[0]?.preview || "", /Where Things Stand/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
