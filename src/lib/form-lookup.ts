@@ -1,3 +1,4 @@
+import { setDefaultResultOrder } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { uploadToDropbox } from "./dropbox-sign.ts";
 import { isolatedDataDir, isolatedTestRequested, ISOLATED_TEST_DIR } from "./isolated-test-desk.ts";
@@ -6,6 +7,13 @@ import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "./agent/model-config.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
 import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk, requestedCompany, requestedCompanyTokens, savedLinkMatchesRequest, formSearchQuery, isAcceptanceFixture } from "./desk-workflows.ts";
+
+const LIBRARY_BROWSER = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
+const LIBRARY_FETCH = "UniqueAdvisorFormLookup/1.0";
+
+function preferIpv4() {
+  try { setDefaultResultOrder("ipv4first"); } catch { /* not available on this runtime */ }
+}
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
@@ -172,21 +180,27 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
     const host = new URL(current.href).hostname.toLowerCase();
     const blockedHost = await hostIsPublic(host, lookupHost);
     if (blockedHost) return { ok: false, blocked: false, access: blockedHost };
-    let response: Response;
-    try {
-      response = await fetchImpl(current.href, {
-        method: "GET",
-        redirect: "manual",
-        headers: {
-          Accept: searchRead ? "text/html,application/xhtml+xml,application/rss+xml,application/xml,text/xml" : "text/html,application/xhtml+xml,application/pdf",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-          ...(searchRead ? { "Accept-Language": "en-CA,en;q=0.9" } : {}),
-        },
-        signal: AbortSignal.timeout(12000),
-      });
-    } catch {
-      return { ok: false, blocked: false, access: "The page did not open. That is an access failure, not a missing form." };
+    preferIpv4();
+    let response: Response | undefined;
+    const attempts = searchRead ? 1 : 2;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      try {
+        response = await fetchImpl(current.href, {
+          method: "GET",
+          redirect: "manual",
+          headers: {
+            Accept: searchRead ? "text/html,application/xhtml+xml,application/rss+xml,application/xml,text/xml" : "text/html,application/xhtml+xml,application/pdf",
+            "User-Agent": searchRead ? LIBRARY_BROWSER : LIBRARY_FETCH,
+            "Accept-Language": "en-CA,en;q=0.9",
+          },
+          signal: AbortSignal.timeout(searchRead ? 12000 : 20000),
+        });
+        break;
+      } catch {
+        response = undefined;
+      }
     }
+    if (!response) return { ok: false, blocked: false, access: "The page did not open. That is an access failure, not a missing form." };
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location") || "";
       if (!location) return { ok: false, blocked: false, access: "The page redirect had no destination. That is an access failure, not a missing form." };
@@ -216,12 +230,13 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
     const host = new URL(current.href).hostname.toLowerCase();
     const blockedHost = await hostIsPublic(host, lookupHost);
     if (blockedHost) return { ok: false, access: blockedHost };
+    preferIpv4();
     let response: Response;
     try {
       response = await fetchImpl(current.href, {
         method: "GET",
         redirect: "manual",
-        headers: { Accept: "application/pdf", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" },
+        headers: { Accept: "application/pdf", "User-Agent": LIBRARY_FETCH },
         signal: AbortSignal.timeout(12000),
       });
     } catch {
@@ -259,7 +274,7 @@ export async function verifySavedDocument(value: string, fetchImpl: typeof fetch
       response = await fetchImpl(current.href, {
         method: "HEAD",
         redirect: "manual",
-        headers: { Accept: "application/pdf,text/html", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" },
+        headers: { Accept: "application/pdf,text/html", "User-Agent": LIBRARY_FETCH },
         signal: AbortSignal.timeout(12000),
       });
     } catch {
@@ -629,7 +644,7 @@ export async function documentCentreLinks(html: string, pageUrl: string, request
     response = await fetchImpl(target.href, {
       method: "POST",
       redirect: "manual",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" },
+      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": LIBRARY_FETCH },
       signal: AbortSignal.timeout(12000),
     });
   } catch {
@@ -816,6 +831,11 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
     }
   }
   if (choice.kind === "many") {
+    const titled = choice.forms.filter((form) => isFormFileHref(form.href) && formMatchesRequest(pending, form.title, ""));
+    if (titled.length === 1) {
+      const file = await acceptedFormFile(titled[0].href, fetchImpl, lookupHost);
+      if (file) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
+    }
     const files = choice.forms.filter((form) => isFormFileHref(form.href));
     const shown = (files.length ? files : choice.forms).slice(0, 6);
     return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "I am not sure which form you want. Which of these is it?", ...shown.map((form) => `${form.title}\n${form.href}`), "Name the form if none of these is it. Nothing was saved or sent."].join("\n");

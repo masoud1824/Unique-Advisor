@@ -486,6 +486,25 @@ describe("saved page before the authorized search", () => {
     assert.doesNotMatch(note, /alcohol-usage-questionnaire/);
   });
 
+  it("opens the BMO aviation questionnaire instead of the French language link", async () => {
+    const request = "I want an aviation questionnaire from BMO";
+    const page = "https://www.bmo.com/en-ca/main/insurance-advisors/forms-and-materials/";
+    const pdf = "https://www.bmo.com/advisor/canada/internet/us/files/aviation-questionnaire-138e.pdf";
+    const french = "https://www.bmo.com/advisor/canada/internet/fr/files/questionnaire-sur-laviation-138f.pdf";
+    const html = `<p>Showing 1-20 of 312 Results</p><a href="${pdf}"><span>Aviation Questionnaire 138E</span></a><a href="${french}">French</a>`;
+    const agents: string[] = [];
+    const note = await inspectSavedFormPage(request, { label: "BMO Forms", url: page }, (async (url: string | URL, init?: RequestInit) => {
+      agents.push(String((init?.headers as { "User-Agent"?: string } | undefined)?.["User-Agent"] || ""));
+      const href = String(url);
+      if (href.endsWith(".pdf")) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+    }) as typeof fetch, lookup);
+    assert.match(note, /Form file: https:\/\/www\.bmo\.com\/advisor\/canada\/internet\/us\/files\/aviation-questionnaire-138e\.pdf/);
+    assert.doesNotMatch(note, /questionnaire-sur-laviation/);
+    assert.doesNotMatch(note, /did not open|does not list the requested form/);
+    assert.ok(agents.some((agent) => agent === "UniqueAdvisorFormLookup/1.0"));
+  });
+
   it("keeps the pending form when a long reply is clipped", () => {
     const pending = `Form requested: ${request}`;
     const clipped = clipDeskHistory(`${"word ".repeat(900)}\n${FORM_WEB_ASK}\n${pending}`);
