@@ -28,9 +28,10 @@ import {
   savedLinkBlockedNote,
   declinedSavedLink,
   foundFormNote,
+  formFileFromPages,
+  pageWasMoved,
   officialFormWebSearch,
   searchPublicFormPages,
-  formFileFromPages,
   pickLinkedForm,
   isJunkResult,
   searchOpenWeb,
@@ -528,6 +529,23 @@ describe("saved page before the authorized search", () => {
     const second = `Saved Useful Link: BMO Life Forms\n${page}\nThe page did not open. That is an access failure, not a missing form. The saved page was not inspected.`;
     assert.equal(collapseSavedFormNotes([first, second]), first);
     assert.equal(collapseSavedFormNotes([first, "Form file: https://www.bmo.com/a.pdf"]), "");
+  });
+
+  it("does not show a moved page, and shows the file only after it opens", async () => {
+    assert.equal(pageWasMoved("<title>The page has been moved</title>"), true);
+    assert.equal(pageWasMoved("%PDF-1.4 drug questionnaire"), false);
+    const moved = "https://www.sunlife.ca/old/drug-usage-questionnaire.pdf";
+    const live = "https://www.sunlife.ca/forms/drug-usage-questionnaire.pdf";
+    const found = await formFileFromPages("Drug Usage Questionnaire from Sun Life", [
+      { title: "Drug Usage Questionnaire", href: moved },
+      { title: "Drug Usage Questionnaire", href: live },
+    ], (async (url: string | URL) => {
+      const href = String(url);
+      if (href === moved) return new Response("<html><title>The page has been moved</title></html>", { status: 200, headers: { "content-type": "text/html" } });
+      return new Response("%PDF-1.4 drug usage questionnaire", { status: 200, headers: { "content-type": "application/pdf" } });
+    }) as typeof fetch);
+    assert.equal(found.some((link) => link.href === moved), false);
+    assert.equal(found.some((link) => link.href === live), true);
   });
 
   it("keeps the pending form when a long reply is clipped", () => {

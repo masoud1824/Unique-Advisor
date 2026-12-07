@@ -295,7 +295,7 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
 const PDF_LIMIT = 2_000_000;
 
 /** Download one approved public PDF. Mail, uploads, and other hosts stay closed. */
-export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string } | { ok: false; access: string; kind: "access" | "not-pdf" }> {
+export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string } | { ok: false; access: string; kind: "access" | "not-pdf"; sample?: string }> {
   let current = publicHttpsTarget(value);
   if (!current.ok) return { ok: false, access: current.reason, kind: "access" };
   for (let hop = 0; hop < 3; hop += 1) {
@@ -327,14 +327,21 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
       return { ok: false, access: `The form file did not open (${response.status}). That is an access failure, not a missing form.`, kind };
     }
     const declared = Number(response.headers.get("content-length") || "0");
-    if (declared > PDF_LIMIT) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access" };
+    const type = contentTypeOf(response);
+    if (declared > PDF_LIMIT && !/html|text\/plain/.test(type)) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access" };
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > PDF_LIMIT || bytes.byteLength < 5) return { ok: false, access: "The address did not open as a PDF. It was not shown as the form.", kind: "not-pdf" };
+    const sample = new TextDecoder().decode(bytes.slice(0, 16000));
+    if (bytes.byteLength > PDF_LIMIT) {
+      return pageWasMoved(sample)
+        ? { ok: false, access: "The page has moved. It was not shown as the form.", kind: "not-pdf", sample }
+        : { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access", sample };
+    }
+    if (bytes.byteLength < 5) return { ok: false, access: "The address did not open as a PDF. It was not shown as the form.", kind: "not-pdf", sample };
     const pdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
     if (!pdf) {
-      const head = new TextDecoder().decode(bytes.slice(0, 300)).toLowerCase();
-      const blocked = /access denied|just a moment|akamai|captcha|reference #/.test(head);
-      return { ok: false, access: "The address opened, but it is not a PDF. It was not shown as the form.", kind: blocked ? "access" : "not-pdf" };
+      const moved = pageWasMoved(sample);
+      const blocked = /access denied|just a moment|akamai|captcha|reference #/.test(sample.slice(0, 300).toLowerCase());
+      return { ok: false, access: moved ? "The page has moved. It was not shown as the form." : "The address opened, but it is not a PDF. It was not shown as the form.", kind: moved || !blocked ? "not-pdf" : "access", sample };
     }
     return { ok: true, bytes, finalUrl: current.href };
   }
@@ -904,7 +911,7 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   const fromChoice = choice.kind === "one" && isFormFileHref(choice.form.href) ? { title: choice.form.title, href: choice.form.href } : undefined;
   const chosen = listed || fromChoice;
   if (chosen && isFormFileHref(chosen.href)) {
-    const file = await acceptedFormFile(chosen.href, fetchImpl, lookupHost);
+    const file = await acceptedFormFile(chosen.href, fetchImpl, lookupHost, true, pending);
     if (file) {
       return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
     }
@@ -912,7 +919,7 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   if (choice.kind === "many") {
     const titled = choice.forms.filter((form) => isFormFileHref(form.href) && formMatchesRequest(pending, form.title, ""));
     if (titled.length === 1) {
-      const file = await acceptedFormFile(titled[0].href, fetchImpl, lookupHost);
+      const file = await acceptedFormFile(titled[0].href, fetchImpl, lookupHost, true, pending);
       if (file) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
     }
     const files = choice.forms.filter((form) => isFormFileHref(form.href));
@@ -923,13 +930,13 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   const centreForms = listedOnCentre.map((item) => ({ title: item.title, href: item.href, purpose: "unknown", jurisdiction: "unknown", version: "unknown" }));
   const centreChoice = chooseForm(centreForms, pending);
   if (centreChoice.kind === "one") {
-    const file = await acceptedFormFile(centreChoice.form.href, fetchImpl, lookupHost);
+    const file = await acceptedFormFile(centreChoice.form.href, fetchImpl, lookupHost, true, pending);
     if (file) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
   }
   if (centreChoice.kind === "many") {
     const opened: Array<{ title: string; href: string }> = [];
     for (const form of centreChoice.forms.slice(0, 4)) {
-      const file = await acceptedFormFile(form.href, fetchImpl, lookupHost);
+      const file = await acceptedFormFile(form.href, fetchImpl, lookupHost, true, pending);
       if (file) opened.push({ title: form.title, href: file });
     }
     if (opened.length === 1) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${opened[0].href}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
@@ -969,15 +976,36 @@ export function isJunkResult(query: string, link: { title: string; href: string 
   return false;
 }
 
-/** A listing page is not the form. The result has to be the PDF, or the direct file link. */
+/** A listing page is not the form. The result has to be the PDF, or the direct file link, after that file has been checked. */
 export function isFormFileHref(href: string) {
-  return /\.pdf(?:$|\?)/i.test(href) || /\/document\/\d+(?:$|\?)/i.test(href) || /\/cmspages\/getfile\.aspx\?guid=/i.test(href);
+  return /\.pdf(?:$|\?)/i.test(href) || /\/document\/\d+(?:$|\?)/i.test(href) || /\/cmspages\/getfile\.aspx\?guid=/i.test(href) || /\/displayform\?/i.test(href);
 }
 
-async function acceptedFormFile(href: string, fetchImpl: typeof fetch, lookupHost: HostLookup = resolvePublicAddresses) {
+/** The address itself says the document is gone. That is not a form to show. */
+export function pageWasMoved(text: string) {
+  const sample = String(text || "").slice(0, 8000).toLowerCase();
+  return /page has been moved|this page has moved|has moved to a new|no longer available|document has moved|the page you (?:requested|are looking for)|page you requested (?:could|cannot|can't) be found|404 not found|file not found/.test(sample);
+}
+
+function confirmsOpenForm(query: string, href: string, sample: string) {
+  if (!query || !sample || pageWasMoved(sample) || !/\/displayform\?/i.test(href)) return false;
+  const terms = requestFormTerms(query).filter((term) => term !== "usage");
+  if (!terms.length || !terms.every((term) => sample.toLowerCase().includes(term))) return false;
+  return (sample.match(/questionnaire/gi) || []).length < 4;
+}
+
+/** Show the address only after the file is confirmed. A moved page is never the result. A link we could not open is kept only when an opened official page listed it. */
+async function acceptedFormFile(href: string, fetchImpl: typeof fetch, lookupHost: HostLookup = resolvePublicAddresses, listed = false, query = "") {
   const read = await readApprovedPdfBytes(href, fetchImpl, lookupHost);
   if (read.ok) return read.finalUrl;
-  if (read.kind === "access" && isFormFileHref(href)) {
+  const sample = read.sample || "";
+  if (pageWasMoved(sample)) return "";
+  if (confirmsOpenForm(query, href, sample)) {
+    const target = publicHttpsTarget(href);
+    return target.ok ? target.href : "";
+  }
+  if (read.kind === "not-pdf") return "";
+  if (read.kind === "access" && listed && isFormFileHref(href) && !/\/displayform\?/i.test(href)) {
     const target = publicHttpsTarget(href);
     if (target.ok) return target.href;
   }
@@ -1123,17 +1151,23 @@ export async function formFileFromPages(query: string, pages: Array<{ title: str
     .sort((left, right) => right.score - left.score)
     .map((item) => item.link);
   const candidates: Array<{ title: string; href: string; source?: { title: string; href: string } }> = [];
-  const direct = pickLinkedForm(query, ordered);
-  if (direct) candidates.push({ ...direct });
+  const seen = new Set<string>();
+  const add = (item?: { title: string; href: string; source?: { title: string; href: string } }) => {
+    if (!item?.href || seen.has(item.href)) return;
+    seen.add(item.href);
+    candidates.push(item);
+  };
+  for (const link of ordered.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !formConflictsRequest(query, link.title, link.href)).slice(0, 4)) add(link);
+  add(pickLinkedForm(query, ordered));
   for (const page of ordered.filter((link) => !isFormFileHref(link.href)).slice(0, 2)) {
     const read = await readApprovedUsefulLink(page.href, fetchImpl, resolvePublicAddresses, { search: true });
     if (!read.ok) continue;
     const linked = pickLinkedForm(query, anchorsOnPage(read.text, read.finalUrl));
-    if (linked) candidates.push({ ...linked, source: { title: page.title || read.finalUrl, href: read.finalUrl } });
+    if (linked) add({ ...linked, source: { title: page.title || read.finalUrl, href: read.finalUrl } });
   }
   candidates.sort((left, right) => Number(/\.pdf(?:$|\?)/i.test(right.href)) - Number(/\.pdf(?:$|\?)/i.test(left.href)));
   for (const candidate of candidates) {
-    const file = await acceptedFormFile(candidate.href, fetchImpl);
+    const file = await acceptedFormFile(candidate.href, fetchImpl, resolvePublicAddresses, Boolean(candidate.source), query);
     if (!file) continue;
     const source = candidate.source || ordered.find((link) => link.href !== file && !isFormFileHref(link.href));
     return [{ title: candidate.title || file, href: file }, ...(source ? [source] : [])];
@@ -1180,7 +1214,7 @@ async function searchWithGrok(query: string, fetchImpl: typeof fetch): Promise<{
         max_output_tokens: 400,
         max_tool_calls: 4,
         reasoning: { effort: "low" },
-        input: [{ role: "user", content: `Find the PDF file for this exact official form, not a different service and not the HTML page that merely lists it. A change of owner means the change of policy ownership form, not a policy owner identification form and not another insurer. A beneficiary change is not an ownership form. Cite only the matching .pdf and the page that links to it. Skip the homepage, login, and group-benefits pages. Request: ${query}` }],
+        input: [{ role: "user", content: `Find the PDF or the live official form for this exact request. Open it before you cite it. Do not cite a page that says it has moved, a login page, a homepage, or a different form. Cite only the matching file and the page that links to it. Request: ${query}` }],
         tools: [tool],
       }),
       signal: AbortSignal.timeout(40000),
