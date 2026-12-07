@@ -520,7 +520,7 @@ function bareDeskChoice(text: string) {
   return tidyHeard(text).replace(/[.!]+$/g, "").trim();
 }
 
-/** Yes, No, or Schedule only while the last reply asked “Send now?”. A new card request is not a yes. */
+/** Yes, No, or Schedule only while the last reply asked “Send now?”. A new card or newsletter request is not a yes. */
 export function cardSendChoice(userText: string, lastAssistant: string): "" | "yes" | "no" | "schedule" {
   if (!/send now\?/i.test(String(lastAssistant || ""))) return "";
   const tidy = bareDeskChoice(userText);
@@ -530,26 +530,35 @@ export function cardSendChoice(userText: string, lastAssistant: string): "" | "y
   return "";
 }
 
-export function cardSendChoiceReply(choice: "yes" | "no" | "schedule") {
-  if (choice === "no") return "I will not send that card. Nothing was sent.";
-  if (choice === "schedule") return "When should I send it? Name the day and time. Nothing was sent.";
-  if (outboundBlocked()) return OUTBOUND_BLOCKED;
-  return "That card is not approved to send from this desk. Nothing was sent.";
+function shownPiece(lastAssistant: string) {
+  return /newsletter/i.test(String(lastAssistant || "")) ? "newsletter" : "card";
 }
 
-/** Answers the send question before the model can claim the card went out. */
+export function cardSendChoiceReply(choice: "yes" | "no" | "schedule", piece: "card" | "newsletter" = "card") {
+  if (choice === "no") return `I will not send that ${piece}. Nothing was sent.`;
+  if (choice === "schedule") {
+    return piece === "newsletter"
+      ? "When should I send the newsletter? Name the day and time. Nothing was sent."
+      : "When should I send it? Name the day and time. Nothing was sent.";
+  }
+  if (outboundBlocked()) return `The ${piece} was not sent. ${OUTBOUND_BLOCKED}`;
+  return `That ${piece} is not approved to send from this desk. Nothing was sent.`;
+}
+
+/** Answers the send question before the model can claim the card or newsletter went out. */
 export function writtenCardSendReply(text: string, history: Array<{ role?: string; content?: string }> = []) {
   const last = [...history].reverse().find((turn) => turn.role === "assistant")?.content || "";
   const choice = cardSendChoice(text, last);
-  if (choice) return cardSendChoiceReply(choice);
+  const piece = shownPiece(last);
+  if (choice) return cardSendChoiceReply(choice, piece);
   if (!/when should i send it\?/i.test(last)) return "";
   const tidy = bareDeskChoice(text);
-  if (/^(?:no|nope|nah|cancel|stop)$/i.test(tidy)) return "I will not send that card. Nothing was sent.";
+  if (/^(?:no|nope|nah|cancel|stop)$/i.test(tidy)) return `I will not send that ${piece}. Nothing was sent.`;
   if (!tidy || tidy.length > 160) return "";
   if (!/\b(?:am|pm|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|tonight|morning|afternoon|evening)\b|\d/i.test(tidy)) return "";
   return outboundBlocked()
     ? `That time is noted. ${OUTBOUND_BLOCKED}`
-    : "That time is noted. The card was not scheduled. Nothing was sent.";
+    : `That time is noted. The ${piece} was not scheduled. Nothing was sent.`;
 }
 
 export function withSendNowAsk(userText: string, reply: string, previews: Array<{ kind?: string; summary?: string }> = []) {
@@ -1344,10 +1353,12 @@ export async function runWrittenDesk(input: {
       const person = people.find((row) => row.name.toLowerCase() === newsletter.recipient.toLowerCase()) || people[0];
       if (person) addressed = person.email ? `${person.name} <${person.email}>` : person.name;
     }
+    const askedToSend = /\bsend\b/i.test(input.text) && !/\b(?:do not|don't|never|without)\b[^.]{0,40}\bsend/i.test(input.text) && !/\bnot\s+send\b/i.test(input.text);
     const reply = [
       saved.text,
       addressed ? `To: ${addressed}` : "",
-      context.mailbox ? "Nothing was sent." : "Nothing was sent. The mailbox is not connected, so this stays on screen as a draft.",
+      "Nothing was sent.",
+      askedToSend && addressed ? "Send now?" : "",
     ].filter(Boolean).join("\n\n");
     return {
       ok: true,

@@ -322,9 +322,47 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.match(result.reply, /The Next Step/);
       assert.match(result.reply, /Masoud Zangeneh <masoudz@me.com>/);
       assert.match(result.reply, /Nothing was sent/);
+      assert.match(result.reply, /Send now\?/);
       assert.doesNotMatch(result.reply, /I can draft/);
       assert.equal(result.actions[0]?.kind, "newsletter-preview");
       assert.match(result.actions[0]?.preview || "", /Where Things Stand/);
+      const history = [{ role: "assistant", content: result.reply }];
+      const no = await runWrittenDesk({
+        text: "No",
+        history,
+        ports: desk,
+        apiKey: "test-key",
+        fetchImpl: () => {
+          called += 1;
+          throw new Error("the model should not be asked");
+        },
+      });
+      assert.match(no.reply, /will not send that newsletter/);
+      const schedule = await runWrittenDesk({
+        text: "Schedule",
+        history,
+        ports: desk,
+        apiKey: "test-key",
+        fetchImpl: () => {
+          called += 1;
+          throw new Error("the model should not be asked");
+        },
+      });
+      assert.match(schedule.reply, /When should I send the newsletter\?/);
+      assert.match(schedule.reply, /Nothing was sent/);
+      const yes = await runWrittenDesk({
+        text: "Yes",
+        history,
+        ports: desk,
+        apiKey: "test-key",
+        fetchImpl: () => {
+          called += 1;
+          throw new Error("the model should not be asked");
+        },
+      });
+      assert.match(yes.reply, /newsletter was not sent|Nothing was sent/);
+      assert.doesNotMatch(yes.reply, /on its way|I sent/);
+      assert.equal(called, 0);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
