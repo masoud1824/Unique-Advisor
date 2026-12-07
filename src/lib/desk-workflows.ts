@@ -176,17 +176,81 @@ export function claimDelivery(sent: Set<string>, fingerprint: string, tool: () =
 export type SavedLink = { label: string; url: string };
 export type FormChoice = { title: string; href: string; purpose: string; jurisdiction: string; version: string };
 
-const INSURERS = ["canada life", "manulife", "sun life", "assumption", "empire life", "industrial alliance", "rbc insurance", "desjardins", "ivari", "equitable"];
+/** Known Canadian insurers. Longer phrases are tried first. Needles identify that same company on a saved link or its address. */
+const INSURER_ALIASES: Array<{ phrase: string; needles: string[] }> = [
+  { phrase: "industrial alliance", needles: ["industrial alliance"] },
+  { phrase: "canada life", needles: ["canada life", "canadalife"] },
+  { phrase: "assumption life", needles: ["assumption"] },
+  { phrase: "equitable life", needles: ["equitable"] },
+  { phrase: "rbc insurance", needles: ["rbc insurance", "rbcinsurance", "rbc"] },
+  { phrase: "empire life", needles: ["empire"] },
+  { phrase: "bmo insurance", needles: ["bmo insurance", "bmoinsurance", "bmo"] },
+  { phrase: "sun life", needles: ["sun life", "sunlife"] },
+  { phrase: "rbc life", needles: ["rbc insurance", "rbcinsurance", "rbc"] },
+  { phrase: "bmo life", needles: ["bmo insurance", "bmoinsurance", "bmo"] },
+  { phrase: "manulife", needles: ["manulife"] },
+  { phrase: "desjardins", needles: ["desjardins"] },
+  { phrase: "equitable", needles: ["equitable"] },
+  { phrase: "assumption", needles: ["assumption"] },
+  { phrase: "empire", needles: ["empire"] },
+  { phrase: "ivari", needles: ["ivari"] },
+  { phrase: "bmo", needles: ["bmo"] },
+  { phrase: "rbc", needles: ["rbc insurance", "rbcinsurance", "rbc"] },
+].sort((left, right) => right.phrase.length - left.phrase.length);
+
+const GENERIC_COMPANY_WORDS = new Set(["life", "insurance", "financial", "assurance", "company", "mutual", "group", "the", "and"]);
+const FROM_STOP = new Set(["form", "forms", "useful", "link", "links", "page", "library", "saved", "and", "then", "with", "please", "the", "a", "an"]);
+
+function hayHasNeedle(haystack: string, needle: string) {
+  const hay = haystack.toLowerCase();
+  const escaped = needle.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`(?:^|[^a-z0-9])${escaped}(?:[^a-z0-9]|$)`).test(hay)) return true;
+  const compact = needle.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return compact.length >= 6 && hay.includes(compact);
+}
+
+function insurerMatch(text: string) {
+  const folded = String(text || "").toLowerCase();
+  return INSURER_ALIASES.find((alias) => new RegExp(`\\b${alias.phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(folded)) || null;
+}
+
+function fromClause(request: string) {
+  const match = String(request || "").toLowerCase().match(/\bfrom\s+([a-z0-9]+(?:[ '&-][a-z0-9]+){0,5})/);
+  if (!match) return "";
+  const words: string[] = [];
+  for (const word of match[1].split(/[^a-z0-9]+/).filter(Boolean)) {
+    if (FROM_STOP.has(word)) break;
+    words.push(word);
+    if (words.length === 4) break;
+  }
+  return words.join(" ");
+}
+
+/** The company named in the request. "RBC life" is RBC Insurance. "from Useful Links" is not a company. */
+export function requestedCompany(request: string) {
+  const spoken = fromClause(request);
+  const spokenKnown = spoken ? insurerMatch(spoken) : null;
+  if (spokenKnown) return spokenKnown;
+  const known = insurerMatch(request);
+  if (known) return known;
+  const words = spoken.split(/\s+/).filter((word) => word && word.length > 2 && !GENERIC_COMPANY_WORDS.has(word));
+  if (!words.length) return null;
+  return { phrase: words.join(" "), needles: [words.join(" ")] };
+}
 
 export function insurerIn(text: string) {
-  const folded = text.toLowerCase();
-  return INSURERS.find((name) => folded.includes(name)) || "";
+  return requestedCompany(text)?.phrase || "";
+}
+
+export function savedLinkMatchesRequest(request: string, link: SavedLink) {
+  const company = requestedCompany(request);
+  if (!company) return true;
+  return company.needles.some((needle) => hayHasNeedle(`${link.label} ${link.url}`, needle));
 }
 
 export function linksForInsurer(links: SavedLink[], request: string) {
-  const insurer = insurerIn(request);
-  if (!insurer) return [];
-  return links.filter((link) => `${link.label} ${link.url}`.toLowerCase().includes(insurer));
+  if (!requestedCompany(request)) return [];
+  return links.filter((link) => savedLinkMatchesRequest(request, link));
 }
 
 export function isAcceptanceFixture(label: string) {
@@ -250,7 +314,7 @@ function decodeText(value: string) {
 
 const FORM_NOISE = new Set(["form", "forms", "from", "with", "that", "this", "your", "please", "find", "search", "need", "want", "show", "open", "look", "send", "file", "link", "links", "official", "canadian", "provider", "providers", "individual", "insurance", "useful", "page", "here", "pdf", "life", "policy", "request", "requested", "change", "online", "websites", "website", "saved", "canada", "only", "search", "websites"]);
 
-const FORM_INSURER_NAMES = ["canada life", "sun life", "empire life", "assumption life", "equitable life", "industrial alliance", "rbc insurance", "bmo life", "bmo insurance", "manulife", "equitable", "ivari", "desjardins", "assumption", "empire", "bmo"];
+const FORM_INSURER_NAMES = ["canada life", "sun life", "empire life", "assumption life", "equitable life", "industrial alliance", "rbc life", "rbc insurance", "bmo life", "bmo insurance", "manulife", "equitable", "ivari", "desjardins", "assumption", "empire", "bmo", "rbc"];
 
 /** Words that name the form. Insurer, country, and generic words such as "change" do not count. */
 export function requestFormTerms(request: string) {
@@ -287,11 +351,9 @@ const WORD_PATTERN: Record<string, string> = {
 
 /** The company named in the request, from a known insurer or from "from …". */
 export function requestedCompanyTokens(request: string) {
-  const text = String(request || "").toLowerCase();
-  const known = FORM_INSURER_NAMES.find((name) => new RegExp(`\\b${name}\\b`).test(text));
-  const spoken = text.match(/\bfrom\s+([a-z0-9][a-z0-9'&. -]{1,48}?)(?:\s+form\b|\s*$)/)?.[1] || "";
-  const source = known || spoken;
-  return [...new Set(source.split(/[^a-z0-9]+/).filter((word) => word.length > 2 && !["life", "insurance", "financial", "assurance", "company", "the", "and"].includes(word)))];
+  const company = requestedCompany(request);
+  if (!company) return [];
+  return [...new Set(company.phrase.split(/[^a-z0-9]+/).filter((word) => word.length > 2 && !GENERIC_COMPANY_WORDS.has(word)))];
 }
 
 function changeObject(request: string) {

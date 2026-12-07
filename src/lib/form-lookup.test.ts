@@ -70,7 +70,7 @@ describe("useful links before the web", () => {
     assert.equal(formSpeechLine("The newsletter is ready."), "");
   });
 
-  it("matches a saved link without calling a miss an access failure", () => {
+  it("matches a saved link without calling a miss an access failure", async () => {
     const links = [
       { label: "Equitable forms", url: "https://example.test/equitable" },
       { label: "Notes", url: "https://example.test/notes" },
@@ -81,6 +81,29 @@ describe("useful links before the web", () => {
       { label: "Acceptance — ivari forms", url: "https://ivari.ca/resources/faq/forms-and-guides/" },
     ];
     assert.deepEqual(matchSavedFormLinks(ivari, "change of owner form from ivari life").map((link) => link.label), ["Ivari Insurance Forms"]);
+    const libraries = [
+      { label: "Equitable Life Forms", url: "https://advisor.equitable.ca/advisor/en/individual-insurance/forms" },
+      { label: "Manulife Forms", url: "https://www.manulife.com/forms" },
+    ];
+    const rbc = "i need change of beneficiary form from RBC life";
+    assert.deepEqual(matchSavedFormLinks(libraries, rbc), []);
+    const rbcMiss = explainFormLookup({ links: libraries, request: rbc });
+    assert.match(rbcMiss, /Would you like me to search online/);
+    assert.match(rbcMiss, /Form requested: i need change of beneficiary form from RBC life/);
+    assert.doesNotMatch(rbcMiss, /Equitable|671BCF|equitable\.ca/i);
+    assert.deepEqual(matchSavedFormLinks([...libraries, { label: "RBC Insurance Forms", url: "https://www.rbcinsurance.com/forms" }], rbc).map((link) => link.label), ["RBC Insurance Forms"]);
+    assert.deepEqual(matchSavedFormLinks(libraries, "change of beneficiary form from Sun Life"), []);
+    assert.deepEqual(matchSavedFormLinks(libraries, "change of beneficiary form from Wawanesa"), []);
+    assert.deepEqual(matchSavedFormLinks(libraries, "get an Equitable Life beneficiary form").map((link) => link.label), ["Equitable Life Forms"]);
+    let opened = false;
+    const refused = await inspectSavedFormPage(rbc, libraries[0], (async () => {
+      opened = true;
+      return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
+    }) as typeof fetch, async () => ["203.0.113.10"]);
+    assert.equal(opened, false);
+    assert.match(refused, /Would you like me to search online/);
+    assert.match(refused, /Form requested: i need change of beneficiary form from RBC life/);
+    assert.doesNotMatch(refused, /Equitable|671BCF|Form file:/i);
     assert.match(blockedReadNote(), /not treated as not found/);
     assert.match(webSearchBlockedNote(), /was not searched/);
     const blocked = explainFormLookup({

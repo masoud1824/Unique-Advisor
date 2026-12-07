@@ -293,7 +293,7 @@ const TOOLS = [
     type: "function",
     function: {
       name: "search_provider_forms",
-      description: "Search this advisor's saved form links first and open the matching page. If that page does not list the form, ask before any web search and keep the Form requested line. After the advisor agrees, do not call this again. Nothing is sent.",
+      description: "Search this advisor's saved form links for the company and form named in the request. Open only that company's page. If no saved link is that company, ask before any web search and keep the Form requested line. Do not open a different insurer. After the advisor agrees, do not call this again. Nothing is sent.",
       parameters: {
         type: "object",
         additionalProperties: false,
@@ -481,7 +481,7 @@ export function modelWrittenTurn(text: string) {
   return writtenDeskBypass(text) === "";
 }
 
-const NAMED_INSURER = /\b(empire life|manulife|canada life|sun life|equitable|ivari|assumption life|assumption|desjardins|rbc insurance|industrial alliance)\b/i;
+const NAMED_INSURER = /\b(empire life|manulife|canada life|sun life|equitable life|equitable|ivari|assumption life|assumption|desjardins|rbc life|rbc insurance|industrial alliance|bmo life|bmo insurance)\b/i;
 
 /** Used only when the model cannot be reached. It keeps the insurer already in the conversation. */
 export function narrowedFormQuery(text: string, history: Array<{ content?: string }> = []) {
@@ -1132,7 +1132,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "Changing the open newsletter template uses apply_newsletter_design. Forest Brief is one of those designs. Keep every section as it is and show that template. Do not rewrite the articles to imitate the design, and do not answer with the article text alone.",
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
-    "A provider form uses search_provider_forms first, so Useful Links are opened and the form file is read from those pages before the public web. Do not ask which saved page to open. A deleted Useful Link is not offered. If that page does not list the PDF or the direct file link, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved page as the form. A person uses list_contacts. Do not mix those.",
+    "A provider form uses search_provider_forms first, so Useful Links are opened and the form file is read from those pages before the public web. Keep the company the advisor named. Do not offer another company's page or file. Do not ask which saved page to open. A deleted Useful Link is not offered. If that page does not list the PDF or the direct file link, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved page as the form. A person uses list_contacts. Do not mix those.",
     "A form result is the PDF or the direct file link. Do not stop on the HTML page that only lists the form. When the tool returns a Form file, ask whether to save it in Dropbox and which client folder. Do not upload it, and do not invent a folder.",
     "A yes that names a client folder is already filed by the application from the Form file in the conversation. Do not say Dropbox is disconnected unless that filing result says so, and do not ask the save question again after the advisor has answered it.",
     "A follow-up that names the form more narrowly, such as an individual change of ownership form, is still search_web. Keep the insurer from the conversation in that query.",

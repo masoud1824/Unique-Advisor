@@ -5,7 +5,7 @@ import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "./agent/model-config.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
-import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk, requestedCompanyTokens, formSearchQuery, isAcceptanceFixture } from "./desk-workflows.ts";
+import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk, requestedCompany, requestedCompanyTokens, savedLinkMatchesRequest, formSearchQuery, isAcceptanceFixture } from "./desk-workflows.ts";
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
@@ -20,7 +20,7 @@ export function formSpeechLine(reply: string) {
   return asking ? FORM_SPEAK_MISS : "";
 }
 
-const STOP = new Set(["form", "forms", "application", "applications", "find", "search", "please", "from", "with", "that", "this", "your", "useful", "link", "links", "library"]);
+const STOP = new Set(["form", "forms", "application", "applications", "find", "search", "please", "from", "with", "that", "this", "your", "useful", "link", "links", "library", "life", "insurance", "need", "want"]);
 
 export function formWebPrompt(request: string) {
   const form = String(request || "").replace(/\s+/g, " ").trim().slice(0, 180);
@@ -74,6 +74,7 @@ export function clipDeskHistory(content: string) {
 export function linksForFormRequest(links: SavedLink[], request: string) {
   const named = chooseSavedLink(links, request);
   if (named.length) return named;
+  if (requestedCompany(request)) return [];
   const words = String(request || "").toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 3 && !STOP.has(word));
   if (!words.length) return [];
   return links.filter((link) => {
@@ -345,8 +346,7 @@ export function savedLinkBlockedNote(label: string, href: string) {
 }
 
 export function matchSavedFormLinks(links: SavedLink[], request: string) {
-  const named = /\b(?:canada life|manulife|sun life|assumption|empire life|industrial alliance|rbc insurance|desjardins|ivari|equitable|bmo)\b/i.test(request);
-  const matched = named ? chooseSavedLink(links, request) : linksForFormRequest(links, request);
+  const matched = requestedCompany(request) ? chooseSavedLink(links, request) : linksForFormRequest(links, request);
   if (/acceptance\s*[—–-]\s*ivari/i.test(request)) return matched;
   const live = matched.filter((link) => !isAcceptanceFixture(link.label));
   return live.length ? live : matched;
@@ -411,7 +411,7 @@ const PROVIDER_SITES = [
   { name: /\bequitable\b/i, hosts: ["equitable.ca"] },
   { name: /\bassumption\b/i, hosts: ["assumption.ca"] },
   { name: /\bempire life\b/i, hosts: ["empire.ca"] },
-  { name: /\brbc insurance\b/i, hosts: ["rbcinsurance.com"] },
+  { name: /\brbc(?:\s+(?:life|insurance))?\b/i, hosts: ["rbcinsurance.com"] },
   { name: /\bdesjardins\b/i, hosts: ["desjardins.com"] },
   { name: /\bivari\b/i, hosts: ["ivari.ca"] },
   { name: /\bbmo\b/i, hosts: ["bmo.com", "bmoinsurance.com"] },
@@ -590,6 +590,7 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   const pending = formRequestText(request, request);
   const ask = `${FORM_WEB_ASK}\nForm requested: ${pending}`;
   const closed = "Nothing was filled, saved, uploaded, or sent.";
+  if (!savedLinkMatchesRequest(request, link)) return [ask, closed].join("\n");
   const read = await readApprovedUsefulLink(link.url, fetchImpl, lookupHost);
   if (!read.ok) {
     const access = "access" in read ? read.access : "The page did not open.";
