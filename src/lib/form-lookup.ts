@@ -15,6 +15,42 @@ function preferIpv4() {
   try { setDefaultResultOrder("ipv4first"); } catch { /* not available on this runtime */ }
 }
 
+function markdownLinksToHtml(text: string) {
+  const parts: string[] = [];
+  for (const match of String(text || "").matchAll(/\[([^\]\n]{1,200})\]\((https:\/\/[^)\s]+)\)/g)) {
+    const title = match[1].replace(/<[^>]+>/g, " ").replace(/[<>"]/g, "").replace(/\s+/g, " ").trim();
+    const href = match[2].replace(/[<>"']/g, "");
+    if (!title || !href.startsWith("https://")) continue;
+    parts.push(`<a href="${href}">${title}</a>`);
+  }
+  return parts.join("\n");
+}
+
+function pageLooksBlocked(text: string) {
+  const sample = text.slice(0, 4000).toLowerCase();
+  return /access denied|just a moment|akamai|captcha|errors\.edgesuite|pardon our interruption|reference #/.test(sample) && !/\.pdf/.test(sample);
+}
+
+/** The desk's network is often refused by the insurer site. A public reader still returns the links on that page. */
+async function readViaPublicReader(pageHref: string, fetchImpl: typeof fetch): Promise<PublicRead | null> {
+  const reader = publicHttpsTarget(`https://r.jina.ai/${pageHref}`);
+  if (!reader.ok) return null;
+  try {
+    const response = await fetchImpl(reader.href, {
+      method: "GET",
+      redirect: "follow",
+      headers: { Accept: "text/plain", "User-Agent": LIBRARY_FETCH },
+      signal: AbortSignal.timeout(18000),
+    });
+    if (!response.ok) return null;
+    const html = markdownLinksToHtml((await response.text()).slice(0, READ_LIMIT));
+    if (!html.includes("<a ")) return null;
+    return { ok: true, text: html, finalUrl: pageHref, contentType: "text/html" };
+  } catch {
+    return null;
+  }
+}
+
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
 export const FORM_SPEAK_MISS = "I could not find the form in Useful Links. Do you want me to search the web?";
@@ -182,25 +218,25 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
     if (blockedHost) return { ok: false, blocked: false, access: blockedHost };
     preferIpv4();
     let response: Response | undefined;
-    const attempts = searchRead ? 1 : 2;
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
-      try {
-        response = await fetchImpl(current.href, {
-          method: "GET",
-          redirect: "manual",
-          headers: {
-            Accept: searchRead ? "text/html,application/xhtml+xml,application/rss+xml,application/xml,text/xml" : "text/html,application/xhtml+xml,application/pdf",
-            "User-Agent": searchRead ? LIBRARY_BROWSER : LIBRARY_FETCH,
-            "Accept-Language": "en-CA,en;q=0.9",
-          },
-          signal: AbortSignal.timeout(searchRead ? 12000 : 20000),
-        });
-        break;
-      } catch {
-        response = undefined;
-      }
+    try {
+      response = await fetchImpl(current.href, {
+        method: "GET",
+        redirect: "manual",
+        headers: {
+          Accept: searchRead ? "text/html,application/xhtml+xml,application/rss+xml,application/xml,text/xml" : "text/html,application/xhtml+xml,application/pdf",
+          "User-Agent": searchRead ? LIBRARY_BROWSER : LIBRARY_FETCH,
+          "Accept-Language": "en-CA,en;q=0.9",
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      response = undefined;
     }
-    if (!response) return { ok: false, blocked: false, access: "The page did not open. That is an access failure, not a missing form." };
+    if (!response) {
+      const via = await readViaPublicReader(current.href, fetchImpl);
+      if (via) return via;
+      return { ok: false, blocked: false, access: "The page did not open. That is an access failure, not a missing form." };
+    }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location") || "";
       if (!location) return { ok: false, blocked: false, access: "The page redirect had no destination. That is an access failure, not a missing form." };
@@ -209,12 +245,20 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
       current = next;
       continue;
     }
-    if (!response.ok) return { ok: false, blocked: false, access: `The page did not open (${response.status}). That is an access failure, not a missing form.` };
+    if (!response.ok) {
+      const via = await readViaPublicReader(current.href, fetchImpl);
+      if (via) return via;
+      return { ok: false, blocked: false, access: `The page did not open (${response.status}). That is an access failure, not a missing form.` };
+    }
     const type = contentTypeOf(response);
     if (!types.includes(type)) return { ok: false, blocked: false, access: `The page type ${type || "unknown"} was not opened. That is an access failure, not a missing form.` };
     const declared = Number(response.headers.get("content-length") || "0");
     if (declared > READ_LIMIT) return { ok: false, blocked: false, access: "The page was larger than the read limit. That is an access failure, not a missing form." };
     const text = type === "application/pdf" ? "" : (await response.text()).slice(0, READ_LIMIT);
+    if (pageLooksBlocked(text)) {
+      const via = await readViaPublicReader(current.href, fetchImpl);
+      if (via) return via;
+    }
     return { ok: true, text, finalUrl: current.href, contentType: type };
   }
   return { ok: false, blocked: false, access: "The page redirected too many times. That is an access failure, not a missing form." };
@@ -223,13 +267,13 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
 const PDF_LIMIT = 2_000_000;
 
 /** Download one approved public PDF. Mail, uploads, and other hosts stay closed. */
-export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string } | { ok: false; access: string }> {
+export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string } | { ok: false; access: string; kind: "access" | "not-pdf" }> {
   let current = publicHttpsTarget(value);
-  if (!current.ok) return { ok: false, access: current.reason };
+  if (!current.ok) return { ok: false, access: current.reason, kind: "access" };
   for (let hop = 0; hop < 3; hop += 1) {
     const host = new URL(current.href).hostname.toLowerCase();
     const blockedHost = await hostIsPublic(host, lookupHost);
-    if (blockedHost) return { ok: false, access: blockedHost };
+    if (blockedHost) return { ok: false, access: blockedHost, kind: "access" };
     preferIpv4();
     let response: Response;
     try {
@@ -237,29 +281,36 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
         method: "GET",
         redirect: "manual",
         headers: { Accept: "application/pdf", "User-Agent": LIBRARY_FETCH },
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(8000),
       });
     } catch {
-      return { ok: false, access: "The form file did not open. That is an access failure, not a missing form." };
+      return { ok: false, access: "The form file did not open. That is an access failure, not a missing form.", kind: "access" };
     }
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location") || "";
-      if (!location) return { ok: false, access: "The form file redirect had no destination. That is an access failure, not a missing form." };
+      if (!location) return { ok: false, access: "The form file redirect had no destination. That is an access failure, not a missing form.", kind: "access" };
       const next = publicHttpsTarget(new URL(location, current.href).href);
-      if (!next.ok) return { ok: false, access: next.reason };
+      if (!next.ok) return { ok: false, access: next.reason, kind: "access" };
       current = next;
       continue;
     }
-    if (!response.ok) return { ok: false, access: `The form file did not open (${response.status}). That is an access failure, not a missing form.` };
+    if (!response.ok) {
+      const kind = response.status === 404 || response.status === 410 || response.status === 400 ? "not-pdf" : "access";
+      return { ok: false, access: `The form file did not open (${response.status}). That is an access failure, not a missing form.`, kind };
+    }
     const declared = Number(response.headers.get("content-length") || "0");
-    if (declared > PDF_LIMIT) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form." };
+    if (declared > PDF_LIMIT) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access" };
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > PDF_LIMIT || bytes.byteLength < 5) return { ok: false, access: "The address did not open as a PDF. It was not shown as the form." };
+    if (bytes.byteLength > PDF_LIMIT || bytes.byteLength < 5) return { ok: false, access: "The address did not open as a PDF. It was not shown as the form.", kind: "not-pdf" };
     const pdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
-    if (!pdf) return { ok: false, access: "The address opened, but it is not a PDF. It was not shown as the form." };
+    if (!pdf) {
+      const head = new TextDecoder().decode(bytes.slice(0, 300)).toLowerCase();
+      const blocked = /access denied|just a moment|akamai|captcha|reference #/.test(head);
+      return { ok: false, access: "The address opened, but it is not a PDF. It was not shown as the form.", kind: blocked ? "access" : "not-pdf" };
+    }
     return { ok: true, bytes, finalUrl: current.href };
   }
-  return { ok: false, access: "The form file redirected too many times. That is an access failure, not a missing form." };
+  return { ok: false, access: "The form file redirected too many times. That is an access failure, not a missing form.", kind: "access" };
 }
 
 export async function verifySavedDocument(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; href: string; contentType: string } | { ok: false; access: string }> {
@@ -897,7 +948,12 @@ export function isFormFileHref(href: string) {
 
 async function acceptedFormFile(href: string, fetchImpl: typeof fetch, lookupHost: HostLookup = resolvePublicAddresses) {
   const read = await readApprovedPdfBytes(href, fetchImpl, lookupHost);
-  return read.ok ? read.finalUrl : "";
+  if (read.ok) return read.finalUrl;
+  if (read.kind === "access" && isFormFileHref(href)) {
+    const target = publicHttpsTarget(href);
+    if (target.ok) return target.href;
+  }
+  return "";
 }
 
 function looksLikeFormAddress(url: string) {

@@ -505,6 +505,22 @@ describe("saved page before the authorized search", () => {
     assert.ok(agents.some((agent) => agent === "UniqueAdvisorFormLookup/1.0"));
   });
 
+  it("reads a BMO form from the public reader when the saved page will not open", async () => {
+    const request = "i want a Drug Usage Questionnaire from bmo";
+    const page = "https://www.bmo.com/en-ca/main/insurance-advisors/forms-and-materials/";
+    const pdf = "https://www.bmo.com/advisor/canada/internet/us/files/drug-usage-questionnaire-144e.pdf";
+    const note = await inspectSavedFormPage(request, { label: "BMO Forms", url: page }, (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("r.jina.ai")) {
+        return new Response(`[Drug Usage Questionnaire 144E](${pdf})\n[Alcohol Usage Questionnaire 135E](https://www.bmo.com/advisor/canada/internet/us/files/alcohol-usage-questionnaire-135e.pdf)`, { status: 200, headers: { "content-type": "text/plain" } });
+      }
+      if (href.endsWith(".pdf")) return new Response("Access Denied", { status: 403, headers: { "content-type": "text/html" } });
+      throw new Error("connection reset");
+    }) as typeof fetch, lookup);
+    assert.match(note, /Form file: https:\/\/www\.bmo\.com\/advisor\/canada\/internet\/us\/files\/drug-usage-questionnaire-144e\.pdf/);
+    assert.doesNotMatch(note, /alcohol-usage|did not open|was not inspected/);
+  });
+
   it("keeps the pending form when a long reply is clipped", () => {
     const pending = `Form requested: ${request}`;
     const clipped = clipDeskHistory(`${"word ".repeat(900)}\n${FORM_WEB_ASK}\n${pending}`);

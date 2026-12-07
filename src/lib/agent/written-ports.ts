@@ -168,12 +168,24 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const links = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`;
       const saved = links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })).filter((link) => !declinedSavedLink(query, link.label));
       const matched = preferredSavedFormLinks(saved, query);
-      if (matched.length > 1) {
+      const unique: typeof matched = [];
+      const seenUrls = new Set<string>();
+      for (const link of matched) {
+        const key = link.url.trim();
+        if (seenUrls.has(key)) continue;
+        seenUrls.add(key);
+        unique.push(link);
+      }
+      if (unique.length > 1) {
         const notes: string[] = [];
-        for (const link of matched.slice(0, 4)) notes.push(await inspectSavedFormPage(query, link));
+        for (const link of unique.slice(0, 4)) notes.push(await inspectSavedFormPage(query, link));
         const found = notes.filter((note) => /Form file:/i.test(note));
         if (found.length === 1) return found[0];
-        if (found.length > 1) return `${found.join("\n\n")}\nWhich of these files do you want? Nothing was saved or sent.`;
+        if (found.length > 1) {
+          const files = new Set(found.map((note) => note.match(/Form file:\s*(https:\/\/\S+)/i)?.[1] || note));
+          if (files.size === 1) return found[0];
+          return `${found.join("\n\n")}\nWhich of these files do you want? Nothing was saved or sent.`;
+        }
         const terms = requestFormTerms(query);
         const namedNotes = terms.length
           ? notes.filter((note) => terms.every((term) => note.toLowerCase().includes(term)))
@@ -185,7 +197,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         if (blocked.length) return blocked.join("\n\n");
         return formWebPrompt(query);
       }
-      if (matched.length === 1) return inspectSavedFormPage(query, matched[0]);
+      if (unique.length === 1) return inspectSavedFormPage(query, unique[0]);
       return formWebPrompt(query);
     },
     async listAppointments() {
