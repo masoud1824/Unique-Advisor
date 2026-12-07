@@ -14,9 +14,11 @@ import {
   formRequestText,
   inspectSavedFormPage,
   isFormWebAgreement,
+  libraryPageHrefs,
   linksForFormRequest,
   matchSavedFormLinks,
   pendingFormRequest,
+  preferredSavedFormLinks,
   publicHttpsTarget,
   publicResultLinks,
   readApprovedUsefulLink,
@@ -105,6 +107,7 @@ describe("useful links before the web", () => {
     assert.deepEqual(matchSavedFormLinks([bmoPage, bmoAviation, otherAviation], aviation).map((link) => link.label), ["Aviation Questionnaire"]);
     assert.deepEqual(matchSavedFormLinks([bmoPage, { label: "Aviation Questionnaire", url: "https://files.example/aviation-questionnaire.pdf" }, otherAviation], aviation).map((link) => link.label), ["Aviation Questionnaire"]);
     assert.equal(formRequestText(aviation, "BMO forms"), aviation);
+    assert.deepEqual(preferredSavedFormLinks([bmoPage, { label: "BMO Aviation Questionnaire 138E", url: "https://www.bmoinsurance.com/advisor/files/aviation-questionnaire-138e.pdf" }, otherAviation], aviation).map((link) => link.label), ["BMO Aviation Questionnaire 138E"]);
     let opened = false;
     const refused = await inspectSavedFormPage(rbc, libraries[0], (async () => {
       opened = true;
@@ -453,6 +456,34 @@ describe("saved page before the authorized search", () => {
     assert.match(note, /save this form in Dropbox/);
     assert.match(note, /Nothing has been saved/);
     assert.doesNotMatch(note, /Would you like me to search online/);
+  });
+
+  it("reads later numbered pages when the form is not on the first page", async () => {
+    const request = "aviation questionnaire from BMO";
+    const page = "https://www.bmo.com/en-ca/main/insurance-advisors/forms-and-materials/";
+    const page2 = `${page}?page=2`;
+    const page3 = `${page}?page=3`;
+    const pdf = "https://www.bmo.com/advisor/canada/internet/us/files/aviation-questionnaire-138e.pdf";
+    const first = `<p>Showing 1-20 of 60 Results</p><a href="${page2}">2</a><a href="${page3}">3</a><a href="https://www.bmo.com/advisor/canada/internet/us/files/alcohol-usage-questionnaire-135e.pdf">Alcohol Usage Questionnaire 135E</a><a href="https://cdn.example.com/other.pdf">2</a>`;
+    assert.deepEqual(libraryPageHrefs(first, page), [
+      "https://www.bmo.com/en-ca/main/insurance-advisors/forms-and-materials?page=2",
+      "https://www.bmo.com/en-ca/main/insurance-advisors/forms-and-materials?page=3",
+    ]);
+    const opened: string[] = [];
+    const note = await inspectSavedFormPage(request, { label: "BMO Forms", url: page }, (async (url: string | URL) => {
+      const href = String(url);
+      opened.push(href);
+      if (href.endsWith(".pdf")) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
+      if (href.includes("page=2")) return new Response(`<a href="${pdf}">Aviation Questionnaire 138E</a>`, { status: 200, headers: { "content-type": "text/html" } });
+      if (href.includes("page=3")) return new Response(`<a href="https://www.bmo.com/advisor/canada/internet/us/files/back-pain-questionnaire-147e.pdf">Back Pain Questionnaire 147E</a>`, { status: 200, headers: { "content-type": "text/html" } });
+      return new Response(first, { status: 200, headers: { "content-type": "text/html" } });
+    }) as typeof fetch, lookup);
+    assert.ok(opened.some((href) => href.includes("page=2")));
+    assert.equal(opened.some((href) => href.includes("page=3")), false);
+    assert.match(note, /aviation-questionnaire-138e\.pdf/);
+    assert.match(note, /Form file:/);
+    assert.doesNotMatch(note, /does not list the requested form/);
+    assert.doesNotMatch(note, /alcohol-usage-questionnaire/);
   });
 
   it("keeps the pending form when a long reply is clipped", () => {

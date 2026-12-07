@@ -5,7 +5,7 @@ import { getSql } from "../db.ts";
 import {
   formsOnSavedPage,
   formWebPrompt,
-  matchSavedFormLinks,
+  preferredSavedFormLinks,
   readApprovedPdfBytes,
   readApprovedUsefulLink,
   savedLinkBlockedNote,
@@ -274,7 +274,7 @@ async function loadForm(sql: Sql, advisorId: number, query: string) {
     "select label, url from useful_links where advisor_id = $1 order by id",
     [advisorId],
   );
-  const matched = matchSavedFormLinks(links, query);
+  const matched = preferredSavedFormLinks(links, query);
   if (!matched.length) return { ok: false as const, notice: formWebPrompt(query) };
   if (matched.length > 1) {
     return { ok: false as const, notice: `Which saved page?\n${matched.map((link) => `- ${link.label}`).join("\n")}\nNothing was sent.` };

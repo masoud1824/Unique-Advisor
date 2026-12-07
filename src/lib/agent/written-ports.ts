@@ -5,7 +5,7 @@ import { shownWebsite } from "../advisor-website.ts";
 import { assembleWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
-import { declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, matchSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
+import { declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, preferredSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
 import { accessToken, listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
@@ -167,7 +167,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const sql = await getSql();
       const links = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`;
       const saved = links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })).filter((link) => !declinedSavedLink(query, link.label));
-      const matched = matchSavedFormLinks(saved, query);
+      const matched = preferredSavedFormLinks(saved, query);
       if (matched.length > 1) {
         const notes: string[] = [];
         for (const link of matched.slice(0, 4)) notes.push(await inspectSavedFormPage(query, link));
@@ -179,10 +179,10 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           ? notes.filter((note) => terms.every((term) => note.toLowerCase().includes(term)))
           : [];
         if (namedNotes.length) return namedNotes.join("\n\n");
-        const blocked = notes.find((note) => /access failure|was not inspected|did not open/i.test(note));
-        if (blocked) return blocked;
-        const opened = notes.filter((note) => /Saved Useful Link:/i.test(note));
+        const opened = notes.filter((note) => /saved page was opened|which of these is it/i.test(note));
         if (opened.length) return opened.join("\n\n");
+        const blocked = notes.filter((note) => /access failure|was not inspected|did not open/i.test(note));
+        if (blocked.length) return blocked.join("\n\n");
         return formWebPrompt(query);
       }
       if (matched.length === 1) return inspectSavedFormPage(query, matched[0]);

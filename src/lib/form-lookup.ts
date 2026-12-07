@@ -179,9 +179,7 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
         redirect: "manual",
         headers: {
           Accept: searchRead ? "text/html,application/xhtml+xml,application/rss+xml,application/xml,text/xml" : "text/html,application/xhtml+xml,application/pdf",
-          "User-Agent": searchRead
-            ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-            : "UniqueAdvisorFormLookup/1.0",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
           ...(searchRead ? { "Accept-Language": "en-CA,en;q=0.9" } : {}),
         },
         signal: AbortSignal.timeout(12000),
@@ -223,7 +221,7 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
       response = await fetchImpl(current.href, {
         method: "GET",
         redirect: "manual",
-        headers: { Accept: "application/pdf", "User-Agent": "UniqueAdvisorFormLookup/1.0" },
+        headers: { Accept: "application/pdf", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" },
         signal: AbortSignal.timeout(12000),
       });
     } catch {
@@ -261,7 +259,7 @@ export async function verifySavedDocument(value: string, fetchImpl: typeof fetch
       response = await fetchImpl(current.href, {
         method: "HEAD",
         redirect: "manual",
-        headers: { Accept: "application/pdf,text/html", "User-Agent": "UniqueAdvisorFormLookup/1.0" },
+        headers: { Accept: "application/pdf,text/html", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" },
         signal: AbortSignal.timeout(12000),
       });
     } catch {
@@ -352,6 +350,23 @@ export function matchSavedFormLinks(links: SavedLink[], request: string) {
   if (/acceptance\s*[—–-]\s*ivari/i.test(request)) return matched;
   const live = matched.filter((link) => !isAcceptanceFixture(link.label));
   return live.length ? live : matched;
+}
+
+/** A saved file that names the form beats the company's general forms page. */
+export function preferredSavedFormLinks(links: SavedLink[], request: string) {
+  const matched = matchSavedFormLinks(links, request);
+  const terms = requestFormTerms(request);
+  if (matched.length < 2 || !terms.length) return matched;
+  const score = (item: SavedLink) => {
+    const hay = `${item.label} ${item.url}`.toLowerCase();
+    const hits = terms.filter((term) => hay.includes(term)).length;
+    return hits * 10 + (isFormFileHref(item.url) ? 3 : 0);
+  };
+  const ranked = matched.filter((item) => score(item) >= 10);
+  if (!ranked.length) return matched;
+  const best = Math.max(...ranked.map(score));
+  ranked.sort((left, right) => score(right) - score(left) || left.label.localeCompare(right.label));
+  return ranked.filter((item) => score(item) === best);
 }
 
 /** Lookup result before any fill, save, or upload. A blocked page read is not a miss. */
@@ -614,7 +629,7 @@ export async function documentCentreLinks(html: string, pageUrl: string, request
     response = await fetchImpl(target.href, {
       method: "POST",
       redirect: "manual",
-      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "UniqueAdvisorFormLookup/1.0" },
+      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" },
       signal: AbortSignal.timeout(12000),
     });
   } catch {
@@ -643,7 +658,111 @@ export async function documentCentreLinks(html: string, pageUrl: string, request
   return found;
 }
 
-/** Open one saved forms page. A blocked read is not a missing form and is not a web search. */
+const PAGE_PARAM = /^(?:page|p|pagenum|pagenumber|pageindex|currentpage|start|startrow|offset|from)$/i;
+
+function canonicalPage(href: string) {
+  try {
+    const url = new URL(href);
+    url.hash = "";
+    if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, "");
+    return url.href;
+  } catch {
+    return href;
+  }
+}
+
+function pageMarker(href: string) {
+  let url: URL;
+  try { url = new URL(href); } catch { return null; }
+  const path = url.pathname.match(/\/page\/(\d+)\/?$/i);
+  if (path) return Number(path[1]);
+  for (const [key, value] of url.searchParams) {
+    if (PAGE_PARAM.test(key) && /^\d+$/.test(value)) return Number(value);
+  }
+  return null;
+}
+
+function sameListingPath(pageHref: string, nextHref: string) {
+  try {
+    const page = new URL(pageHref);
+    const next = new URL(nextHref);
+    if (page.hostname.toLowerCase() !== next.hostname.toLowerCase()) return false;
+    const base = page.pathname.replace(/\/page\/\d+\/?$/i, "").replace(/\/+$/, "");
+    const other = next.pathname.replace(/\/page\/\d+\/?$/i, "").replace(/\/+$/, "");
+    return base === other;
+  } catch {
+    return false;
+  }
+}
+
+/** Numbered pages and next links on the same forms list. A PDF is not a page. */
+export function libraryPageHrefs(html: string, pageUrl: string) {
+  const page = publicHttpsTarget(pageUrl);
+  if (!page.ok) return [];
+  const current = canonicalPage(page.href);
+  const plain = String(html || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  const showsPages = /(?:showing\s+)?\d{1,4}\s*[-\u2013]\s*\d{1,4}\s+of\s+\d{1,5}\s+results?/i.test(plain);
+  const found = new Map<string, number>();
+  const add = (href: string, index: number) => {
+    const target = publicHttpsTarget(href);
+    if (!target.ok || !sameLibrarySite(page.href, target.href) || isFormFileHref(target.href)) return;
+    const clean = canonicalPage(target.href);
+    if (clean.replace(/\/$/, "") === current.replace(/\/$/, "")) return;
+    if (!sameListingPath(page.href, clean)) return;
+    if (!found.has(clean)) found.set(clean, index);
+  };
+  for (const match of String(html || "").matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const attrs = match[1];
+    const raw = attrs.match(/\bhref=["']([^"']+)["']/i)?.[1] || "";
+    if (!raw || /^(?:javascript:|mailto:)/i.test(raw)) continue;
+    let href = "";
+    try { href = new URL(raw.replace(/&/gi, "&"), page.href).href; } catch { continue; }
+    const text = match[2].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const rel = attrs.match(/\brel=["']([^"']+)["']/i)?.[1] || "";
+    const aria = attrs.match(/\baria-label=["']([^"']+)["']/i)?.[1] || "";
+    const marker = pageMarker(href);
+    const number = /^(\d{1,3})$/.exec(text);
+    const nextish = /\bnext\b/i.test(`${rel} ${aria}`) || /^(?:next|›|»|>>)$/i.test(text);
+    const prevish = /\bprev/i.test(`${rel} ${aria}`) || /^(?:prev|previous|‹|«|<<)$/i.test(text);
+    if (marker !== null) {
+      add(href, number ? Number(number[1]) : marker);
+      continue;
+    }
+    if ((nextish || prevish) && sameListingPath(page.href, href)) {
+      add(href, nextish ? 10000 : -1);
+      continue;
+    }
+    if (number && showsPages) add(href, Number(number[1]));
+  }
+  for (const match of String(html || "").matchAll(/<link\b([^>]*)>/gi)) {
+    const attrs = match[1];
+    if (!/\brel=["'][^"']*\bnext\b/i.test(attrs)) continue;
+    const raw = attrs.match(/\bhref=["']([^"']+)["']/i)?.[1] || "";
+    if (!raw) continue;
+    try {
+      const href = new URL(raw.replace(/&/gi, "&"), page.href).href;
+      add(href, pageMarker(href) ?? 10000);
+    } catch { /* skip a broken next link */ }
+  }
+  return [...found.entries()].sort((left, right) => left[1] - right[1] || left[0].localeCompare(right[0])).slice(0, 20).map(([href]) => href);
+}
+
+function singleMatchedFile(pages: Array<{ html: string; url: string }>, request: string) {
+  const anchors = pages.flatMap((item) => anchorsOnPage(item.html, item.url));
+  const listed = pickLinkedForm(request, anchors);
+  if (listed && isFormFileHref(listed.href)) return listed;
+  const seen = new Set<string>();
+  const forms = pages.flatMap((item) => formsOnSavedPage(item.html, item.url, request)).filter((form) => {
+    if (seen.has(form.href)) return false;
+    seen.add(form.href);
+    return true;
+  });
+  const choice = chooseForm(forms, request);
+  if (choice.kind === "one" && isFormFileHref(choice.form.href)) return { title: choice.form.title, href: choice.form.href };
+  return undefined;
+}
+
+/** Open one saved forms page. Later numbered pages of that list are read too. A blocked read is not a missing form and is not a web search. */
 export async function inspectSavedFormPage(request: string, link: SavedLink, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses) {
   const pending = formRequestText(request, request);
   const ask = `${FORM_WEB_ASK}\nForm requested: ${pending}`;
@@ -658,9 +777,36 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   if (/\.pdf(?:$|\?)/i.test(read.finalUrl)) {
     return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `Form file: ${read.finalUrl}`, "The saved file was opened. This is a stored Useful Link, not a new web search. The file was not marked a newly verified official form.", closed].join("\n"));
   }
-  const anchors = anchorsOnPage(read.text, read.finalUrl);
+  const pages: Array<{ html: string; url: string }> = [{ html: read.text, url: read.finalUrl }];
+  const seenPages = new Set<string>([canonicalPage(read.finalUrl)]);
+  if (!singleMatchedFile(pages, pending)) {
+    const queue = libraryPageHrefs(read.text, read.finalUrl);
+    while (queue.length && pages.length < 20) {
+      const href = queue.shift() || "";
+      const key = canonicalPage(href);
+      if (!href || seenPages.has(key)) continue;
+      seenPages.add(key);
+      const next = await readApprovedUsefulLink(href, fetchImpl, lookupHost);
+      if (!next.ok || /\.pdf(?:$|\?)/i.test(next.finalUrl)) continue;
+      const landed = canonicalPage(next.finalUrl);
+      if (landed !== key && seenPages.has(landed)) continue;
+      seenPages.add(landed);
+      pages.push({ html: next.text, url: next.finalUrl });
+      for (const extra of libraryPageHrefs(next.text, next.finalUrl)) {
+        if (!seenPages.has(canonicalPage(extra)) && queue.length < 20) queue.push(extra);
+      }
+      if (singleMatchedFile(pages, pending)) break;
+    }
+  }
+  const anchors = pages.flatMap((item) => anchorsOnPage(item.html, item.url));
+  const seenForms = new Set<string>();
+  const forms = pages.flatMap((item) => formsOnSavedPage(item.html, item.url, pending)).filter((form) => {
+    if (seenForms.has(form.href)) return false;
+    seenForms.add(form.href);
+    return true;
+  });
   const listed = pickLinkedForm(pending, anchors);
-  const choice = chooseForm(formsOnSavedPage(read.text, read.finalUrl, pending), pending);
+  const choice = chooseForm(forms, pending);
   const fromChoice = choice.kind === "one" && isFormFileHref(choice.form.href) ? { title: choice.form.title, href: choice.form.href } : undefined;
   const chosen = listed || fromChoice;
   if (chosen && isFormFileHref(chosen.href)) {
@@ -690,7 +836,10 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
     if (opened.length === 1) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${opened[0].href}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
     if (opened.length > 1) return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "I am not sure which form you want. Which of these is it?", ...opened.map((form) => `${form.title}\n${form.href}`), "Name the form if none of these is it. Nothing was saved or sent."].join("\n");
   }
-  return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form. It has no PDF or direct file link.", pageAsk, closed].join("\n");
+  const missed = pages.length > 1
+    ? "Those opened pages do not list the requested form. None of them has that PDF or direct file link."
+    : "That opened page does not list the requested form. It has no PDF or direct file link.";
+  return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, missed, pageAsk, closed].join("\n");
 }
 
 export function anchorsOnPage(html: string, pageUrl: string) {

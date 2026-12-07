@@ -38,7 +38,7 @@ import { taskOn, taskPaused } from "@/lib/secretary-rules";
 import { DRIP_INTERVALS, cleanSteps, dripLabel } from "@/lib/drips";
 import { NEWSLETTER_DESIGNS, articlesMatch, emptySocial, packNewsletter, plainNewsletter, renderNewsletter, unpackNewsletter, type NewsletterDesign, type NewsletterIssue } from "@/lib/newsletter";
 import { ASSISTANT_TEST_FOLDER, acceptanceFormFallback, answerClientQuestion, approvalFingerprint, audienceTag, chooseForm, chooseOpenNewsletter, chooseSavedLink, clientLookupQuery, contactDeliveryBlock, factsFromFolder, fictionalClients, formsFromPage, isAcceptanceFixture, prepareFormDraft, retrieveDocument, confirmationText, newsletterCopyAmbiguity, newsletterCopyQuestion, reviseNamedParagraph, type DeliveryPacket, type FormChoice } from "@/lib/desk-workflows";
-import { blockedReadNote, declinedSavedLink, explainFormLookup, formWebPrompt, formsOnSavedPage, foundFormNote, isFormWebAgreement, linksForFormRequest, matchSavedFormLinks, officialFormWebSearch, pendingFormRequest, readApprovedUsefulLink, readPublicHttps, sameLibrarySite, searchPublicFormPages, verifySavedDocument } from "@/lib/form-lookup";
+import { blockedReadNote, declinedSavedLink, explainFormLookup, formWebPrompt, formsOnSavedPage, foundFormNote, isFormWebAgreement, linksForFormRequest, officialFormWebSearch, pendingFormRequest, preferredSavedFormLinks, readApprovedUsefulLink, readPublicHttps, sameLibrarySite, searchPublicFormPages, verifySavedDocument } from "@/lib/form-lookup";
 import { publicTranscriptionError, sanitizeProviderDetail, soundsLikeNoise, transcriptEchoesPrompt, transcriptionPrompt } from "@/lib/transcript-guard";
 import { CARD_APPROVAL, chooseCardDesign, planCardPreview, rememberedCardRequest, rememberCardRequest, simulateCardDelivery, cardSimulationStore } from "@/lib/card-preview";
 import { NEWSLETTER_APPROVAL, advisorArchive, archiveIntent, newsletterArchiveTurn, rememberAdvisorArchive } from "@/lib/newsletter-archive";
@@ -2288,7 +2288,7 @@ async function formBrief(advisorId: number, text: string) {
     return "Useful Links could not be read. That is an access failure, not a missing form. I did not search the web.";
   }
   const saved = links.map((row) => ({ label: String(row.label || ""), url: String(row.url || "") })).filter((link) => !declinedSavedLink(text, link.label));
-  const matched = matchSavedFormLinks(saved, text);
+  const matched = preferredSavedFormLinks(saved, text);
   if (!matched.length || matched.length > 1) return explainFormLookup({ links: saved, request: text });
   const pageUrl = matched[0].url;
   let forms: FormChoice[] = [];
