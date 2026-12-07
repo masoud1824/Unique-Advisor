@@ -5,6 +5,7 @@ import { assembleWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
 import { declinedSavedLink, formWebPrompt, inspectSavedFormPage, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
+import { unclearFormAsk } from "../desk-workflows.ts";
 import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { readConnectedPreview } from "../provider-read.ts";
 import { unpackEletter } from "../eletter.ts";
@@ -159,6 +160,8 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       }
     },
     async searchForms(query) {
+      const unclear = unclearFormAsk(query);
+      if (unclear) return unclear;
       if (asksExplicitWebFormSearch(query)) return searchOpenWeb(query);
       const sql = await getSql();
       const links = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`;

@@ -248,6 +248,54 @@ function decodeText(value: string) {
     .trim();
 }
 
+const FORM_NOISE = new Set(["form", "forms", "from", "with", "that", "this", "your", "please", "find", "search", "need", "want", "show", "open", "look", "send", "file", "link", "links", "official", "canadian", "provider", "providers", "individual", "insurance", "useful", "page", "here", "pdf", "life", "policy", "request", "requested", "change", "online", "websites", "website", "saved", "canada", "only", "search", "websites"]);
+
+const FORM_INSURER_NAMES = ["canada life", "sun life", "empire life", "assumption life", "equitable life", "industrial alliance", "rbc insurance", "manulife", "equitable", "ivari", "desjardins", "assumption", "empire"];
+
+/** Words that name the form. Insurer, country, and generic words such as "change" do not count. */
+export function requestFormTerms(request: string) {
+  let text = String(request || "").toLowerCase();
+  for (const name of FORM_INSURER_NAMES) text = text.replace(new RegExp(`\\b${name}\\b`, "g"), " ");
+  const terms = text.split(/[^a-z0-9]+/).filter((word) => word.length > 3 && !FORM_NOISE.has(word) && !/^\d+$/.test(word));
+  return [...new Set(terms)];
+}
+
+function termSeen(term: string, hay: string) {
+  if (term === "owner" || term === "ownership") return /owner|ownership|policyowner/.test(hay);
+  if (term === "beneficiary" || term === "beneficiaries" || term === "designation") return /benefici|designat/.test(hay);
+  if (term === "withdrawal" || term === "withdraw") return /withdraw/.test(hay);
+  return hay.includes(term);
+}
+
+function formLabel(title: string, href: string) {
+  const label = String(title || "").trim();
+  let file = "";
+  try { file = decodeURIComponent(new URL(href).pathname.split("/").pop() || "").replace(/[-_]+/g, " "); } catch { file = ""; }
+  const human = label && label !== href && !/^https?:/i.test(label) && !/^\d+$/.test(label) ? label : "";
+  return `${human} ${file}`.trim().toLowerCase();
+}
+
+/** Every named part of the request has to be in the form title or file name. */
+export function formMatchesRequest(request: string, title: string, href = "") {
+  const terms = requestFormTerms(request);
+  if (!terms.length) return false;
+  const hay = formLabel(title, href);
+  return terms.every((term) => termSeen(term, hay));
+}
+
+/** A file that names a different service than the one requested. */
+export function formConflictsRequest(request: string, title: string, href = "") {
+  const asked = requestFormTerms(request);
+  if (!asked.length || formMatchesRequest(request, title, href)) return false;
+  const extras = requestFormTerms(formLabel(title, href)).filter((word) => !/\d/.test(word) && !asked.some((term) => termSeen(term, word) || termSeen(word, term)));
+  return extras.length > 0;
+}
+
+export function unclearFormAsk(request: string) {
+  if (requestFormTerms(request).length) return "";
+  return "I am not sure which form you want. Name the form itself, such as change of owner, beneficiary, address, loan, or withdrawal. I have not searched. Nothing was sent.";
+}
+
 export function formsFromPage(html: string, pageUrl: string): FormChoice[] {
   const forms: FormChoice[] = [];
   const seen = new Set<string>();
@@ -312,22 +360,11 @@ export function formsFromPage(html: string, pageUrl: string): FormChoice[] {
 }
 
 export function chooseForm(forms: FormChoice[], request: string): { kind: "one"; form: FormChoice } | { kind: "many"; forms: FormChoice[] } | { kind: "none" } {
-  const insurer = insurerIn(request);
-  const withoutInsurer = insurer ? request.toLowerCase().replace(insurer, " ") : request.toLowerCase();
-  const words = withoutInsurer.split(/[^a-z0-9]+/).filter((word) => word.length > 3 && !["form", "forms", "from", "official", "insurer", "please", "send", "with", "page", "useful", "link", "show", "here", "find", "open", "look"].includes(word));
-  if (!words.length) {
-    if (forms.length === 1) return { kind: "one", form: forms[0] };
-    if (forms.length > 1) return { kind: "many", forms };
-    return { kind: "none" };
-  }
-  const scored = forms.map((form) => ({
-    form,
-    score: words.filter((word) => `${form.title} ${form.href}`.toLowerCase().includes(word)).length,
-  }));
-  const best = scored.reduce((highest, item) => Math.max(highest, item.score), 0);
-  const pool = best > 0 ? scored.filter((item) => item.score === best).map((item) => item.form) : [];
-  if (pool.length === 1) return { kind: "one", form: pool[0] };
-  if (pool.length > 1) return { kind: "many", forms: pool };
+  const named = requestFormTerms(request);
+  if (!named.length) return forms.length ? { kind: "many", forms } : { kind: "none" };
+  const eligible = forms.filter((form) => formMatchesRequest(request, form.title, form.href));
+  if (eligible.length === 1) return { kind: "one", form: eligible[0] };
+  if (eligible.length > 1) return { kind: "many", forms: eligible };
   return { kind: "none" };
 }
 

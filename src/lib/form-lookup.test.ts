@@ -36,7 +36,7 @@ import {
   verifySavedDocument,
   webSearchBlockedNote,
 } from "./form-lookup.ts";
-import { chooseForm, formsFromPage } from "./desk-workflows.ts";
+import { chooseForm, formsFromPage, unclearFormAsk } from "./desk-workflows.ts";
 import { isFormAsk } from "./advisor-intent.ts";
 import { asksContactRecord, asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { orchestrationControl } from "./orchestration.ts";
@@ -361,6 +361,19 @@ describe("saved page before the authorized search", () => {
     assert.equal(found[0]?.title, "Transfer Of Ownership");
     assert.equal(found[1]?.href, page);
     assert.equal(pickLinkedForm(query, found)?.href, "https://www.example.com/document/976");
+    const canada = [
+      { title: "Beneficiary change", href: "https://www.canadalife.com/beneficiary-change.pdf" },
+      { title: "Transfer of ownership", href: "https://www.canadalife.com/transfer-of-ownership.pdf" },
+      { title: "Policy loan", href: "https://www.canadalife.com/policy-loan.pdf" },
+    ];
+    assert.equal(pickLinkedForm("i need change of owner form from canada life", canada)?.href, "https://www.canadalife.com/transfer-of-ownership.pdf");
+    assert.equal(pickLinkedForm("i need change of owner form from canada life", [canada[0]]), undefined);
+    assert.equal(pickLinkedForm("Canada Life policy loan form", canada)?.href, "https://www.canadalife.com/policy-loan.pdf");
+    const reported = pickReportedLinks("i need change of owner form from canada life", canada);
+    assert.equal(reported.kind, "form");
+    assert.equal(pickReportedLinks("i need change of owner form from canada life", canada).links[0]?.href, "https://www.canadalife.com/transfer-of-ownership.pdf");
+    assert.match(unclearFormAsk("I need a form from Canada Life"), /not sure which form/);
+    assert.equal(unclearFormAsk("i need change of owner form from canada life"), "");
     const articleOnly = await formFileFromPages(query, [{ title: "Article", href: "https://www.example.com/faq" }], (async () => new Response(`<a href="/how-to-transfer">How do I transfer the ownership</a>`, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch);
     assert.equal(articleOnly.length, 0);
   });

@@ -4,7 +4,7 @@ import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "./agent/model-config.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
-import { chooseSavedLink, chooseForm, formsFromPage } from "./desk-workflows.ts";
+import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk } from "./desk-workflows.ts";
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
@@ -452,14 +452,11 @@ export function rssResultLinks(xml: string) {
 }
 
 function asksOwnership(query: string) {
-  return /\bowner(?:ship)?\b|change of owner/i.test(query);
+  return requestFormTerms(query).includes("owner") || requestFormTerms(query).includes("ownership");
 }
 
 function matchesAskedForm(query: string, link: { title: string; href: string }) {
-  const hay = `${link.title} ${link.href}`.toLowerCase();
-  if (asksOwnership(query)) return /ownership|change-of-owner|change of owner|transferofownership|transfer-of-ownership/.test(hay);
-  if (/benefic/i.test(query)) return /benefic|designat/.test(hay);
-  return true;
+  return formMatchesRequest(query, link.title, link.href);
 }
 
 function formLikeLink(link: { title: string; href: string }) {
@@ -474,6 +471,7 @@ function linkScore(query: string, link: { title: string; href: string }) {
   if (/benefic|designat/.test(hay)) score += 4;
   if (/\/faq\/|change-of-beneficiary|beneficiary-change|how-to-change/.test(hay)) score += 1;
   if (/ownership|change-of-owner|transfer of ownership|change of owner/.test(hay)) score += 6;
+  if (/\.pdf(?:$|\?)|\/document\/\d+/.test(hay) && formConflictsRequest(query, link.title, link.href)) score -= 40;
   if (/\/document\/\d+/.test(hay)) score += 4;
   if (/\/forms?\b|forms-tools|insurance-forms/.test(hay)) score += 2;
   if (/retail|individual/.test(hay)) score += 3;
@@ -483,6 +481,7 @@ function linkScore(query: string, link: { title: string; href: string }) {
   if (/group-benefit|group benefit|affinity|\/group[-/]|group plans/.test(hay)) score -= 8;
   if (/\bindividual\b/i.test(query) && !/\bgroup\b/i.test(query) && /\bgroup\b/.test(hay)) score -= 4;
   if (/advisor\.|advisor-portal|\/advisors\//.test(hay) && !/\badvisor portal\b/i.test(query)) score -= 3;
+  if (/\bindividual\b/i.test(query) && /advisor/.test(hay)) score -= 8;
   if (/\bindividual\b/i.test(query) && /corporate|corporation|rdsp/.test(hay)) score -= 6;
   if (/[-_]fr(?:[-_.]|$)|french/.test(hay) && !/\b(?:french|français)\b/i.test(query)) score -= 8;
   if (/[-_]en(?:[-_.]|$)/.test(hay)) score += 2;
@@ -531,15 +530,22 @@ export function pickReportedLinks(query: string, links: Array<{ title: string; h
   const official = officialResultLinks(query, links).filter((link) => !/bing\.com|duckduckgo\.com|microsoft\.com|x\.ai|grok\.com/i.test(link.href));
   const fileLink = (href: string) => /\.pdf(?:$|\?)/i.test(href) || /\/document\/\d+/.test(href);
   const ranked = official.map((link) => ({ link, score: linkScore(query, link) })).sort((left, right) => right.score - left.score || left.link.href.localeCompare(right.link.href));
-  const pdf = ranked.find((item) => fileLink(item.link.href) && item.score >= 5 && (!asksOwnership(query) || matchesAskedForm(query, item.link)));
-  const page = ranked.find((item) => !fileLink(item.link.href) && item.score >= 3);
-  if (pdf) return { kind: "form" as const, links: [pdf.link, ...(page ? [page.link] : [])] };
-  const pages = ranked.filter((item) => formLikeLink(item.link) && item.score > 0).slice(0, 3).map((item) => item.link);
+  const pdfs = ranked.filter((item) => fileLink(item.link.href) && item.score >= 5 && !formConflictsRequest(query, item.link.title, item.link.href));
+  const positive = pdfs.filter((item) => matchesAskedForm(query, item.link));
+  const page = ranked.find((item) => !fileLink(item.link.href) && item.score >= 3 && matchesAskedForm(query, item.link));
+  if (positive.length > 1) return { kind: "unclear" as const, links: positive.map((item) => item.link) };
+  if (page && pdfs[0]) return { kind: "form" as const, links: [pdfs[0].link, page.link] };
+  if (positive.length === 1) return { kind: "form" as const, links: [positive[0].link] };
+  const pages = ranked.filter((item) => !fileLink(item.link.href) && formLikeLink(item.link) && item.score > 0).slice(0, 3).map((item) => item.link);
   if (pages.length) return { kind: "pages" as const, links: pages };
   return { kind: "none" as const, links: [] as Array<{ title: string; href: string }> };
 }
 
-export function reportedSearchNote(request: string, links: Array<{ title: string; href: string }>, kind: "form" | "pages") {
+export function reportedSearchNote(request: string, links: Array<{ title: string; href: string }>, kind: "form" | "pages" | "unclear") {
+  if (kind === "unclear") {
+    const choices = links.slice(0, 5).map((link) => `- ${link.title}\n${link.href}`).join("\n");
+    return `I found more than one form that could match “${request}”. Which one do you want?\n${choices}\nNothing was saved or sent.`;
+  }
   const lines = [
     `Provenance: public web search just now for “${request}”. These URLs were returned by that search. They are not a saved Useful Link. The file was not downloaded, so it was not marked verified.`,
   ];
@@ -589,9 +595,8 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   }
   if (choice.kind === "many") {
     const files = choice.forms.filter((form) => isFormFileHref(form.href));
-    if (files.length > 1) {
-      return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "Which form file?", ...files.slice(0, 6).map((form) => `${form.title}\n${form.href}`), closed].join("\n");
-    }
+    const shown = (files.length ? files : choice.forms).slice(0, 6);
+    return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "I am not sure which form you want. Which of these is it?", ...shown.map((form) => `${form.title}\n${form.href}`), "Name the form if none of these is it. Nothing was saved or sent."].join("\n");
   }
   return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form. It has no PDF or direct file link.", ask, closed].join("\n");
 }
@@ -641,15 +646,22 @@ async function acceptedFormFile(href: string, fetchImpl: typeof fetch) {
 /** The form address listed on an official page. An HTML article is not a form file. */
 export function pickLinkedForm(query: string, links: Array<{ title: string; href: string }>) {
   const ownership = /\bowner(?:ship)?\b/i.test(query);
+  const support = links.some((link) => !isFormFileHref(link.href) && matchesAskedForm(query, link));
   const ranked = links.map((link) => {
     const hay = `${link.title} ${link.href}`.toLowerCase();
     let score = linkScore(query, link);
     if (ownership && /transfer of ownership|change of ownership|change of owner/.test(hay)) score += 8;
     if (/\.pdf(?:$|\?)/i.test(link.href)) score += 3;
     return { link, score };
-  }).filter((item) => item.score >= 8 && isFormFileHref(item.link.href));
+  }).filter((item) => {
+    if (item.score < 8 || !isFormFileHref(item.link.href) || formConflictsRequest(query, item.link.title, item.link.href)) return false;
+    return matchesAskedForm(query, item.link) || support;
+  });
   ranked.sort((left, right) => right.score - left.score || left.link.href.localeCompare(right.link.href));
-  return ranked[0]?.link;
+  const positive = ranked.filter((item) => matchesAskedForm(query, item.link));
+  if (positive.length > 1) return undefined;
+  if (support && ranked[0]) return ranked[0].link;
+  return positive[0]?.link;
 }
 
 export function withDropboxSaveAsk(reply: string) {
@@ -723,7 +735,7 @@ async function searchWithGrok(query: string, fetchImpl: typeof fetch): Promise<{
         max_output_tokens: 400,
         max_tool_calls: 4,
         reasoning: { effort: "low" },
-        input: [{ role: "user", content: `Find the PDF file for this official form, not the HTML page that merely lists it. Cite the .pdf address and the page that links to it. If it is a change of owner or transfer of ownership, cite that PDF, not a different service form. Skip the homepage, login, and group-benefits pages. Request: ${query}` }],
+        input: [{ role: "user", content: `Find the PDF file for this exact official form, not a different service and not the HTML page that merely lists it. A change of owner or transfer of ownership is not a beneficiary form. A beneficiary change is not an ownership form. Cite only the matching .pdf and the page that links to it. Skip the homepage, login, and group-benefits pages. Request: ${query}` }],
         tools: [tool],
       }),
       signal: AbortSignal.timeout(40000),
@@ -756,6 +768,8 @@ export async function searchPublicFormPages(request: string, fetchImpl: typeof f
 export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = fetch) {
   const query = String(request || "").replace(/\s+/g, " ").trim().slice(0, 180);
   if (!query) return "Say what to look up. Nothing was searched or sent.";
+  const unclear = unclearFormAsk(query);
+  if (unclear) return unclear;
   if (isolatedTestRequested() && isolatedDataDir() === ISOLATED_TEST_DIR) {
     return "This isolated test copy did not search the public web. Nothing was invented. Nothing was sent.";
   }
@@ -769,8 +783,11 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   const cited = await searchWithGrok(query, fetchImpl);
   if (!cited.ok && cited.access) lastAccess = cited.access;
   const formQuery = /\bform\b|\bbeneficiar|\.pdf\b|\bownership\b|\bowner\b/i.test(query);
+  const namedFiles = (links: Array<{ title: string; href: string }>) => links.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !formConflictsRequest(query, link.title, link.href));
   if (cited.ok && formQuery) {
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link));
+    const several = namedFiles(pages);
+    if (several.length > 1) return reportedSearchNote(query, several, "unclear");
     const opened = await formFileFromPages(query, pages, fetchImpl);
     if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
     return "The public search ran. It did not return the PDF or the direct link to that form. A page that only lists the form is not the form. No form URL was invented. Nothing was saved or sent.";
@@ -813,10 +830,7 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
 }
 
 export function formsOnSavedPage(html: string, pageUrl: string, request: string): FormChoice[] {
-  return formsFromPage(html, pageUrl).filter((form) => {
-    const hay = `${form.title} ${form.purpose}`.toLowerCase();
-    const words = request.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 4 && !STOP.has(word));
-    if (!words.length) return true;
-    return words.some((word) => hay.includes(word));
-  });
+  const forms = formsFromPage(html, pageUrl);
+  if (!requestFormTerms(request).length) return forms;
+  return forms.filter((form) => formMatchesRequest(request, form.title, form.href));
 }

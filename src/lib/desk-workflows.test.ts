@@ -103,6 +103,22 @@ describe("desk workflows", () => {
     assert.equal(one.kind, "one");
     if (one.kind === "one") assert.equal(one.form.title, "Life insurance application");
     assert.equal(chooseForm([], "Canada Life dental form").kind, "none");
+    const library = [
+      { title: "Beneficiary change", href: "https://www.canadalife.com/beneficiary-change.pdf", purpose: "change a beneficiary", jurisdiction: "unknown", version: "unknown" },
+      { title: "Transfer of ownership", href: "https://www.canadalife.com/transfer-of-ownership.pdf", purpose: "transfer the policy owner", jurisdiction: "unknown", version: "unknown" },
+      { title: "Policy loan", href: "https://www.canadalife.com/policy-loan.pdf", purpose: "request a loan", jurisdiction: "unknown", version: "unknown" },
+      { title: "Address change", href: "https://www.canadalife.com/address-change.pdf", purpose: "change the address", jurisdiction: "unknown", version: "unknown" },
+    ];
+    const owner = chooseForm(library, "i need change of owner form from canada life");
+    assert.equal(owner.kind, "one");
+    if (owner.kind === "one") assert.equal(owner.form.title, "Transfer of ownership");
+    assert.equal(chooseForm([library[0]], "i need change of owner form from canada life").kind, "none");
+    const loan = chooseForm(library, "Canada Life policy loan form");
+    assert.equal(loan.kind, "one");
+    if (loan.kind === "one") assert.equal(loan.form.title, "Policy loan");
+    const address = chooseForm(library, "address change form from Canada Life");
+    assert.equal(address.kind, "one");
+    if (address.kind === "one") assert.equal(address.form.title, "Address change");
     const table = `
       <tr class="fg-card">
         <span class="fg-card__title">Insurance Application</span>
