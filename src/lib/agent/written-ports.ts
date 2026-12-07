@@ -4,7 +4,7 @@ import { shownWebsite } from "../advisor-website.ts";
 import { assembleWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
-import { declinedSavedLink, formWebPrompt, inspectSavedFormPage, linksForFormRequest, searchOpenWeb } from "../form-lookup.ts";
+import { declinedSavedLink, formWebPrompt, inspectSavedFormPage, matchSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
 import { unclearFormAsk } from "../desk-workflows.ts";
 import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { readConnectedPreview } from "../provider-read.ts";
@@ -166,8 +166,17 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const sql = await getSql();
       const links = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`;
       const saved = links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })).filter((link) => !declinedSavedLink(query, link.label));
-      const matched = linksForFormRequest(saved, query);
-      if (matched.length > 1) return `Which saved page?\n${matched.map((link) => `- ${link.label}`).join("\n")}\nNothing was sent.`;
+      const matched = matchSavedFormLinks(saved, query);
+      if (matched.length > 1) {
+        const notes: string[] = [];
+        for (const link of matched.slice(0, 4)) notes.push(await inspectSavedFormPage(query, link));
+        const found = notes.filter((note) => /Form file:/i.test(note));
+        if (found.length === 1) return found[0];
+        if (found.length > 1) return `${found.join("\n\n")}\nWhich of these files do you want? Nothing was saved or sent.`;
+        const blocked = notes.find((note) => /access failure|was not inspected|did not open/i.test(note));
+        if (blocked) return blocked;
+        return formWebPrompt(query);
+      }
       if (matched.length === 1) return inspectSavedFormPage(query, matched[0]);
       return formWebPrompt(query);
     },

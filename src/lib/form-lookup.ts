@@ -4,7 +4,7 @@ import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "./agent/model-config.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
-import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk, requestedCompanyTokens, formSearchQuery } from "./desk-workflows.ts";
+import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk, requestedCompanyTokens, formSearchQuery, isAcceptanceFixture } from "./desk-workflows.ts";
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
@@ -344,8 +344,11 @@ export function savedLinkBlockedNote(label: string, href: string) {
 }
 
 export function matchSavedFormLinks(links: SavedLink[], request: string) {
-  const named = /\b(?:canada life|manulife|sun life|assumption|empire life|industrial alliance|rbc insurance|desjardins|ivari|equitable)\b/i.test(request);
-  return named ? chooseSavedLink(links, request) : linksForFormRequest(links, request);
+  const named = /\b(?:canada life|manulife|sun life|assumption|empire life|industrial alliance|rbc insurance|desjardins|ivari|equitable|bmo)\b/i.test(request);
+  const matched = named ? chooseSavedLink(links, request) : linksForFormRequest(links, request);
+  if (/acceptance\s*[—–-]\s*ivari/i.test(request)) return matched;
+  const live = matched.filter((link) => !isAcceptanceFixture(link.label));
+  return live.length ? live : matched;
 }
 
 /** Lookup result before any fill, save, or upload. A blocked page read is not a miss. */

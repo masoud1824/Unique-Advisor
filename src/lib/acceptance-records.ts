@@ -72,11 +72,6 @@ export async function ensureAcceptanceRecords(advisorId: number) {
     url text not null,
     created_at timestamptz not null default now()
   )`);
-  const linkLabel = "Acceptance — ivari forms";
-  const link = await sql`select id from useful_links where advisor_id = ${advisorId} and label = ${linkLabel} limit 1`;
-  if (!link[0]) {
-    await sql`insert into useful_links (advisor_id, label, url) values (${advisorId}, ${linkLabel}, ${"https://ivari.ca/resources/faq/forms-and-guides/"})`;
-  }
   const letterTitle = ACCEPTANCE_LETTER_TITLE;
   const letter = await sql`select id from saved_letters where advisor_id = ${advisorId} and title = ${letterTitle} limit 1`;
   if (!letter[0]) {
@@ -142,6 +137,11 @@ export async function ensureAcceptanceRecords(advisorId: number) {
 export async function resetAcceptanceDrafts(advisorId: number) {
   await ensureAcceptanceRecords(advisorId);
   const sql = await getSql();
+  const linkLabel = "Acceptance — ivari forms";
+  const link = await sql`select id from useful_links where advisor_id = ${advisorId} and label = ${linkLabel} limit 1`;
+  if (!link[0]) {
+    await sql`insert into useful_links (advisor_id, label, url) values (${advisorId}, ${linkLabel}, ${"https://ivari.ca/resources/faq/forms-and-guides/"})`;
+  }
   await sql`update saved_letters set subject = ${ACCEPTANCE_LETTER_TITLE}, body = ${packedLetter()} where advisor_id = ${advisorId} and title = ${ACCEPTANCE_LETTER_TITLE}`;
   await sql`update saved_letters set subject = ${ACCEPTANCE_NEWSLETTER_TITLE}, body = ${packedNewsletter()} where advisor_id = ${advisorId} and title = ${ACCEPTANCE_NEWSLETTER_TITLE}`;
   await sql`update drip_campaigns set steps = ${ACCEPTANCE_CAMPAIGN_STEPS}, every_days = 7, active = false, next_index = 0, next_at = null, contact_ids = ${"[]"} where advisor_id = ${advisorId} and name = ${ACCEPTANCE_CAMPAIGN}`;

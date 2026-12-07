@@ -15,6 +15,7 @@ import {
   inspectSavedFormPage,
   isFormWebAgreement,
   linksForFormRequest,
+  matchSavedFormLinks,
   pendingFormRequest,
   publicHttpsTarget,
   publicResultLinks,
@@ -72,6 +73,11 @@ describe("useful links before the web", () => {
       { label: "Notes", url: "https://example.test/notes" },
     ];
     assert.equal(linksForFormRequest(links, "find the equitable beneficiary form").length, 1);
+    const ivari = [
+      { label: "Ivari Insurance Forms", url: "https://ivari.ca/resources/faq/forms-and-guides/" },
+      { label: "Acceptance — ivari forms", url: "https://ivari.ca/resources/faq/forms-and-guides/" },
+    ];
+    assert.deepEqual(matchSavedFormLinks(ivari, "change of owner form from ivari life").map((link) => link.label), ["Ivari Insurance Forms"]);
     assert.match(blockedReadNote(), /not treated as not found/);
     assert.match(webSearchBlockedNote(), /was not searched/);
     const blocked = explainFormLookup({
