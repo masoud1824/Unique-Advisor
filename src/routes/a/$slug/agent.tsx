@@ -448,7 +448,6 @@ function AgentPanel({ slug, initialCode = "", embedded = false }: { slug: string
       `}</style>
       {!embedded && <p className="eyebrow">Agent Preview</p>}
       {!embedded && <h1>{ASSISTANT_NAME}</h1>}
-      {!embedded && <p><a href={`/a/${slug}/claude`}>Claude Managed Agents prototype</a>. This assistant is unchanged.</p>}
       {embedded && (
       <form className="agent-embed-compose" aria-label="Request" onSubmit={(event) => { event.preventDefault(); void send(text, "typed"); }}>
         <label htmlFor="agent-request">Ask the AI assistant</label>

@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { executeTool, type ToolPorts } from "./tools.ts";
 import { emptyState, TOKEN_ALLOWANCE, claimReservation } from "./state.ts";
 import { runPrototypeTurn, stopAudioDoesNotCancelTask } from "./run.ts";
-import type { ManagedEvent, ManagedTransport } from "./client.ts";
+import { claudePrototypeEnabled, type ManagedEvent, type ManagedTransport } from "./client.ts";
 
 const ports = (): ToolPorts & { sent: number; booked: string[] } => ({
   sent: 0,
@@ -197,6 +197,10 @@ describe("Claude Managed Agents prototype", () => {
     const off = await runPrototypeTurn({ lane: "A", text: "hello", ports: ports() });
     assert.match(off.reply, /switch is off/);
     assert.match(off.reply, /No request was made|No keyword/);
+    process.env.UA_CLAUDE_PROTOTYPE = "0";
+    assert.equal(claudePrototypeEnabled(), false);
+    const zero = await runPrototypeTurn({ lane: "A", text: "hello", ports: ports() });
+    assert.match(zero.reply, /switch is off/);
     if (previous === undefined) delete process.env.UA_CLAUDE_PROTOTYPE;
     else process.env.UA_CLAUDE_PROTOTYPE = previous;
     const dead = scripted([]);

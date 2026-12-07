@@ -470,7 +470,9 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.match(answer, /No keyword reply was used/);
     const hold = answer.indexOf("transcriptHold");
     assert.ok(hold > written);
-    const between = answer.slice(written, answer.indexOf("return replyWith", written));
+    const marker = answer.indexOf("replyWith(gate.row.id, chatId, written.reply", written);
+    assert.ok(marker > written);
+    const between = answer.slice(written, marker);
     assert.doesNotMatch(between, /taskKind|hearWithGrok|pieceChange|directAdvisorCommand/);
   });
 

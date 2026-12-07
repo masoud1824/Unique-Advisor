@@ -1,8 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { createServerFn } from "@tanstack/react-start";
 import { useRef, useState } from "react";
 import { speakAssistant, transcribeAssistant } from "@/lib/assistant.functions";
+import { claudePrototypeEnabled } from "@/lib/claude-managed/client";
+
+const readClaudePrototypeGate = createServerFn({ method: "GET" }).handler(async () => {
+  return { enabled: claudePrototypeEnabled() };
+});
 
 export const Route = createFileRoute("/a/$slug/claude")({
+  loader: () => readClaudePrototypeGate(),
   component: ClaudePrototypePage,
 });
 
@@ -27,6 +34,19 @@ type Turn = {
 const VOICES = ["ash", "coral", "marin", "cedar"];
 
 function ClaudePrototypePage() {
+  const gate = Route.useLoaderData();
+  if (!gate.enabled) {
+    return (
+      <main style={{ maxWidth: 640, margin: "0 auto", padding: 24 }}>
+        <h1>This page is not available.</h1>
+        <p>The Claude prototype is off. Nothing was requested.</p>
+      </main>
+    );
+  }
+  return <ClaudePrototypeDesk />;
+}
+
+function ClaudePrototypeDesk() {
   const { slug } = Route.useParams();
   const [code, setCode] = useState(() => (typeof sessionStorage === "undefined" ? "" : sessionStorage.getItem("ua-claude-code") || ""));
   const [lane, setLane] = useState<"A" | "B">("A");

@@ -1661,10 +1661,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
           setChoiceNote("");
         }
         await offerSpeech(reply);
-        if (!fromVoice) {
-          const script = spokenBrief(reply, content) || playableReplyLine(reply, content);
-          if (script) void speakScript(script);
-        }
+        if (!fromVoice) showReply(reply);
         await refresh(id);
         if (mine !== generation.current) return;
         setTurns((current) => current.some((turn) => turn.role === "assistant" && turn.content === reply) ? current : [...current, { role: "user" as const, content, at: new Date().toISOString() }, { role: "assistant" as const, content: reply, at: new Date().toISOString() }]);

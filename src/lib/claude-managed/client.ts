@@ -27,8 +27,12 @@ export function anthropicKey() {
   return String(process.env.ANTHROPIC_API_KEY || "").trim();
 }
 
+export function claudePrototypeEnabled() {
+  return process.env.UA_CLAUDE_PROTOTYPE === "1";
+}
+
 export function managedAgentsConfigured() {
-  if (process.env.UA_CLAUDE_PROTOTYPE !== "1") return { ok: false as const, reason: "The Claude prototype switch is off. Set UA_CLAUDE_PROTOTYPE=1 on the staging project. No request was made." };
+  if (!claudePrototypeEnabled()) return { ok: false as const, reason: "The Claude prototype switch is off. Set UA_CLAUDE_PROTOTYPE=1 on the staging project. No request was made." };
   if (!anthropicKey()) return { ok: false as const, reason: "ANTHROPIC_API_KEY is not set on the staging project. No Managed Agents request was made." };
   return { ok: true as const };
 }

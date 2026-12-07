@@ -4784,7 +4784,8 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
         });
       }
       handled = written.calledModel ? "grok" : "model-unavailable";
-      return replyWith(gate.row.id, chatId, written.reply, onDelta, written.actions);
+      const sent = await replyWith(gate.row.id, chatId, written.reply, onDelta, written.actions);
+      return { ...sent, requestedModel: written.requestedModel, returnedModel: written.returnedModel, calledModel: written.calledModel };
     }
     const uncertain = data.transcriptConfirmed ? null : transcriptHold(latest.content);
     if (uncertain) {

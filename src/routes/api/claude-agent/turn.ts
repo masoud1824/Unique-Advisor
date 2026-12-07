@@ -3,6 +3,7 @@ import { gateAdvisor } from "@/lib/advisor-db";
 import { readApprovedPdfBytes, readApprovedUsefulLink, searchOpenWeb } from "@/lib/form-lookup";
 import { outboundBlocked } from "@/lib/outbound-guard";
 import type { Lane } from "@/lib/claude-managed/catalog";
+import { claudePrototypeEnabled } from "@/lib/claude-managed/client";
 import { runPrototypeTurn } from "@/lib/claude-managed/run";
 import { draftHash, type PrototypeState } from "@/lib/claude-managed/state";
 import { loadPrototype, savePrototype } from "@/lib/claude-managed/store";
@@ -53,6 +54,9 @@ export const Route = createFileRoute("/api/claude-agent/turn")({
   server: {
     handlers: {
       POST: async ({ request }) => {
+        if (!claudePrototypeEnabled()) {
+          return Response.json({ ok: false, reply: "The Claude prototype is off. No request was made." }, { status: 404 });
+        }
         const body = await request.json().catch(() => null) as { slug?: string; code?: string; lane?: string; text?: string; interrupt?: boolean; load?: boolean } | null;
         const gate = await gateAdvisor(body?.slug || "", body?.code || "").catch(() => null);
         if (!gate || !("ok" in gate) || !gate.ok) {
