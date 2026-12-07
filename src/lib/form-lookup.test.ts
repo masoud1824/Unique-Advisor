@@ -31,6 +31,7 @@ import {
   isJunkResult,
   searchOpenWeb,
   pickReportedLinks,
+  withDropboxSaveAsk,
   withSearchUrls,
   withPendingForm,
   verifySavedDocument,
@@ -374,6 +375,28 @@ describe("saved page before the authorized search", () => {
     assert.equal(pickReportedLinks("i need change of owner form from canada life", canada).links[0]?.href, "https://www.canadalife.com/transfer-of-ownership.pdf");
     assert.match(unclearFormAsk("I need a form from Canada Life"), /not sure which form/);
     assert.equal(unclearFormAsk("i need change of owner form from canada life"), "");
+    const bmo = pickReportedLinks("i need change of owner form from bmo life", [
+      { title: "Ownership transfers", href: "https://www.bmo.com/advisor/PDFs/ownership-transfers-813e.pdf" },
+      { title: "Policy Owner Identification 576E", href: "https://advisorsupport.bmoinsurance.com/Policy%20Owner%20Identification%20576E.pdf" },
+      { title: "Change of Policy Ownership Form 409E", href: "https://www.bmo.com/advisor/canada/internet/us/files/Change_of_Policy_Ownership_Form_409E.pdf" },
+      { title: "Ownership Change", href: "https://www.unitedlife.com/UNL-3009_Ownership_Change_Form_Annuities.PDF" },
+      { title: "Change of ownership", href: "https://www.chubb.com/change-of-ownership-form.pdf" },
+    ]);
+    assert.equal(bmo.kind, "form");
+    assert.deepEqual(bmo.links.map((link) => link.href), ["https://www.bmo.com/advisor/canada/internet/us/files/Change_of_Policy_Ownership_Form_409E.pdf"]);
+    const wrongOnly = pickReportedLinks("i need change of owner form from bmo life", [
+      { title: "Policy Owner Identification 576E", href: "https://www.bmo.com/advisor/PDFs/Policy%20Owner%20Identification%20576E.pdf" },
+      { title: "Ownership transfers", href: "https://www.bmo.com/advisor/PDFs/ownership-transfers-813e.pdf" },
+    ]);
+    assert.equal(wrongOnly.kind, "none");
+    const acme = pickReportedLinks("change of address form from acme assurance", [
+      { title: "Policy owner identification", href: "https://www.acmeassurance.com/policy-owner-identification.pdf" },
+      { title: "Change of address", href: "https://www.acmeassurance.com/change-of-address.pdf" },
+      { title: "Change of address", href: "https://www.otherlife.com/change-of-address.pdf" },
+    ]);
+    assert.equal(acme.kind, "form");
+    assert.deepEqual(acme.links.map((link) => link.href), ["https://www.acmeassurance.com/change-of-address.pdf"]);
+    assert.doesNotMatch(withDropboxSaveAsk("Which of these do you want?\nhttps://www.bmo.com/a.pdf\nhttps://www.bmo.com/b.pdf"), /Dropbox/);
     const articleOnly = await formFileFromPages(query, [{ title: "Article", href: "https://www.example.com/faq" }], (async () => new Response(`<a href="/how-to-transfer">How do I transfer the ownership</a>`, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch);
     assert.equal(articleOnly.length, 0);
   });

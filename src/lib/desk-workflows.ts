@@ -250,7 +250,7 @@ function decodeText(value: string) {
 
 const FORM_NOISE = new Set(["form", "forms", "from", "with", "that", "this", "your", "please", "find", "search", "need", "want", "show", "open", "look", "send", "file", "link", "links", "official", "canadian", "provider", "providers", "individual", "insurance", "useful", "page", "here", "pdf", "life", "policy", "request", "requested", "change", "online", "websites", "website", "saved", "canada", "only", "search", "websites"]);
 
-const FORM_INSURER_NAMES = ["canada life", "sun life", "empire life", "assumption life", "equitable life", "industrial alliance", "rbc insurance", "manulife", "equitable", "ivari", "desjardins", "assumption", "empire"];
+const FORM_INSURER_NAMES = ["canada life", "sun life", "empire life", "assumption life", "equitable life", "industrial alliance", "rbc insurance", "bmo life", "bmo insurance", "manulife", "equitable", "ivari", "desjardins", "assumption", "empire", "bmo"];
 
 /** Words that name the form. Insurer, country, and generic words such as "change" do not count. */
 export function requestFormTerms(request: string) {
@@ -275,12 +275,50 @@ function formLabel(title: string, href: string) {
   return `${human} ${file}`.trim().toLowerCase();
 }
 
-/** Every named part of the request has to be in the form title or file name. */
+const WORD_PATTERN: Record<string, string> = {
+  owner: "owner(?:ship)?|policyowner",
+  ownership: "owner(?:ship)?|policyowner",
+  beneficiary: "beneficiar(?:y|ies)?|designation",
+  beneficiaries: "beneficiar(?:y|ies)?|designation",
+  designation: "beneficiar(?:y|ies)?|designation",
+  withdrawal: "withdraw(?:al)?",
+  withdraw: "withdraw(?:al)?",
+};
+
+/** The company named in the request, from a known insurer or from "from …". */
+export function requestedCompanyTokens(request: string) {
+  const text = String(request || "").toLowerCase();
+  const known = FORM_INSURER_NAMES.find((name) => new RegExp(`\\b${name}\\b`).test(text));
+  const spoken = text.match(/\bfrom\s+([a-z0-9][a-z0-9'&. -]{1,48}?)(?:\s+form\b|\s*$)/)?.[1] || "";
+  const source = known || spoken;
+  return [...new Set(source.split(/[^a-z0-9]+/).filter((word) => word.length > 2 && !["life", "insurance", "financial", "assurance", "company", "the", "and"].includes(word)))];
+}
+
+function changeObject(request: string) {
+  const match = String(request || "").toLowerCase().match(/\b(?:change|transfer)\s+of\s+(?:policy\s+|the\s+)?([a-z][a-z ]{0,40}?)(?:\s+form\b|\s+from\b|\s*$)/);
+  if (!match) return "";
+  const words = match[1].trim().split(/[^a-z]+/).filter((word) => word.length > 2 && !["policy", "the", "form"].includes(word));
+  if (!words.length) return "";
+  return words.map((word) => WORD_PATTERN[word] || word).join(".{0,20}");
+}
+
+/** The file title has to be the form that was asked for. A related form from the same company is not a match. */
 export function formMatchesRequest(request: string, title: string, href = "") {
+  const hay = formLabel(title, href);
+  const object = changeObject(request);
+  if (object) return new RegExp(`(?:change|transfer) of (?:policy |the )?(?:${object})|(?:${object}) change`, "i").test(hay);
   const terms = requestFormTerms(request);
   if (!terms.length) return false;
-  const hay = formLabel(title, href);
   return terms.every((term) => termSeen(term, hay));
+}
+
+/** Search wording that names the form, so a related file is not what gets cited. */
+export function formSearchQuery(request: string) {
+  const text = String(request || "").replace(/\s+/g, " ").trim();
+  const object = text.match(/\b(?:change|transfer)\s+of\s+(?:policy\s+|the\s+)?([a-z][a-z ]{0,40}?)(?:\s+form\b|\s+from\b|\s*$)/i)?.[1]?.trim();
+  if (object && /\bowner/.test(object)) return `${text} "change of policy ownership" OR "change of ownership" filetype:pdf`;
+  if (object) return `${text} "change of ${object}" OR "transfer of ${object}" filetype:pdf`;
+  return `${text} filetype:pdf`;
 }
 
 /** A file that names a different service than the one requested. */

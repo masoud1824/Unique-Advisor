@@ -4,7 +4,7 @@ import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "./agent/model-config.ts";
 import type { FormChoice, SavedLink } from "./desk-workflows.ts";
-import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk } from "./desk-workflows.ts";
+import { chooseSavedLink, chooseForm, formsFromPage, formMatchesRequest, formConflictsRequest, requestFormTerms, unclearFormAsk, requestedCompanyTokens, formSearchQuery } from "./desk-workflows.ts";
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
 export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.";
@@ -410,6 +410,7 @@ const PROVIDER_SITES = [
   { name: /\brbc insurance\b/i, hosts: ["rbcinsurance.com"] },
   { name: /\bdesjardins\b/i, hosts: ["desjardins.com"] },
   { name: /\bivari\b/i, hosts: ["ivari.ca"] },
+  { name: /\bbmo\b/i, hosts: ["bmo.com", "bmoinsurance.com"] },
 ];
 
 function officialHosts(query: string) {
@@ -428,11 +429,22 @@ function hostMatches(href: string, hosts: string[]) {
   }
 }
 
-/** Keep a named insurer's own sites when the advisor asked for an official provider page. */
+function companySeen(token: string, title: string, href: string) {
+  try {
+    const host = new URL(href).hostname.toLowerCase().replace(/^www\./, "");
+    if (host.includes(token)) return true;
+  } catch {
+    return false;
+  }
+  return new RegExp(`\\b${token}\\b`, "i").test(title);
+}
+
+/** Keep a named company's own pages. A different company is not a match, even when its file has a similar name. */
 export function officialResultLinks(query: string, links: Array<{ title: string; href: string }>) {
   const hosts = officialHosts(query);
-  if (!hosts.length) return links;
-  return links.filter((link) => hostMatches(link.href, hosts));
+  const tokens = requestedCompanyTokens(query);
+  if (!hosts.length && !tokens.length) return links;
+  return links.filter((link) => hosts.length ? hostMatches(link.href, hosts) : tokens.every((token) => companySeen(token, link.title, link.href)));
 }
 
 export function rssResultLinks(xml: string) {
@@ -665,8 +677,10 @@ export function pickLinkedForm(query: string, links: Array<{ title: string; href
 }
 
 export function withDropboxSaveAsk(reply: string) {
+  if (/which (?:one|of these)|more than one|did not return the PDF|not sure which form|I have not searched/i.test(reply)) return reply;
   const urls = [...String(reply || "").matchAll(/https:\/\/[^\s<>"']+/g)].map((match) => match[0].replace(/[),.;]+$/g, ""));
-  if (!urls.some((url) => isFormFileHref(url))) return reply;
+  const files = urls.filter((url) => isFormFileHref(url));
+  if (files.length !== 1) return reply;
   if (/save this form in Dropbox/i.test(reply)) return reply;
   return `${reply.trim()}\n${FORM_DROPBOX_ASK}`;
 }
@@ -735,7 +749,7 @@ async function searchWithGrok(query: string, fetchImpl: typeof fetch): Promise<{
         max_output_tokens: 400,
         max_tool_calls: 4,
         reasoning: { effort: "low" },
-        input: [{ role: "user", content: `Find the PDF file for this exact official form, not a different service and not the HTML page that merely lists it. A change of owner or transfer of ownership is not a beneficiary form. A beneficiary change is not an ownership form. Cite only the matching .pdf and the page that links to it. Skip the homepage, login, and group-benefits pages. Request: ${query}` }],
+        input: [{ role: "user", content: `Find the PDF file for this exact official form, not a different service and not the HTML page that merely lists it. A change of owner means the change of policy ownership form, not a policy owner identification form and not another insurer. A beneficiary change is not an ownership form. Cite only the matching .pdf and the page that links to it. Skip the homepage, login, and group-benefits pages. Request: ${query}` }],
         tools: [tool],
       }),
       signal: AbortSignal.timeout(40000),
@@ -770,17 +784,18 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   if (!query) return "Say what to look up. Nothing was searched or sent.";
   const unclear = unclearFormAsk(query);
   if (unclear) return unclear;
+  const lookup = formSearchQuery(query).slice(0, 240);
   if (isolatedTestRequested() && isolatedDataDir() === ISOLATED_TEST_DIR) {
     return "This isolated test copy did not search the public web. Nothing was invented. Nothing was sent.";
   }
   const engines = [
-    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
-    `https://duckduckgo.com/html/?q=${encodeURIComponent(query)}`,
-    `https://www.bing.com/search?format=rss&q=${encodeURIComponent(query)}`,
+    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(lookup)}`,
+    `https://duckduckgo.com/html/?q=${encodeURIComponent(lookup)}`,
+    `https://www.bing.com/search?format=rss&q=${encodeURIComponent(lookup)}`,
   ];
   let lastAccess = "The search page did not open. That is an access failure, not a missing form.";
   let generalOfficial: Array<{ title: string; href: string }> = [];
-  const cited = await searchWithGrok(query, fetchImpl);
+  const cited = await searchWithGrok(lookup, fetchImpl);
   if (!cited.ok && cited.access) lastAccess = cited.access;
   const formQuery = /\bform\b|\bbeneficiar|\.pdf\b|\bownership\b|\bowner\b/i.test(query);
   const namedFiles = (links: Array<{ title: string; href: string }>) => links.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !formConflictsRequest(query, link.title, link.href));
