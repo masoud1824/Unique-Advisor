@@ -2,6 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "installCommand": "npm install --omit=dev --no-audit --no-fund",
   "framework": null,
+  "functions": {
+    "src/routes/api/**/*.ts": { "maxDuration": 60 }
+  },
   "regions": ["yul1"],
   "crons": [
     {

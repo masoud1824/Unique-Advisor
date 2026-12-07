@@ -12,6 +12,7 @@ import {
   agreesToPendingFormSearch,
   clipDeskHistory,
   formRequestText,
+  collapseSavedFormNotes,
   inspectSavedFormPage,
   isFormWebAgreement,
   libraryPageHrefs,
@@ -519,6 +520,14 @@ describe("saved page before the authorized search", () => {
     }) as typeof fetch, lookup);
     assert.match(note, /Form file: https:\/\/www\.bmo\.com\/advisor\/canada\/internet\/us\/files\/drug-usage-questionnaire-144e\.pdf/);
     assert.doesNotMatch(note, /alcohol-usage|did not open|was not inspected/);
+  });
+
+  it("reports one access failure when two saved labels point at the same BMO page", () => {
+    const page = "https://www.bmo.com/en-ca/main/insurance-advisors/forms-and-materials/";
+    const first = `Saved Useful Link: BMO Forms\n${page}\nThe page did not open. That is an access failure, not a missing form. The saved page was not inspected.`;
+    const second = `Saved Useful Link: BMO Life Forms\n${page}\nThe page did not open. That is an access failure, not a missing form. The saved page was not inspected.`;
+    assert.equal(collapseSavedFormNotes([first, second]), first);
+    assert.equal(collapseSavedFormNotes([first, "Form file: https://www.bmo.com/a.pdf"]), "");
   });
 
   it("keeps the pending form when a long reply is clipped", () => {

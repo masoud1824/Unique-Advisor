@@ -33,22 +33,50 @@ function pageLooksBlocked(text: string) {
 
 /** The desk's network is often refused by the insurer site. A public reader still returns the links on that page. */
 async function readViaPublicReader(pageHref: string, fetchImpl: typeof fetch): Promise<PublicRead | null> {
-  const reader = publicHttpsTarget(`https://r.jina.ai/${pageHref}`);
-  if (!reader.ok) return null;
-  try {
-    const response = await fetchImpl(reader.href, {
-      method: "GET",
-      redirect: "follow",
-      headers: { Accept: "text/plain", "User-Agent": LIBRARY_FETCH },
-      signal: AbortSignal.timeout(18000),
-    });
-    if (!response.ok) return null;
-    const html = markdownLinksToHtml((await response.text()).slice(0, READ_LIMIT));
-    if (!html.includes("<a ")) return null;
-    return { ok: true, text: html, finalUrl: pageHref, contentType: "text/html" };
-  } catch {
-    return null;
+  const readers = [`https://r.jina.ai/${pageHref}`, `https://eu.r.jina.ai/${pageHref}`];
+  for (const candidate of readers) {
+    const reader = publicHttpsTarget(candidate);
+    if (!reader.ok) continue;
+    try {
+      const response = await fetchImpl(reader.href, {
+        method: "GET",
+        redirect: "follow",
+        headers: { Accept: "text/plain,text/html", "User-Agent": LIBRARY_BROWSER },
+        signal: AbortSignal.timeout(12000),
+      });
+      if (!response.ok) continue;
+      const raw = (await response.text()).slice(0, READ_LIMIT);
+      const fromMarkdown = markdownLinksToHtml(raw);
+      const fromUrls = [...raw.matchAll(/https:\/\/[^\s<>"')\]]+\.pdf/gi)].map((match) => {
+        const href = match[0].replace(/[.,;]+$/g, "");
+        const name = decodeURIComponent(href.split("/").pop() || "form").replace(/[-_]+/g, " ");
+        return `<a href="${href}">${name}</a>`;
+      }).join("\n");
+      const html = raw.includes("<a ") ? `${raw}\n${fromMarkdown}` : `${fromMarkdown}\n${fromUrls}`;
+      if (!html.includes("<a ")) continue;
+      return { ok: true, text: html, finalUrl: pageHref, contentType: "text/html" };
+    } catch {
+      continue;
+    }
   }
+  return null;
+}
+
+export function libraryKey(url: string) {
+  try {
+    const parsed = new URL(url.trim());
+    return `${parsed.hostname.replace(/^www\./, "").toLowerCase()}${parsed.pathname.replace(/\/+$/, "").toLowerCase()}`;
+  } catch {
+    return url.trim().toLowerCase();
+  }
+}
+
+/** Two saved labels for the same forms page are one failure, not two. */
+export function collapseSavedFormNotes(notes: string[]) {
+  const blocked = notes.filter((note) => /access failure|was not inspected|did not open/i.test(note));
+  if (blocked.length < 2 || blocked.length !== notes.length) return "";
+  const keys = blocked.map((note) => libraryKey(note.match(/https:\/\/[^\s]+/)?.[0] || note));
+  return new Set(keys).size === 1 ? blocked[0] : "";
 }
 
 export const FORM_WEB_ASK = "I could not find this form in Useful Links. Would you like me to search online?";
@@ -227,7 +255,7 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
           "User-Agent": searchRead ? LIBRARY_BROWSER : LIBRARY_FETCH,
           "Accept-Language": "en-CA,en;q=0.9",
         },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(4000),
       });
     } catch {
       response = undefined;

@@ -5,7 +5,7 @@ import { shownWebsite } from "../advisor-website.ts";
 import { assembleWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
-import { declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, preferredSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
+import { collapseSavedFormNotes, declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, libraryKey, preferredSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
 import { accessToken, listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
@@ -171,7 +171,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const unique: typeof matched = [];
       const seenUrls = new Set<string>();
       for (const link of matched) {
-        const key = link.url.trim();
+        const key = libraryKey(link.url);
         if (seenUrls.has(key)) continue;
         seenUrls.add(key);
         unique.push(link);
@@ -194,7 +194,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         const opened = notes.filter((note) => /saved page was opened|which of these is it/i.test(note));
         if (opened.length) return opened.join("\n\n");
         const blocked = notes.filter((note) => /access failure|was not inspected|did not open/i.test(note));
-        if (blocked.length) return blocked.join("\n\n");
+        if (blocked.length) return collapseSavedFormNotes(blocked) || blocked[0];
         return formWebPrompt(query);
       }
       if (unique.length === 1) return inspectSavedFormPage(query, unique[0]);
