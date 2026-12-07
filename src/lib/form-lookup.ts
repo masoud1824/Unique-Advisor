@@ -235,12 +235,12 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
       continue;
     }
     if (!response.ok) return { ok: false, access: `The form file did not open (${response.status}). That is an access failure, not a missing form.` };
-    const type = contentTypeOf(response);
-    if (type !== "application/pdf") return { ok: false, access: `The form file type ${type || "unknown"} was not accepted. That is an access failure, not a missing form.` };
     const declared = Number(response.headers.get("content-length") || "0");
     if (declared > PDF_LIMIT) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form." };
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (bytes.byteLength > PDF_LIMIT) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form." };
+    if (bytes.byteLength > PDF_LIMIT || bytes.byteLength < 5) return { ok: false, access: "The address did not open as a PDF. It was not shown as the form." };
+    const pdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
+    if (!pdf) return { ok: false, access: "The address opened, but it is not a PDF. It was not shown as the form." };
     return { ok: true, bytes, finalUrl: current.href };
   }
   return { ok: false, access: "The form file redirected too many times. That is an access failure, not a missing form." };
@@ -604,7 +604,7 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   const fromChoice = choice.kind === "one" && isFormFileHref(choice.form.href) ? { title: choice.form.title, href: choice.form.href } : undefined;
   const chosen = listed || fromChoice;
   if (chosen && isFormFileHref(chosen.href)) {
-    const file = await acceptedFormFile(chosen.href, fetchImpl);
+    const file = await acceptedFormFile(chosen.href, fetchImpl, lookupHost);
     if (file) {
       return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
     }
@@ -650,13 +650,43 @@ export function isFormFileHref(href: string) {
   return /\.pdf(?:$|\?)/i.test(href) || /\/document\/\d+(?:$|\?)/i.test(href);
 }
 
-async function acceptedFormFile(href: string, fetchImpl: typeof fetch) {
-  if (/\.pdf(?:$|\?)/i.test(href)) return href;
-  if (!/\/document\/\d+(?:$|\?)/i.test(href)) return "";
-  const read = await readApprovedUsefulLink(href, fetchImpl, resolvePublicAddresses, { search: true });
-  if (!read.ok) return "";
-  if (read.contentType === "application/pdf" || /\.pdf(?:$|\?)/i.test(read.finalUrl)) return read.finalUrl;
-  return "";
+async function acceptedFormFile(href: string, fetchImpl: typeof fetch, lookupHost: HostLookup = resolvePublicAddresses) {
+  const read = await readApprovedPdfBytes(href, fetchImpl, lookupHost);
+  return read.ok ? read.finalUrl : "";
+}
+
+function looksLikeFormAddress(url: string) {
+  if (isFormFileHref(url)) return true;
+  try {
+    const name = decodeURIComponent(new URL(url).pathname.split("/").pop() || "");
+    if (!name || /^(?:find-a-form|forms?)$/i.test(name)) return false;
+    return /form/i.test(name);
+  } catch {
+    return false;
+  }
+}
+
+/** A form address is shown only after it opens and the file starts with a PDF header. A Form file already returned by the lookup is kept. */
+export async function stripUnopenedFormLinks(reply: string, fetchImpl: typeof fetch = fetch, trusted = "") {
+  const text = String(reply || "");
+  const trustedFiles = new Set([...String(trusted || "").matchAll(/Form file:\s*(https:\/\/[^\s<>"']+)/gi)].map((match) => match[1].replace(/[),.;]+$/g, "")));
+  const urls = [...text.matchAll(/https:\/\/[^\s<>"']+/g)].map((match) => match[0].replace(/[),.;]+$/g, ""));
+  const targets = [...new Set(urls.filter((url) => !trustedFiles.has(url) && looksLikeFormAddress(url)))];
+  if (!targets.length) return text;
+  let next = text;
+  let closed = 0;
+  for (const href of targets.slice(0, 4)) {
+    if (await acceptedFormFile(href, fetchImpl)) continue;
+    closed += 1;
+    next = next.split(href).join("");
+  }
+  if (!closed) return text;
+  const still = [...next.matchAll(/https:\/\/[^\s<>"']+/g)].some((match) => {
+    const href = match[0].replace(/[),.;]+$/g, "");
+    return trustedFiles.has(href) || isFormFileHref(href);
+  });
+  if (!still) return "That address did not open as a PDF, so it was not shown as the form. Nothing was saved or sent.";
+  return next.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 /** The form address listed on an official page. An HTML article is not a form file. */
@@ -874,7 +904,16 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   if (cited.ok && formQuery) {
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link));
     const several = namedFiles(pages);
-    if (several.length > 1) return reportedSearchNote(query, several, "unclear");
+    if (several.length > 1) {
+      const opened: Array<{ title: string; href: string }> = [];
+      for (const link of several.slice(0, 4)) {
+        const file = await acceptedFormFile(link.href, fetchImpl);
+        if (file) opened.push({ ...link, href: file });
+      }
+      if (opened.length === 1) return reportedSearchNote(query, opened, "form");
+      if (opened.length > 1) return reportedSearchNote(query, opened, "unclear");
+      return "The public search found addresses, but none of them opened as a PDF. I did not show a form that cannot be opened. Nothing was saved or sent.";
+    }
     const opened = await formFileFromPages(query, pages, fetchImpl);
     if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
     return "The public search ran. It did not return the PDF or the direct link to that form. A page that only lists the form is not the form. No form URL was invented. Nothing was saved or sent.";

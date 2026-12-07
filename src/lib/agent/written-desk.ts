@@ -1,5 +1,5 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
-import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
+import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
@@ -1353,7 +1353,7 @@ export async function runWrittenDesk(input: {
       return {
         ok: true,
         keywordFallback: false,
-        reply: replyFrom(String(message.content || "")),
+        reply: await stripUnopenedFormLinks(replyFrom(String(message.content || "")), fetchImpl, searchBodies.join("\n")),
         actions: previews,
         calledModel: true,
         requestedModel,
@@ -1409,7 +1409,7 @@ export async function runWrittenDesk(input: {
     return {
       ok: true,
       keywordFallback: false,
-      reply: replyFrom(""),
+      reply: await stripUnopenedFormLinks(replyFrom(""), fetchImpl, searchBodies.join("\n")),
       actions: previews,
       calledModel: true,
       requestedModel,

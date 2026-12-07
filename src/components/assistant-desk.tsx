@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { approveAssistantAction, approveAssistantDraft, askAssistant, deleteAssistantChat, discardAssistantAction, discardAssistantDraft, listAssistantActions, listAssistantDrafts, listAssistantMessages, runMorningCheck, saveAssistantRules, speakAssistant, startAssistantChat, transcribeAssistant, warmAssistantVoice } from "@/lib/assistant.functions";
 import { assistantPieces } from "@/lib/assistant-reply";
-import { formSpeechLine } from "@/lib/form-lookup";
 import { isEcho, playStoredReply, playableReplyLine, prepareDeskCommand, preferredBrowserVoice, repeatsRequest, shouldBargeIn, shouldCaptureSpeech, spokenBrief, transcriptHold, voiceAudible, type ClipPlay } from "@/lib/voice-desk";
 import { applyChosenName, isHearingCheck, resolveSpokenContact, spokenNameOptions, type SpokenMatch } from "@/lib/contact-match";
 import { assistantQuestions, isOnboardingDemo, openQuestions, questionAnswer, questionKey, showUnclearChoice } from "@/lib/advisor-intent";
@@ -1663,7 +1662,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
         }
         await offerSpeech(reply);
         if (!fromVoice) {
-          const script = formSpeechLine(reply);
+          const script = spokenBrief(reply, content) || playableReplyLine(reply, content);
           if (script) void speakScript(script);
         }
         await refresh(id);

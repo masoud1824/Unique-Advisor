@@ -38,6 +38,7 @@ import {
   withSearchUrls,
   withPendingForm,
   verifySavedDocument,
+  stripUnopenedFormLinks,
   webSearchBlockedNote,
 } from "./form-lookup.ts";
 import { chooseForm, formsFromPage, unclearFormAsk } from "./desk-workflows.ts";
@@ -260,6 +261,7 @@ describe("official provider search", () => {
           output: [{ content: [{ annotations: citations.map((item) => ({ type: "url_citation", url: item, title: "1" })) }] }],
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
+      if (href === pdf) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
       return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
     }) as typeof fetch);
     assert.equal(calls.some((href) => href.includes("duckduckgo")), false);
@@ -339,7 +341,10 @@ describe("saved page before the authorized search", () => {
 
   it("returns the form listed on the saved page and does not start a web search", async () => {
     const html = `<a href="https://cdn.example.com/beneficiary-change.pdf">Individual life beneficiary change form</a>`;
-    const note = await inspectSavedFormPage(request, { label: "Manulife forms", url: "https://www.manulife.com/forms" }, (async () => new Response(html, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch, lookup);
+    const note = await inspectSavedFormPage(request, { label: "Manulife forms", url: "https://www.manulife.com/forms" }, (async (url: string | URL) => {
+      if (String(url).endsWith(".pdf")) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+    }) as typeof fetch, lookup);
     assert.match(note, /https:\/\/cdn\.example\.com\/beneficiary-change\.pdf/);
     assert.match(note, /saved page was opened/);
     assert.match(note, /save this form in Dropbox/);
@@ -363,7 +368,7 @@ describe("saved page before the authorized search", () => {
     assert.equal(isJunkResult(query, { title: "Login", href: "https://pmw.empire.ca/pmwweb/login.jsp" }), true);
     const found = await formFileFromPages(query, [{ title: "Forms", href: page }], (async (url: string | URL) => {
       const href = String(url);
-      if (href.endsWith("/document/976")) return new Response("", { status: 200, headers: { "content-type": "application/pdf" } });
+      if (href.endsWith("/document/976")) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
       return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
     }) as typeof fetch);
     assert.equal(found[0]?.href, "https://www.example.com/document/976");
@@ -425,6 +430,9 @@ describe("saved page before the authorized search", () => {
     const missing = await fileFormInDropbox({ token: "", folderName: "Masoud Zangeneh", href: "https://ivari.ca/files/PS367.pdf" });
     assert.match(missing, /Dropbox is not connected/);
     assert.doesNotMatch(missing, /Would you like me to save/);
+    const dead = await stripUnopenedFormLinks("The form is https://www.manulife.com/content/dam/manulife-com/ph/Beneficiary%20Change%20Form.pdf", async () => new Response("<html>missing</html>", { status: 404, headers: { "content-type": "text/html" } }));
+    assert.match(dead, /did not open as a PDF/);
+    assert.doesNotMatch(dead, /manulife\.com/);
     const articleOnly = await formFileFromPages(query, [{ title: "Article", href: "https://www.example.com/faq" }], (async () => new Response(`<a href="/how-to-transfer">How do I transfer the ownership</a>`, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch);
     assert.equal(articleOnly.length, 0);
   });
