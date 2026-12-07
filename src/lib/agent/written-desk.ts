@@ -1,5 +1,5 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
-import { agreesToPendingFormSearch, clipDeskHistory, formRequestText, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
+import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { MODEL_OFF, modelTransportOpen } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
@@ -85,6 +85,7 @@ export type WrittenPorts = {
   listConnections?(): Promise<string>;
   listUsefulLinks?(): Promise<string>;
   searchWeb?(query: string): Promise<string>;
+  fileForm?(folder: string, href: string): Promise<string>;
   readService?(kind: string): Promise<string>;
   brand?(): Promise<AdvisorBrand>;
   getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
@@ -1133,6 +1134,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
     "A provider form uses search_provider_forms first, so Useful Links are opened and the form file is read from those pages before the public web. Do not ask which saved page to open. A deleted Useful Link is not offered. If that page does not list the PDF or the direct file link, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved page as the form. A person uses list_contacts. Do not mix those.",
     "A form result is the PDF or the direct file link. Do not stop on the HTML page that only lists the form. When the tool returns a Form file, ask whether to save it in Dropbox and which client folder. Do not upload it, and do not invent a folder.",
+    "A yes that names a client folder is already filed by the application from the Form file in the conversation. Do not say Dropbox is disconnected unless that filing result says so, and do not ask the save question again after the advisor has answered it.",
     "A follow-up that names the form more narrowly, such as an individual change of ownership form, is still search_web. Keep the insurer from the conversation in that query.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
@@ -1234,6 +1236,24 @@ export async function runWrittenDesk(input: {
     return role && content ? [{ role, content }] : [];
   });
   const lastAssistant = [...history].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  const folderName = formFolderRequest(input.text);
+  const formHref = formFileInReply(lastAssistant);
+  if (folderName && formHref && input.ports.fileForm) {
+    const filed = await input.ports.fileForm(folderName, formHref).catch(() => "The form was not saved. Nothing was filed.");
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: filed,
+      actions: [],
+      calledModel: true,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "file_form", arguments: { folder: folderName, href: formHref }, result: clip(filed, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const agreedPending = agreesToPendingFormSearch(input.text, lastAssistant);
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt(input.ports, draft, letter, context, catalog, services) },

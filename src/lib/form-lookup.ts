@@ -1,4 +1,5 @@
 import { lookup } from "node:dns/promises";
+import { uploadToDropbox } from "./dropbox-sign.ts";
 import { isolatedDataDir, isolatedTestRequested, ISOLATED_TEST_DIR } from "./isolated-test-desk.ts";
 import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
@@ -680,12 +681,80 @@ export function pickLinkedForm(query: string, links: Array<{ title: string; href
 }
 
 export function withDropboxSaveAsk(reply: string) {
-  if (/which (?:one|of these)|more than one|did not return the PDF|not sure which form|I have not searched/i.test(reply)) return reply;
+  if (/which (?:one|of these)|more than one|did not return the PDF|not sure which form|I have not searched|nothing was filed|was not saved|Saved .+ in \//i.test(reply)) return reply;
   const urls = [...String(reply || "").matchAll(/https:\/\/[^\s<>"']+/g)].map((match) => match[0].replace(/[),.;]+$/g, ""));
   const files = urls.filter((url) => isFormFileHref(url));
   if (files.length !== 1) return reply;
   if (/save this form in Dropbox/i.test(reply)) return reply;
   return `${reply.trim()}\n${FORM_DROPBOX_ASK}`;
+}
+
+export function formFolderRequest(text: string) {
+  const tidy = String(text || "").replace(/\s+/g, " ").trim();
+  const named = tidy.match(/^(?:yes(?:[,.]|\s)+)?save it in the client folder\s+(.+?)[.!?]*$/i);
+  return named?.[1]?.replace(/\s+/g, " ").trim().slice(0, 80) || "";
+}
+
+export function formFileInReply(reply: string) {
+  const urls = [...String(reply || "").matchAll(/https:\/\/[^\s<>"']+/g)].map((match) => match[0].replace(/[),.;]+$/g, ""));
+  return urls.find((url) => isFormFileHref(url)) || "";
+}
+
+function dropboxFolders(body: string, folderName: string) {
+  const wanted = folderName.toLowerCase().replace(/\s+/g, " ").trim();
+  let json: { matches?: Array<{ metadata?: { metadata?: { ".tag"?: string; name?: string; path_display?: string; path_lower?: string }; ".tag"?: string; name?: string; path_display?: string; path_lower?: string } }> };
+  try { json = JSON.parse(body); } catch { return []; }
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const item of json.matches || []) {
+    const meta = item.metadata?.metadata || item.metadata;
+    if (!meta || meta[".tag"] === "file") continue;
+    const name = String(meta.name || "").toLowerCase().replace(/\s+/g, " ").trim();
+    const path = String(meta.path_display || meta.path_lower || "");
+    if (name !== wanted || !path.startsWith("/") || seen.has(path)) continue;
+    seen.add(path);
+    found.push(path);
+  }
+  return found;
+}
+
+/** File one already-found form in the named Dropbox folder. It does not fill or send the form. */
+export async function fileFormInDropbox(input: { token: string; folderName: string; href: string; fetchImpl?: typeof fetch }) {
+  const folderName = String(input.folderName || "").trim();
+  const href = formFileInReply(input.href) || (isFormFileHref(input.href) ? input.href : "");
+  if (!folderName || !href) return "There is no form file to save. Nothing was filed.";
+  if (!input.token) return "Dropbox is not connected, so the form was not saved. Connect Dropbox in Settings, then ask again. Nothing was filed.";
+  const target = publicHttpsTarget(href);
+  if (!target.ok) return `${target.reason} The form was not saved. Nothing was filed.`;
+  const fetchImpl = input.fetchImpl || fetch;
+  let listed: Response;
+  try {
+    listed = await fetchImpl("https://api.dropboxapi.com/2/files/search_v2", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${input.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ query: folderName, options: { max_results: 20, filename_only: true } }),
+    });
+  } catch {
+    return "Dropbox did not answer. The form was not saved. Nothing was filed.";
+  }
+  if (listed.status === 401 || listed.status === 403) return "Dropbox did not accept the connection. The form was not saved. Nothing was filed.";
+  if (!listed.ok) return "Dropbox did not list the client folders. The form was not saved. Nothing was filed.";
+  const folders = dropboxFolders(await listed.text(), folderName);
+  if (!folders.length) return `No Dropbox folder is named ${folderName}. The form was not saved. Nothing was filed.`;
+  if (folders.length > 1) return `More than one Dropbox folder is named ${folderName}:\n${folders.map((path) => `- ${path}`).join("\n")}\nTell me which path to use. Nothing was filed.`;
+  let file: Response;
+  try {
+    file = await fetchImpl(target.href);
+  } catch {
+    return "The form file did not open, so it was not saved. Nothing was filed.";
+  }
+  if (!file.ok) return "The form file did not open, so it was not saved. Nothing was filed.";
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes.byteLength < 5 || bytes.byteLength > 8_000_000) return "The form file could not be saved at that size. Nothing was filed.";
+  const name = decodeURIComponent(new URL(target.href).pathname.split("/").pop() || "form.pdf").replace(/[^\w.\- ()]+/g, "-").slice(0, 120);
+  const saved = await uploadToDropbox(input.token, folders[0], name.endsWith(".pdf") ? name : `${name}.pdf`, bytes, fetchImpl);
+  if (!saved.ok) return `${saved.error} Nothing was filed.`;
+  return `Saved ${name} in ${saved.path}. Nothing else was filed or sent.`;
 }
 
 export async function formFileFromPages(query: string, pages: Array<{ title: string; href: string }>, fetchImpl: typeof fetch = fetch) {

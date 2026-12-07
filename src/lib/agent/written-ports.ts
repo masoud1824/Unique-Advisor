@@ -5,9 +5,9 @@ import { shownWebsite } from "../advisor-website.ts";
 import { assembleWrittenCards } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
-import { declinedSavedLink, formWebPrompt, inspectSavedFormPage, matchSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
+import { declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, matchSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
+import { accessToken, listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { unclearFormAsk } from "../desk-workflows.ts";
-import { listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { readConnectedPreview } from "../provider-read.ts";
 import { unpackEletter } from "../eletter.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
@@ -304,6 +304,11 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async searchWeb(query) {
       return searchOpenWeb(query);
+    },
+    async fileForm(folder, href) {
+      let token = "";
+      try { token = await accessToken(advisorId, "dropbox") || ""; } catch { token = ""; }
+      return fileFormInDropbox({ token, folderName: folder, href });
     },
     async birthdayStatus(when: "today" | "yesterday" = "today") {
       const sql = await getSql();

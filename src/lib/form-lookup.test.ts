@@ -33,6 +33,8 @@ import {
   searchOpenWeb,
   pickReportedLinks,
   withDropboxSaveAsk,
+  formFolderRequest,
+  fileFormInDropbox,
   withSearchUrls,
   withPendingForm,
   verifySavedDocument,
@@ -403,6 +405,26 @@ describe("saved page before the authorized search", () => {
     assert.equal(acme.kind, "form");
     assert.deepEqual(acme.links.map((link) => link.href), ["https://www.acmeassurance.com/change-of-address.pdf"]);
     assert.doesNotMatch(withDropboxSaveAsk("Which of these do you want?\nhttps://www.bmo.com/a.pdf\nhttps://www.bmo.com/b.pdf"), /Dropbox/);
+    assert.equal(formFolderRequest("Yes, save it in the client folder Masoud Zangeneh"), "Masoud Zangeneh");
+    assert.doesNotMatch(withDropboxSaveAsk("Dropbox is not connected, so the form was not saved. Nothing was filed.\nForm file: https://ivari.ca/files/PS367.pdf"), /Would you like me to save/);
+    const filed = await fileFormInDropbox({
+      token: "token",
+      folderName: "Masoud Zangeneh",
+      href: "https://ivari.ca/files/PS367.pdf",
+      fetchImpl: async (url) => {
+        const address = String(url);
+        if (address.includes("search_v2")) {
+          return new Response(JSON.stringify({ matches: [{ metadata: { ".tag": "metadata", metadata: { ".tag": "folder", name: "Masoud Zangeneh", path_lower: "/clients/masoud zangeneh", path_display: "/Clients/Masoud Zangeneh" } } }] }), { status: 200 });
+        }
+        if (address.includes("files/upload")) return new Response("{}", { status: 200 });
+        return new Response("%PDF-1.4 form", { status: 200 });
+      },
+    });
+    assert.match(filed, /Saved PS367\.pdf in \/Clients\/Masoud Zangeneh/);
+    assert.doesNotMatch(filed, /Would you like me to save/);
+    const missing = await fileFormInDropbox({ token: "", folderName: "Masoud Zangeneh", href: "https://ivari.ca/files/PS367.pdf" });
+    assert.match(missing, /Dropbox is not connected/);
+    assert.doesNotMatch(missing, /Would you like me to save/);
     const articleOnly = await formFileFromPages(query, [{ title: "Article", href: "https://www.example.com/faq" }], (async () => new Response(`<a href="/how-to-transfer">How do I transfer the ownership</a>`, { status: 200, headers: { "content-type": "text/html" } })) as typeof fetch);
     assert.equal(articleOnly.length, 0);
   });
