@@ -20,11 +20,11 @@ import { Route as SignupRouteImport } from './routes/signup'
 import { Route as StudioRouteImport } from './routes/studio'
 import { Route as ApiAcceptanceCheckRouteImport } from './routes/api/acceptance-check'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
-import { Route as ApiBillingWebhookRouteImport } from './routes/api/billing/webhook'
 import { Route as ApiPreviewOperatorRouteImport } from './routes/api/preview-operator'
 import { Route as NTokenRouteImport } from './routes/n/$token'
 import { Route as ASlugIndexRouteImport } from './routes/a/$slug/index'
 import { Route as ASlugAgentRouteImport } from './routes/a/$slug/agent'
+import { Route as ASlugClaudeRouteImport } from './routes/a/$slug/claude'
 import { Route as ASlugDeskRouteImport } from './routes/a/$slug/desk'
 import { Route as ASlugSiteRouteImport } from './routes/a/$slug/site'
 import { Route as ASlugStudioRouteImport } from './routes/a/$slug/studio'
@@ -34,9 +34,11 @@ import { Route as ApiAgentSpeakRouteImport } from './routes/api/agent/speak'
 import { Route as ApiAgentTurnRouteImport } from './routes/api/agent/turn'
 import { Route as ApiAssistantVoiceRouteImport } from './routes/api/assistant/voice'
 import { Route as ApiAssistantVoiceSampleRouteImport } from './routes/api/assistant/voice-sample'
+import { Route as ApiBillingWebhookRouteImport } from './routes/api/billing/webhook'
 import { Route as ApiBookTokenRouteImport } from './routes/api/book/$token'
 import { Route as ApiBoxCallbackRouteImport } from './routes/api/box/callback'
 import { Route as ApiCardsIdRouteImport } from './routes/api/cards/$id'
+import { Route as ApiClaudeAgentTurnRouteImport } from './routes/api/claude-agent/turn'
 import { Route as ApiDropboxSignEventRouteImport } from './routes/api/dropbox-sign/event'
 import { Route as ApiGoogleCallbackRouteImport } from './routes/api/google/callback'
 import { Route as ApiJobsTickRouteImport } from './routes/api/jobs/tick'
@@ -106,11 +108,6 @@ const ApiHealthRoute = ApiHealthRouteImport.update({
   path: '/api/health',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiBillingWebhookRoute = ApiBillingWebhookRouteImport.update({
-  id: '/api/billing/webhook',
-  path: '/api/billing/webhook',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const ApiPreviewOperatorRoute = ApiPreviewOperatorRouteImport.update({
   id: '/api/preview-operator',
   path: '/api/preview-operator',
@@ -129,6 +126,11 @@ const ASlugIndexRoute = ASlugIndexRouteImport.update({
 const ASlugAgentRoute = ASlugAgentRouteImport.update({
   id: '/a/$slug/agent',
   path: '/a/$slug/agent',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ASlugClaudeRoute = ASlugClaudeRouteImport.update({
+  id: '/a/$slug/claude',
+  path: '/a/$slug/claude',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ASlugDeskRoute = ASlugDeskRouteImport.update({
@@ -176,6 +178,11 @@ const ApiAssistantVoiceSampleRoute = ApiAssistantVoiceSampleRouteImport.update({
   path: '/api/assistant/voice-sample',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiBillingWebhookRoute = ApiBillingWebhookRouteImport.update({
+  id: '/api/billing/webhook',
+  path: '/api/billing/webhook',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiBookTokenRoute = ApiBookTokenRouteImport.update({
   id: '/api/book/$token',
   path: '/api/book/$token',
@@ -189,6 +196,11 @@ const ApiBoxCallbackRoute = ApiBoxCallbackRouteImport.update({
 const ApiCardsIdRoute = ApiCardsIdRouteImport.update({
   id: '/api/cards/$id',
   path: '/api/cards/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiClaudeAgentTurnRoute = ApiClaudeAgentTurnRouteImport.update({
+  id: '/api/claude-agent/turn',
+  path: '/api/claude-agent/turn',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiDropboxSignEventRoute = ApiDropboxSignEventRouteImport.update({
@@ -269,10 +281,10 @@ export interface FileRoutesByFullPath {
   '/studio': typeof StudioRoute
   '/api/acceptance-check': typeof ApiAcceptanceCheckRoute
   '/api/health': typeof ApiHealthRoute
-  '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/preview-operator': typeof ApiPreviewOperatorRoute
   '/n/$token': typeof NTokenRoute
   '/a/$slug/agent': typeof ASlugAgentRoute
+  '/a/$slug/claude': typeof ASlugClaudeRoute
   '/a/$slug/desk': typeof ASlugDeskRoute
   '/a/$slug/site': typeof ASlugSiteRoute
   '/a/$slug/studio': typeof ASlugStudioRoute
@@ -282,9 +294,11 @@ export interface FileRoutesByFullPath {
   '/api/agent/turn': typeof ApiAgentTurnRoute
   '/api/assistant/voice': typeof ApiAssistantVoiceRoute
   '/api/assistant/voice-sample': typeof ApiAssistantVoiceSampleRoute
+  '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/book/$token': typeof ApiBookTokenRoute
   '/api/box/callback': typeof ApiBoxCallbackRoute
   '/api/cards/$id': typeof ApiCardsIdRoute
+  '/api/claude-agent/turn': typeof ApiClaudeAgentTurnRoute
   '/api/dropbox-sign/event': typeof ApiDropboxSignEventRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/jobs/tick': typeof ApiJobsTickRoute
@@ -312,10 +326,10 @@ export interface FileRoutesByTo {
   '/studio': typeof StudioRoute
   '/api/acceptance-check': typeof ApiAcceptanceCheckRoute
   '/api/health': typeof ApiHealthRoute
-  '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/preview-operator': typeof ApiPreviewOperatorRoute
   '/n/$token': typeof NTokenRoute
   '/a/$slug/agent': typeof ASlugAgentRoute
+  '/a/$slug/claude': typeof ASlugClaudeRoute
   '/a/$slug/desk': typeof ASlugDeskRoute
   '/a/$slug/site': typeof ASlugSiteRoute
   '/a/$slug/studio': typeof ASlugStudioRoute
@@ -325,9 +339,11 @@ export interface FileRoutesByTo {
   '/api/agent/turn': typeof ApiAgentTurnRoute
   '/api/assistant/voice': typeof ApiAssistantVoiceRoute
   '/api/assistant/voice-sample': typeof ApiAssistantVoiceSampleRoute
+  '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/book/$token': typeof ApiBookTokenRoute
   '/api/box/callback': typeof ApiBoxCallbackRoute
   '/api/cards/$id': typeof ApiCardsIdRoute
+  '/api/claude-agent/turn': typeof ApiClaudeAgentTurnRoute
   '/api/dropbox-sign/event': typeof ApiDropboxSignEventRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/jobs/tick': typeof ApiJobsTickRoute
@@ -356,10 +372,10 @@ export interface FileRoutesById {
   '/studio': typeof StudioRoute
   '/api/acceptance-check': typeof ApiAcceptanceCheckRoute
   '/api/health': typeof ApiHealthRoute
-  '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/preview-operator': typeof ApiPreviewOperatorRoute
   '/n/$token': typeof NTokenRoute
   '/a/$slug/agent': typeof ASlugAgentRoute
+  '/a/$slug/claude': typeof ASlugClaudeRoute
   '/a/$slug/desk': typeof ASlugDeskRoute
   '/a/$slug/site': typeof ASlugSiteRoute
   '/a/$slug/studio': typeof ASlugStudioRoute
@@ -369,9 +385,11 @@ export interface FileRoutesById {
   '/api/agent/turn': typeof ApiAgentTurnRoute
   '/api/assistant/voice': typeof ApiAssistantVoiceRoute
   '/api/assistant/voice-sample': typeof ApiAssistantVoiceSampleRoute
+  '/api/billing/webhook': typeof ApiBillingWebhookRoute
   '/api/book/$token': typeof ApiBookTokenRoute
   '/api/box/callback': typeof ApiBoxCallbackRoute
   '/api/cards/$id': typeof ApiCardsIdRoute
+  '/api/claude-agent/turn': typeof ApiClaudeAgentTurnRoute
   '/api/dropbox-sign/event': typeof ApiDropboxSignEventRoute
   '/api/google/callback': typeof ApiGoogleCallbackRoute
   '/api/jobs/tick': typeof ApiJobsTickRoute
@@ -401,10 +419,10 @@ export interface FileRouteTypes {
     | '/studio'
     | '/api/acceptance-check'
     | '/api/health'
-    | '/api/billing/webhook'
     | '/api/preview-operator'
     | '/n/$token'
     | '/a/$slug/agent'
+    | '/a/$slug/claude'
     | '/a/$slug/desk'
     | '/a/$slug/site'
     | '/a/$slug/studio'
@@ -414,9 +432,11 @@ export interface FileRouteTypes {
     | '/api/agent/turn'
     | '/api/assistant/voice'
     | '/api/assistant/voice-sample'
+    | '/api/billing/webhook'
     | '/api/book/$token'
     | '/api/box/callback'
     | '/api/cards/$id'
+    | '/api/claude-agent/turn'
     | '/api/dropbox-sign/event'
     | '/api/google/callback'
     | '/api/jobs/tick'
@@ -444,10 +464,10 @@ export interface FileRouteTypes {
     | '/studio'
     | '/api/acceptance-check'
     | '/api/health'
-    | '/api/billing/webhook'
     | '/api/preview-operator'
     | '/n/$token'
     | '/a/$slug/agent'
+    | '/a/$slug/claude'
     | '/a/$slug/desk'
     | '/a/$slug/site'
     | '/a/$slug/studio'
@@ -457,9 +477,11 @@ export interface FileRouteTypes {
     | '/api/agent/turn'
     | '/api/assistant/voice'
     | '/api/assistant/voice-sample'
+    | '/api/billing/webhook'
     | '/api/book/$token'
     | '/api/box/callback'
     | '/api/cards/$id'
+    | '/api/claude-agent/turn'
     | '/api/dropbox-sign/event'
     | '/api/google/callback'
     | '/api/jobs/tick'
@@ -487,10 +509,10 @@ export interface FileRouteTypes {
     | '/studio'
     | '/api/acceptance-check'
     | '/api/health'
-    | '/api/billing/webhook'
     | '/api/preview-operator'
     | '/n/$token'
     | '/a/$slug/agent'
+    | '/a/$slug/claude'
     | '/a/$slug/desk'
     | '/a/$slug/site'
     | '/a/$slug/studio'
@@ -500,9 +522,11 @@ export interface FileRouteTypes {
     | '/api/agent/turn'
     | '/api/assistant/voice'
     | '/api/assistant/voice-sample'
+    | '/api/billing/webhook'
     | '/api/book/$token'
     | '/api/box/callback'
     | '/api/cards/$id'
+    | '/api/claude-agent/turn'
     | '/api/dropbox-sign/event'
     | '/api/google/callback'
     | '/api/jobs/tick'
@@ -531,10 +555,10 @@ export interface RootRouteChildren {
   StudioRoute: typeof StudioRoute
   ApiAcceptanceCheckRoute: typeof ApiAcceptanceCheckRoute
   ApiHealthRoute: typeof ApiHealthRoute
-  ApiBillingWebhookRoute: typeof ApiBillingWebhookRoute
   ApiPreviewOperatorRoute: typeof ApiPreviewOperatorRoute
   NTokenRoute: typeof NTokenRoute
   ASlugAgentRoute: typeof ASlugAgentRoute
+  ASlugClaudeRoute: typeof ASlugClaudeRoute
   ASlugDeskRoute: typeof ASlugDeskRoute
   ASlugSiteRoute: typeof ASlugSiteRoute
   ASlugStudioRoute: typeof ASlugStudioRoute
@@ -544,9 +568,11 @@ export interface RootRouteChildren {
   ApiAgentTurnRoute: typeof ApiAgentTurnRoute
   ApiAssistantVoiceRoute: typeof ApiAssistantVoiceRoute
   ApiAssistantVoiceSampleRoute: typeof ApiAssistantVoiceSampleRoute
+  ApiBillingWebhookRoute: typeof ApiBillingWebhookRoute
   ApiBookTokenRoute: typeof ApiBookTokenRoute
   ApiBoxCallbackRoute: typeof ApiBoxCallbackRoute
   ApiCardsIdRoute: typeof ApiCardsIdRoute
+  ApiClaudeAgentTurnRoute: typeof ApiClaudeAgentTurnRoute
   ApiDropboxSignEventRoute: typeof ApiDropboxSignEventRoute
   ApiGoogleCallbackRoute: typeof ApiGoogleCallbackRoute
   ApiJobsTickRoute: typeof ApiJobsTickRoute
@@ -642,13 +668,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHealthRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/billing/webhook': {
-      id: '/api/billing/webhook'
-      path: '/api/billing/webhook'
-      fullPath: '/api/billing/webhook'
-      preLoaderRoute: typeof ApiBillingWebhookRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/api/preview-operator': {
       id: '/api/preview-operator'
       path: '/api/preview-operator'
@@ -675,6 +694,13 @@ declare module '@tanstack/react-router' {
       path: '/a/$slug/agent'
       fullPath: '/a/$slug/agent'
       preLoaderRoute: typeof ASlugAgentRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/a/$slug/claude': {
+      id: '/a/$slug/claude'
+      path: '/a/$slug/claude'
+      fullPath: '/a/$slug/claude'
+      preLoaderRoute: typeof ASlugClaudeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/a/$slug/desk': {
@@ -740,6 +766,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiAssistantVoiceSampleRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/billing/webhook': {
+      id: '/api/billing/webhook'
+      path: '/api/billing/webhook'
+      fullPath: '/api/billing/webhook'
+      preLoaderRoute: typeof ApiBillingWebhookRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/book/$token': {
       id: '/api/book/$token'
       path: '/api/book/$token'
@@ -759,6 +792,13 @@ declare module '@tanstack/react-router' {
       path: '/api/cards/$id'
       fullPath: '/api/cards/$id'
       preLoaderRoute: typeof ApiCardsIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/claude-agent/turn': {
+      id: '/api/claude-agent/turn'
+      path: '/api/claude-agent/turn'
+      fullPath: '/api/claude-agent/turn'
+      preLoaderRoute: typeof ApiClaudeAgentTurnRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/dropbox-sign/event': {
@@ -867,10 +907,10 @@ const rootRouteChildren: RootRouteChildren = {
   StudioRoute: StudioRoute,
   ApiAcceptanceCheckRoute: ApiAcceptanceCheckRoute,
   ApiHealthRoute: ApiHealthRoute,
-  ApiBillingWebhookRoute: ApiBillingWebhookRoute,
   ApiPreviewOperatorRoute: ApiPreviewOperatorRoute,
   NTokenRoute: NTokenRoute,
   ASlugAgentRoute: ASlugAgentRoute,
+  ASlugClaudeRoute: ASlugClaudeRoute,
   ASlugDeskRoute: ASlugDeskRoute,
   ASlugSiteRoute: ASlugSiteRoute,
   ASlugStudioRoute: ASlugStudioRoute,
@@ -880,9 +920,11 @@ const rootRouteChildren: RootRouteChildren = {
   ApiAgentTurnRoute: ApiAgentTurnRoute,
   ApiAssistantVoiceRoute: ApiAssistantVoiceRoute,
   ApiAssistantVoiceSampleRoute: ApiAssistantVoiceSampleRoute,
+  ApiBillingWebhookRoute: ApiBillingWebhookRoute,
   ApiBookTokenRoute: ApiBookTokenRoute,
   ApiBoxCallbackRoute: ApiBoxCallbackRoute,
   ApiCardsIdRoute: ApiCardsIdRoute,
+  ApiClaudeAgentTurnRoute: ApiClaudeAgentTurnRoute,
   ApiDropboxSignEventRoute: ApiDropboxSignEventRoute,
   ApiGoogleCallbackRoute: ApiGoogleCallbackRoute,
   ApiJobsTickRoute: ApiJobsTickRoute,

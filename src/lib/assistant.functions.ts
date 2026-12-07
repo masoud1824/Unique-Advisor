@@ -220,16 +220,17 @@ async function saveAssistantDiagnostic(advisorId: number | null, handledBy: stri
   }));
   await (await getSql())`insert into assistant_diagnostics (advisor_id, handled_by, calls_json) values (${advisorId && advisorId > 0 ? advisorId : null}, ${handledBy}, ${JSON.stringify(clean)})`;
 }
-export const speakAssistant = createServerFn({ method: "POST" }).validator((input: { slug?: string; code?: string; text?: string }) => input).handler(async ({ data }) => {
+export const speakAssistant = createServerFn({ method: "POST" }).validator((input: { slug?: string; code?: string; text?: string; voice?: string }) => input).handler(async ({ data }) => {
   const gate = await gateAdvisor(data.slug || "", data.code || "");
   if (!gate.ok) return gate;
   const model = modelTransportOpen();
   if (!model.ok) return { ok: false as const, error: model.reason };
-  const text = String(data.text || "").replace(/\s+/g, " ").trim().slice(0, 700);
+  const text = String(data.text || "").replace(/\s+/g, " ").trim().slice(0, 3500);
   if (!text) return { ok: false as const, error: "Nothing to say." };
   const apiKey = await companyApiKey();
   if (!apiKey) return { ok: false as const, error: "No voice key." };
-  const voice = await savedAdvisorVoice(gate.row.id);
+  const requested = OPENAI_VOICES.includes(String(data.voice || "") as typeof OPENAI_VOICES[number]) ? String(data.voice) : "";
+  const voice = requested || await savedAdvisorVoice(gate.row.id);
   let response: Response;
   try {
     response = await fetch(`${OPENAI}/audio/speech`, {
