@@ -1,4 +1,5 @@
 import { cardLabelKey } from "../advisor-intent.ts";
+import { reportContactBirthdays } from "../birthday-desk.ts";
 import { CARDS, personalize } from "../catalog.ts";
 import { shownWebsite } from "../advisor-website.ts";
 import { assembleWrittenCards } from "./written-desk.ts";
@@ -303,6 +304,11 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async searchWeb(query) {
       return searchOpenWeb(query);
+    },
+    async birthdayStatus(when: "today" | "yesterday" = "today") {
+      const sql = await getSql();
+      const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
+      return reportContactBirthdays({ query }, advisorId, when);
     },
     async readService(kind) {
       if (kind === "calendar") {

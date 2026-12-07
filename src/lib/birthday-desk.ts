@@ -4,6 +4,9 @@ import { dropboxBirthdayReady } from "./birthday-dropbox.ts";
 import {
   planBirthdayRun,
   previewBirthdayCard,
+  personHasBirthday,
+  yesterday,
+  zonedParts,
   type BirthdaySettings,
   type BirthdayPerson,
 } from "./birthday-job.ts";
@@ -104,6 +107,44 @@ export async function readBirthdayDesk(sql: BirthdaySql, advisorId: number) {
     readiness: birthdayReadiness(),
     zones: ZONES,
   };
+}
+
+/** Contacts whose birthday is today or yesterday. This does not send a card. */
+export async function reportContactBirthdays(sql: BirthdaySql, advisorId: number, when: "today" | "yesterday" = "today", now = new Date()) {
+  const desk = await readBirthdayDesk(sql, advisorId);
+  const rows = await sql.query<Record<string, unknown>>("select id, full_name, email, birthday, tags from contacts where advisor_id = $1 order by full_name", [advisorId]);
+  const people: BirthdayPerson[] = rows.map((row) => ({
+    contactId: String(row.id),
+    name: String(row.full_name || ""),
+    email: String(row.email || "").match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0] || "",
+    birthday: String(row.birthday || ""),
+    unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
+  }));
+  const local = zonedParts(now, desk.timezone || "America/Toronto");
+  const date = when === "yesterday" ? yesterday(local.date) : local.date;
+  const [year, month, day] = date.split("-");
+  const due = people.filter((person) => personHasBirthday(person, { year, month, day, hour: "12", minute: "00", date }, desk.feb29));
+  const label = when === "yesterday" ? "Yesterday's birthdays" : "Today's birthdays";
+  if (!due.length) return when === "yesterday" ? "Nobody in your contacts had a birthday yesterday. Nothing was sent." : "Nobody in your contacts has a birthday today. Nothing was sent.";
+  const birthdayTitles = new Set(birthdayCardPool(desk.cards).map((card) => card.title.trim().toLowerCase()).filter(Boolean));
+  let mailed: Array<Record<string, unknown>> = [];
+  try {
+    mailed = await sql.query<Record<string, unknown>>("select title, contact_name, contact_email from messages where advisor_id = $1 and kind = 'card'", [advisorId]);
+  } catch {
+    mailed = [];
+  }
+  const lines = due.map((person) => {
+    const sent = [...new Set(mailed.flatMap((row) => {
+      const name = String(row.contact_name || "").trim().toLowerCase();
+      const email = String(row.contact_email || "").trim().toLowerCase();
+      const title = String(row.title || "").trim();
+      const theirs = name === person.name.trim().toLowerCase() || (email && person.email.toLowerCase() === email);
+      const birthday = birthdayTitles.has(title.toLowerCase()) || /\bbirthday\b/i.test(title);
+      return theirs && birthday && title ? [title] : [];
+    }))];
+    return sent.length ? `${person.name}: ${sent.join(", ")} sent` : `${person.name}: not sent`;
+  });
+  return `${label}, ${date}:\n\n${lines.join("\n")}`;
 }
 
 export async function saveBirthdaySettings(

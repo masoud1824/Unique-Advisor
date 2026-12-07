@@ -21,7 +21,7 @@ import { websiteButtonHtml } from "@/lib/advisor-website";
 import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistantSettings } from "@/lib/assistant-policy";
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
 import { CARDS, personalize } from "@/lib/catalog";
-import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard, setDailyBirthdayCards } from "@/lib/birthday-desk";
+import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard, setDailyBirthdayCards, reportContactBirthdays } from "@/lib/birthday-desk";
 import { birthdayCardsToSend, birthdayRequestReply, claimKey, personHasBirthday, planBirthdayRun, yesterday, zonedParts, type BirthdayClaim, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
 import { dispatchTypedAdvisor, modelWrittenTurn } from "@/lib/agent/written-desk.ts";
@@ -2788,40 +2788,7 @@ async function keepOnlyPending(advisorId: number, kind: string, actionId: number
 async function birthdayStatusReply(advisorId: number, when: "yesterday" | "today" = "today") {
   const sql = await getSql();
   const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
-  const desk = await readBirthdayDesk({ query }, advisorId);
-  const rows = await query<Record<string, unknown>>("select id, full_name, email, birthday, tags from contacts where advisor_id = $1 order by full_name", [advisorId]);
-  const people: BirthdayPerson[] = rows.map((row) => ({
-    contactId: String(row.id),
-    name: String(row.full_name || ""),
-    email: String(row.email || "").match(/[^\s@]+@[^\s@]+\.[^\s@]+/)?.[0] || "",
-    birthday: String(row.birthday || ""),
-    unsubscribed: /unsubscribed/i.test(String(row.tags || "")),
-  }));
-  const local = zonedParts(new Date(), desk.timezone || "America/Toronto");
-  const date = when === "yesterday" ? yesterday(local.date) : local.date;
-  const [year, month, day] = date.split("-");
-  const due = people.filter((person) => personHasBirthday(person, { year, month, day, hour: "12", minute: "00", date }, desk.feb29));
-  const label = when === "yesterday" ? "Yesterday's birthdays" : "Today's birthdays";
-  if (!due.length) return when === "yesterday" ? "Nobody in your contacts had a birthday yesterday. Nothing was sent." : "Nobody in your contacts has a birthday today. Nothing was sent.";
-  const birthdayTitles = new Set(birthdayCardPool(await cardsForAdvisor(advisorId)).map((card) => card.title.trim().toLowerCase()).filter(Boolean));
-  let mailed: Array<Record<string, unknown>> = [];
-  try {
-    mailed = await query<Record<string, unknown>>("select title, contact_name, contact_email from messages where advisor_id = $1 and kind = 'card'", [advisorId]);
-  } catch {
-    mailed = [];
-  }
-  const lines = due.map((person) => {
-    const sent = [...new Set(mailed.flatMap((row) => {
-      const name = String(row.contact_name || "").trim().toLowerCase();
-      const email = String(row.contact_email || "").trim().toLowerCase();
-      const title = String(row.title || "").trim();
-      const theirs = name === person.name.trim().toLowerCase() || (email && person.email.toLowerCase() === email);
-      const birthday = birthdayTitles.has(title.toLowerCase()) || /\bbirthday\b/i.test(title);
-      return theirs && birthday && title ? [title] : [];
-    }))];
-    return sent.length ? `${person.name}: ${sent.join(", ")} sent` : `${person.name}: not sent`;
-  });
-  return `${label}, ${date}:\n\n${lines.join("\n")}`;
+  return reportContactBirthdays({ query }, advisorId, when);
 }
 async function birthdaySettingsReply(advisorId: number) {
   const sql = await getSql();

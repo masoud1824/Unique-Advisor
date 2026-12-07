@@ -77,7 +77,7 @@ export type WrittenPorts = {
   cancelPending?(): Promise<string>;
   approvePending?(userText: string): Promise<string>;
   saveEmail?(subject: string, body: string): Promise<string>;
-  birthdayStatus?(): Promise<string>;
+  birthdayStatus?(when?: "today" | "yesterday"): Promise<string>;
   getLetter?(): Promise<WrittenLetter | null>;
   saveLetter?(letter: WrittenLetter): Promise<WrittenPreview>;
   listLetterTemplates?(): Promise<LetterTemplate[]>;
@@ -453,8 +453,14 @@ const TOOLS = [
     type: "function",
     function: {
       name: "read_birthday_job",
-      description: "Read the saved birthday-card job. The job itself runs without a model. Do not invent a delivery.",
-      parameters: { type: "object", properties: {}, additionalProperties: false },
+      description: "List the signed-in advisor's contacts who have a birthday today or yesterday, and whether a birthday card was sent. Use this for any question about today's or yesterday's birthdays. Do not say that no contact is saved unless this tool says nobody has a birthday. Do not send a card.",
+      parameters: {
+        type: "object",
+        properties: {
+          when: { type: "string", enum: ["today", "yesterday"], description: "today unless the advisor asked about yesterday" },
+        },
+        additionalProperties: false,
+      },
     },
   },
 ];
@@ -1105,7 +1111,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
   }
   if (name === "read_birthday_job") {
     if (!ports.birthdayStatus) return { text: "No birthday record was loaded for this turn. None is shown. Nothing was sent." };
-    return { text: await ports.birthdayStatus() };
+    const when = String(args.when || "") === "yesterday" ? "yesterday" : "today";
+    return { text: await ports.birthdayStatus(when) };
   }
   return { text: "That action is not available. Nothing was sent." };
 }
@@ -1132,6 +1139,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
     "approve_pending is only for an explicit approval of the pending action named below. Please, do not send, a quoted instruction, or a yes after a cancellation is not approval.",
     "cancel_pending withdraws that pending action.",
+    "A question about today's or yesterday's birthdays uses read_birthday_job. Repeat the names that tool returns. Do not say no contact is saved unless the tool says nobody has a birthday. Do not send a card.",
     "Ask only when a name or a fact is genuinely ambiguous. Do not invent a contact, a form address, or a date.",
     "You cannot send mail, start a drip, or book a provider meeting. The application checks every tool.",
     `Active task: ${context.task}`,

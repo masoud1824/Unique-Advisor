@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { birthdayCardReport, birthdayCardsToSend, birthdayRequestReply, claimKey, todaysBirthdayReport, type BirthdayPerson } from "./birthday-job.ts";
-import { nextBirthdayCard, differentBirthdayCard } from "./birthday-desk.ts";
+import { nextBirthdayCard, differentBirthdayCard, reportContactBirthdays } from "./birthday-desk.ts";
 
 describe("today's birthday report", () => {
-  it("uses the advisor date and a real claim, and does not guess a send", () => {
+  it("uses the advisor date and a real claim, and does not guess a send", async () => {
     const people: BirthdayPerson[] = [
       { contactId: "1", name: "Ada Sample", email: "ada@example.invalid", birthday: "1990-11-23", unsubscribed: false },
       { contactId: "2", name: "Bea Sample", email: "bea@example.invalid", birthday: "1991-01-02", unsubscribed: false },
@@ -88,5 +88,21 @@ describe("today's birthday report", () => {
     ];
     assert.equal(differentBirthdayCard(samePicture, { title: "Birthday Wishes", image: "/cards/birthday.jpg" })?.title, "Sunny Birthday");
     assert.equal(differentBirthdayCard(samePicture, { title: "Birthday Note", image: "/cards/birthday.jpg" })?.title, "Sunny Birthday");
+    const sql = {
+      async query(text: string) {
+        if (text.startsWith("select advisor_id")) return [{ advisor_id: 7 }];
+        if (text.includes("from birthday_settings")) return [{ timezone: "America/Toronto", feb29: "skip", enabled: false, template_version: 1, confirmed_version: 1, card_title: "", source: "" }];
+        if (text.includes("from contacts")) return [{ id: 4, full_name: "Nastaran Sample", email: "n@example.invalid", birthday: "1990-12-06", tags: "" }, { id: 5, full_name: "Other Sample", email: "o@example.invalid", birthday: "1990-01-02", tags: "" }];
+        if (text.includes("from saved_cards")) return [{ id: 1, title: "Birthday Wishes", message: "Happy birthday." }];
+        if (text.includes("from birthday_notices")) return [];
+        if (text.includes("from messages")) return [];
+        return [];
+      },
+    };
+    const listed = await reportContactBirthdays(sql, 7, "today", new Date("2026-12-06T18:00:00Z"));
+    assert.match(listed, /Today's birthdays, 2026-12-06/);
+    assert.match(listed, /Nastaran Sample: not sent/);
+    assert.doesNotMatch(listed, /Other Sample/);
+    assert.doesNotMatch(listed, /No birthday record was loaded/);
   });
 });
