@@ -365,9 +365,74 @@ describe("saved page before the authorized search", () => {
     assert.match(note, /Would you like me to search online/);
     assert.match(note, new RegExp(`Form requested: ${request}`));
     assert.doesNotMatch(note, /could not find this form in Useful Links/);
+    assert.equal(formSpeechLine(note), "The saved page opened, but it does not list that form. Do you want me to search online?");
     const keptLink = withPendingForm("I checked.", [note]);
     assert.match(keptLink, /Saved Useful Link: Manulife forms/);
     assert.doesNotMatch(keptLink, /could not find this form in Useful Links/);
+  });
+
+  it("reads a change of beneficiary PDF from a document centre search", async () => {
+    const request = "i need change of beneficiary form from assumption life";
+    const page = "https://www.assumption.ca/en/advisor-corner/document-centre";
+    const file = "https://www.assumption.ca/CMSPages/GetFile.aspx?guid=f1e150e6-5859-4ba9-9749-e27982c08958";
+    const html = `<script src="/asvi/js/custom/DocumentCentre.js?v=1.0.3"></script>`;
+    const posts: string[] = [];
+    const note = await inspectSavedFormPage(request, { label: "Assumption life Forms", url: page }, (async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      if (init?.method === "POST" && href.includes("GetDocumentCentreDataWithFilters")) {
+        posts.push(href);
+        const body = {
+          documentCentreItems: [
+            { title: "Address change", codeName: "1000-00A", document: "/CMSPages/GetFile.aspx?guid=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", isSecured: false },
+            { title: "Change of beneficiary form", codeName: "5251-00A", document: "/CMSPages/GetFile.aspx?guid=f1e150e6-5859-4ba9-9749-e27982c08958", isSecured: false },
+            { title: "Change of beneficiary form", codeName: "9999-00A", document: "/CMSPages/GetFile.aspx?guid=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", isSecured: true },
+          ],
+        };
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json; charset=utf-8" } });
+      }
+      if (href.includes("GetFile.aspx")) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+    }) as typeof fetch, lookup);
+    assert.equal(posts.length, 1);
+    assert.match(posts[0], /searchText=change%20of%20beneficiary/);
+    assert.match(note, /Saved Useful Link: Assumption life Forms/);
+    assert.match(note, /saved page was opened/);
+    assert.match(note, new RegExp(file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(note, /Form file:/);
+    assert.match(note, /save this form in Dropbox/);
+    assert.equal(formSpeechLine(note), FORM_SPEAK_FOUND);
+    assert.doesNotMatch(note, /could not find this form in Useful Links/);
+    assert.doesNotMatch(note, /does not list the requested form/);
+    assert.doesNotMatch(note, /aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa/);
+    assert.doesNotMatch(note, /bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb/);
+  });
+
+  it("asks which beneficiary file when the document centre lists more than one", async () => {
+    const request = "i need change of beneficiary form from assumption life";
+    const page = "https://www.assumption.ca/en/advisor-corner/document-centre";
+    const html = `<script src="/asvi/js/custom/DocumentCentre.js?v=1.0.3"></script>`;
+    const note = await inspectSavedFormPage(request, { label: "Assumption life Forms", url: page }, (async (url: string | URL, init?: RequestInit) => {
+      const href = String(url);
+      if (init?.method === "POST") {
+        const body = {
+          documentCentreItems: [
+            { title: "Change of beneficiary form", codeName: "5251-00A", document: "/CMSPages/GetFile.aspx?guid=f1e150e6-5859-4ba9-9749-e27982c08958", isSecured: false },
+            { title: "Change of beneficiary form - Substitute beneficiary option", codeName: "5623-00A", document: "/CMSPages/GetFile.aspx?guid=2c9c0d46-1cb7-4129-ac09-8794a076dcca", isSecured: false },
+          ],
+        };
+        return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (href.includes("GetFile.aspx")) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response(html, { status: 200, headers: { "content-type": "text/html" } });
+    }) as typeof fetch, lookup);
+    assert.match(note, /I am not sure which form you want/);
+    assert.match(note, /5251-00A/);
+    assert.match(note, /5623-00A/);
+    assert.match(note, /f1e150e6-5859-4ba9-9749-e27982c08958/);
+    assert.match(note, /2c9c0d46-1cb7-4129-ac09-8794a076dcca/);
+    assert.doesNotMatch(note, /Form file:/);
+    assert.doesNotMatch(note, /could not find this form in Useful Links/);
+    assert.equal(formSpeechLine(note), "I found more than one form. They are on the screen. Which one do you want?");
   });
 
   it("returns the form listed on the saved page and does not start a web search", async () => {

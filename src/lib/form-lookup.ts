@@ -16,6 +16,8 @@ export const FORM_SPEAK_FOUND = "Here is the form I found. Click on the link to 
 export function formSpeechLine(reply: string) {
   const text = String(reply || "");
   if (/Form file:\s*https:\/\//i.test(text)) return FORM_SPEAK_FOUND;
+  if (/not sure which form|which of these is it/i.test(text)) return "I found more than one form. They are on the screen. Which one do you want?";
+  if (/Saved Useful Link:/i.test(text) && /does not list the requested form/i.test(text)) return "The saved page opened, but it does not list that form. Do you want me to search online?";
   const asking = text.includes(FORM_WEB_ASK) || (/\bForm requested:/i.test(text) && /\b(?:search online|search the web|have not searched|should i search|search official)\b/i.test(text));
   return asking ? FORM_SPEAK_MISS : "";
 }
@@ -588,6 +590,59 @@ export function withPendingForm(reply: string, toolTexts: string[]) {
   return next;
 }
 
+function documentSearchText(request: string) {
+  const text = String(request || "");
+  const object = text.match(/\b(?:change|transfer)\s+of\s+(?:policy\s+|the\s+)?([a-z][a-z ]{0,40}?)(?:\s+form\b|\s+from\b|\s*$)/i)?.[1]?.trim();
+  if (object) return `change of ${object}`.slice(0, 80);
+  return requestFormTerms(request).slice(0, 4).join(" ").slice(0, 80);
+}
+
+/** Some saved libraries list files only after their own search. The address comes from that response, not from a guess. */
+export async function documentCentreLinks(html: string, pageUrl: string, request: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses) {
+  if (!/DocumentCentre\.js|GetDocumentCentreDataWithFilters/i.test(html)) return [] as Array<{ title: string; href: string }>;
+  const page = publicHttpsTarget(pageUrl);
+  if (!page.ok) return [];
+  const search = documentSearchText(request);
+  if (!search) return [];
+  const endpoint = `${new URL(page.href).origin}/DocumentCentre/GetDocumentCentreDataWithFilters?searchText=${encodeURIComponent(search)}&filterLineOfBusiness=&filterCategories=&filterProducts=&filterProductType=&filterFromDate=&filterToDate=&culture=en-US&relevance=true&sortingLatest=false`;
+  const target = publicHttpsTarget(endpoint);
+  if (!target.ok || !sameLibrarySite(page.href, target.href)) return [];
+  const host = new URL(target.href).hostname.toLowerCase();
+  if (await hostIsPublic(host, lookupHost)) return [];
+  let response: Response;
+  try {
+    response = await fetchImpl(target.href, {
+      method: "POST",
+      redirect: "manual",
+      headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "UniqueAdvisorFormLookup/1.0" },
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch {
+    return [];
+  }
+  if (!response.ok || !contentTypeOf(response).includes("json")) return [];
+  const declared = Number(response.headers.get("content-length") || "0");
+  if (declared > READ_LIMIT) return [];
+  let payload: { documentCentreItems?: Array<{ title?: string; codeName?: string; document?: string; isSecured?: boolean }> };
+  try { payload = JSON.parse((await response.text()).slice(0, READ_LIMIT)); } catch { return []; }
+  const found: Array<{ title: string; href: string }> = [];
+  for (const item of payload.documentCentreItems || []) {
+    if (!item || item.isSecured) continue;
+    const title = String(item.title || "").trim();
+    const code = String(item.codeName || "").trim();
+    const raw = String(item.document || "").trim();
+    if (!title || !raw) continue;
+    let href = "";
+    try { href = new URL(raw, page.href).href; } catch { continue; }
+    const file = publicHttpsTarget(href);
+    if (!file.ok || !sameLibrarySite(page.href, file.href) || !isFormFileHref(file.href)) continue;
+    if (!formMatchesRequest(request, title, file.href)) continue;
+    found.push({ title: code ? `${title} (${code})` : title, href: file.href });
+    if (found.length >= 6) break;
+  }
+  return found;
+}
+
 /** Open one saved forms page. A blocked read is not a missing form and is not a web search. */
 export async function inspectSavedFormPage(request: string, link: SavedLink, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses) {
   const pending = formRequestText(request, request);
@@ -618,6 +673,22 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
     const files = choice.forms.filter((form) => isFormFileHref(form.href));
     const shown = (files.length ? files : choice.forms).slice(0, 6);
     return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "I am not sure which form you want. Which of these is it?", ...shown.map((form) => `${form.title}\n${form.href}`), "Name the form if none of these is it. Nothing was saved or sent."].join("\n");
+  }
+  const listedOnCentre = await documentCentreLinks(read.text, read.finalUrl, pending, fetchImpl, lookupHost);
+  const centreForms = listedOnCentre.map((item) => ({ title: item.title, href: item.href, purpose: "unknown", jurisdiction: "unknown", version: "unknown" }));
+  const centreChoice = chooseForm(centreForms, pending);
+  if (centreChoice.kind === "one") {
+    const file = await acceptedFormFile(centreChoice.form.href, fetchImpl, lookupHost);
+    if (file) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
+  }
+  if (centreChoice.kind === "many") {
+    const opened: Array<{ title: string; href: string }> = [];
+    for (const form of centreChoice.forms.slice(0, 4)) {
+      const file = await acceptedFormFile(form.href, fetchImpl, lookupHost);
+      if (file) opened.push({ title: form.title, href: file });
+    }
+    if (opened.length === 1) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${opened[0].href}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
+    if (opened.length > 1) return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "I am not sure which form you want. Which of these is it?", ...opened.map((form) => `${form.title}\n${form.href}`), "Name the form if none of these is it. Nothing was saved or sent."].join("\n");
   }
   return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, "That opened page does not list the requested form. It has no PDF or direct file link.", pageAsk, closed].join("\n");
 }
@@ -652,7 +723,7 @@ export function isJunkResult(query: string, link: { title: string; href: string 
 
 /** A listing page is not the form. The result has to be the PDF, or the direct file link. */
 export function isFormFileHref(href: string) {
-  return /\.pdf(?:$|\?)/i.test(href) || /\/document\/\d+(?:$|\?)/i.test(href);
+  return /\.pdf(?:$|\?)/i.test(href) || /\/document\/\d+(?:$|\?)/i.test(href) || /\/cmspages\/getfile\.aspx\?guid=/i.test(href);
 }
 
 async function acceptedFormFile(href: string, fetchImpl: typeof fetch, lookupHost: HostLookup = resolvePublicAddresses) {

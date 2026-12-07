@@ -212,6 +212,7 @@ let speechGeneration = 0;
 let playQueue: Promise<void> = Promise.resolve();
 let sharedAudio: HTMLAudioElement | null = null;
 let audioPrimed = false;
+let primeToken = 0;
 let currentClipUrl = "";
 
 function clipObjectUrl(base64: string, mime: string) {
@@ -237,18 +238,30 @@ function playerElement() {
   return sharedAudio;
 }
 
-/** iOS only plays later clips on an element that already played during a tap. A data URL is not used. */
+/** iOS only plays later clips on an element that already played during a tap. The unlock clip is a blob, not a data URL. */
 export function primeAdvisorAudio() {
   if (audioPrimed || typeof window === "undefined") return;
   const audio = playerElement();
-  const silent = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
-  audioPrimed = true;
-  audio.src = silent;
+  const token = ++primeToken;
+  let url = "";
+  try { url = clipObjectUrl("UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=", "audio/wav"); } catch { return; }
+  audio.muted = false;
+  audio.volume = 1;
+  audio.playsInline = true;
+  if (currentClipUrl && currentClipUrl !== url) URL.revokeObjectURL(currentClipUrl);
+  currentClipUrl = url;
+  audio.src = url;
   const played = audio.play();
-  const finish = () => {
-    if (audio.src === silent) audio.pause();
+  const failed = () => {
+    if (token !== primeToken) return;
+    audioPrimed = false;
+    if (currentClipUrl === url) {
+      URL.revokeObjectURL(url);
+      currentClipUrl = "";
+    }
   };
-  if (played && typeof played.then === "function") played.then(finish).catch(() => { audioPrimed = false; });
+  if (played && typeof played.then === "function") played.then(() => { if (token === primeToken) audioPrimed = true; }).catch(failed);
+  else if (token === primeToken) audioPrimed = true;
 }
 
 if (typeof window !== "undefined") {
@@ -399,6 +412,7 @@ function invalidatePlayback() {
     audio.onerror = null;
     try { audio.pause(); } catch { /* already stopped */ }
     try { audio.src = ""; } catch { /* already released */ }
+    audioPrimed = false;
   }
   try { window.speechSynthesis?.cancel(); } catch { /* no browser voice */ }
   advisorSpeaking = false;
@@ -484,6 +498,8 @@ export function playVoiceClip(base64: string, mime = "audio/mpeg", onStart?: () 
     currentClipUrl = url;
     spokenAudio = audio;
     audio.playsInline = true;
+    audio.muted = false;
+    audio.volume = 1;
     audio.src = url;
     clipsPlaying += 1;
     let settled = false;
@@ -1311,6 +1327,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
   }
 
   async function replaySpoken() {
+    primeAdvisorAudio();
     const line = playableLine || lastSpokenLine;
     if (!line || playingReply) return;
     const mine = ++playbackToken.current;
@@ -1586,6 +1603,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
   }
 
   async function ask(spoken?: string, options?: { confirmed?: boolean; voice?: boolean }) {
+    primeAdvisorAudio();
     const fromVoice = options?.voice === true;
     const content = (spoken ?? text).trim();
     if (!content) return;
@@ -1642,6 +1660,12 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
           setReplayReady(true);
         }
       };
+      const speakTyped = (line: string) => {
+        if (fromVoice) return;
+        showReply(line);
+        const script = playableReplyLine(line, content);
+        if (script) void speakScript(script);
+      };
       const offerSpeech = async (line: string) => {
         if (!fromVoice) return;
         showReply(line);
@@ -1695,8 +1719,11 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
           setError("");
         } else failed(failure || "Sorry, something went wrong — please try again.");
         await offerSpeech(failure || String(result?.reply || ""));
+        speakTyped(failure || String(result?.reply || "") || "Sorry, something went wrong — please try again.");
       } else if (!result.reply?.trim()) {
-        failed("Sorry, something went wrong — please try again.");
+        const line = "Sorry, something went wrong — please try again.";
+        failed(line);
+        speakTyped(line);
       } else {
         const reply = String(result.reply || "");
         if (/did not open or change/i.test(reply)) activeNewsletterId.current = 0;
@@ -1733,7 +1760,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
           setChoiceNote("");
         }
         await offerSpeech(reply);
-        if (!fromVoice) showReply(reply);
+        speakTyped(reply);
         await refresh(id);
         if (mine !== generation.current) return;
         setTurns((current) => current.some((turn) => turn.role === "assistant" && turn.content === reply) ? current : [...current, { role: "user" as const, content, at: new Date().toISOString() }, { role: "assistant" as const, content: reply, at: new Date().toISOString() }]);
