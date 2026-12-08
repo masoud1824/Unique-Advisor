@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { getSql } from "@/lib/db";
 import { accessTokenForAdvisor, graphSendMail } from "@/lib/microsoft-mail";
+import { pilotMailRefusal } from "@/lib/pilot-env";
 import { outboundBlocked } from "@/lib/outbound-guard";
 import { absoluteAppUrl } from "@/lib/public-origin";
 
@@ -162,6 +163,8 @@ async function sendPlain(to: string, subject: string, text: string, advisorId: n
   if (outboundBlocked()) return;
   const address = to.trim();
   if (!address.includes("@")) return;
+  const refusal = pilotMailRefusal(address);
+  if (refusal) return;
   const host = process.env.SUPPORT_SMTP_HOST?.trim() || "";
   const user = process.env.SUPPORT_SMTP_USER?.trim() || "";
   const pass = process.env.SUPPORT_SMTP_PASS?.trim() || "";

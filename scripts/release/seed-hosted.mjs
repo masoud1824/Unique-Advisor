@@ -72,7 +72,9 @@ try {
   const ledger = await client.query("select name from _migrations where name = '0035_hosted_dispatch.sql'");
   if (!ledger.rows[0]) throw new Error("Migrate the empty staging database before seeding it.");
   const existing = await client.query("select count(*)::int as n from advisors");
-  if (Number(existing.rows[0].n) > 0) throw new Error("Refusing to seed a database that already has advisors.");
+  if (Number(existing.rows[0].n) > 0) throw new Error("Refusing to seed a database that already has advisors. Passwords were not reset.");
+  const operators = await client.query("select count(*)::int as n from operators");
+  if (Number(operators.rows[0].n) > 0) throw new Error("Refusing to seed again. Existing passwords were not reset.");
 
   const operatorPassword = secret();
   const advisorCode = secret();
@@ -82,8 +84,8 @@ try {
   }
   await client.query("begin");
   await client.query(
-    "insert into operators (id, code_hash, code_is_default) values (1, $1, false)",
-    [hashCode(operatorPassword)],
+    "insert into operators (id, code_hash, code_is_default) values (1, $1, $2)",
+    [hashCode(operatorPassword), pilotSeed],
   );
   const advisor = await client.query(
     "insert into advisors (slug, practice_name, advisor_name, email, plan, status, code_hash, code_is_default) values ($1, $2, $3, $4, 'professional', 'active', $5, false) returning id",
@@ -190,13 +192,17 @@ try {
   const resolvedSecret = resolve(secretFile);
   if (resolvedSecret.startsWith("/workspace/") || resolvedSecret === "/workspace") throw new Error("Refusing to write access codes into the acceptance tree.");
   const access = [
-    "Fictional staging practice only. Not a backup. Do not commit or paste this file.",
+    pilotSeed
+      ? "Private pilot bootstrap. Not a lasting password. Not a backup. Do not commit or paste this file."
+      : "Fictional staging practice only. Not a backup. Do not commit or paste this file.",
     "advisor-slug: staging-practice",
     `advisor-code: ${advisorCode}`,
     "other-advisor-slug: staging-other",
     `other-advisor-code: ${otherCode}`,
-    `operator-password: ${operatorPassword}`,
-    "Do not use the factory operator word.",
+    pilotSeed ? `operator-bootstrap: ${operatorPassword}` : `operator-password: ${operatorPassword}`,
+    pilotSeed
+      ? "Open /admin, enter this bootstrap once, and set your own password plus a recovery email. Then delete this file."
+      : "Do not use the factory operator word.",
   ].join("\n");
   await writeFile(resolvedSecret, `${access}\n`, { mode: 0o600 });
   await chmod(resolvedSecret, 0o600);

@@ -9,6 +9,7 @@ import type { DispatchProviders, ProviderResult } from "./hosted-dispatch.ts";
 import { budgetOpen } from "./hosted-runtime.ts";
 import { graphConversationMessagesUrl, graphSendMailBody } from "./graph-mail.ts";
 import { outboundBlocked, OUTBOUND_BLOCKED } from "./outbound-guard.ts";
+import { pilotMailRefusal } from "./pilot-env.ts";
 import { statusFromProvider, statusUrl } from "./signature-status.ts";
 
 const GRAPH_SEND = "https://graph.microsoft.com/v1.0/me/sendMail";
@@ -134,6 +135,8 @@ export function buildHostedProviders(input: {
     const secret = await input.secrets.microsoftAccess(advisorId);
     if (!secret.ok) return { status: "failed", providerId: "", detail: secret.blocked };
     if (!to.includes("@")) return { status: "failed", providerId: "", detail: "This contact has no email. Nothing was sent." };
+    const refusal = pilotMailRefusal(to);
+    if (refusal) return { status: "failed", providerId: "", detail: refusal };
     const html = `<p>${escapeHtml(text)}</p>`;
     let response: Response;
     try {

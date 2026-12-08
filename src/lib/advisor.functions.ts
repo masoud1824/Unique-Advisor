@@ -44,6 +44,7 @@ import {
 } from "@/lib/advisor-db";
 import { cardHtml, signatureWithWebsite, websiteButtonText } from "@/lib/advisor-website";
 import { normalizeOperatorPassword, privateOperatorPassword } from "@/lib/operator-password";
+import { pilotMailRefusal, pilotRecipientAllowed } from "@/lib/pilot-env";
 import { operatorSessionValid, readOperatorCookie } from "@/lib/operator-session";
 import { previewPathPrefix } from "@/lib/preview-path-prefix";
 import { absoluteAppUrl } from "@/lib/public-origin";
@@ -797,9 +798,67 @@ export const setPreviewOperatorPassword = createServerFn({ method: "POST" }).val
 	if (!codesMatch(String(updated[0]?.code_hash || ""), password)) return { ok: false, error: "The password was not saved." };
 	return { ok: true };
 });
+export const claimPilotOwner = createServerFn({ method: "POST" }).validator((input) => input).handler(async ({ data }): Promise<any> => {
+	if (!(process.env.UA_HOST_ENV === "pilot" && process.env.UA_RELEASE_ENV === "pilot")) return { ok: false, error: "Owner setup is only for the private pilot." };
+	if (!(await operatorIsDefault())) return { ok: false, error: "The owner password is already set. Use recovery if you cannot sign in." };
+	const gate = await gateOperator(String(data?.bootstrap || ""));
+	if (!gate.ok) return gate;
+	const password = normalizeOperatorPassword(data?.password);
+	if (password !== normalizeOperatorPassword(data?.confirm)) return { ok: false, error: "Those passwords do not match." };
+	const problem = privateOperatorPassword(password);
+	if (problem) return { ok: false, error: problem };
+	const email = String(data?.recoveryEmail || "").trim().toLowerCase();
+	if (email) {
+		const allowed = pilotRecipientAllowed(email);
+		if (!allowed.ok) return { ok: false, error: "The recovery email must be one of the pilot test destinations." };
+	}
+	await (await getSql())`update operators set code_hash = ${hashCode(password)}, code_is_default = false, recovery_email = ${email}, recovery_hash = '', recovery_expires = null where id = 1`;
+	return { ok: true };
+});
+export const requestPilotRecovery = createServerFn({ method: "POST" }).validator((input) => input).handler(async (): Promise<any> => {
+	if (!(process.env.UA_HOST_ENV === "pilot" && process.env.UA_RELEASE_ENV === "pilot")) return { ok: false, error: "Recovery is only on the private pilot." };
+	const sql = await getSql();
+	const row = (await sql`select recovery_email from operators where id = 1`)[0];
+	const email = String(row?.recovery_email || "").trim().toLowerCase();
+	if (!email) return { ok: false, error: "No recovery email is saved. No code was sent, and the password was not changed." };
+	const allowed = pilotRecipientAllowed(email);
+	if (!allowed.ok) return { ok: false, error: allowed.error };
+	const advisor = (await sql`select id from advisors where ms_refresh <> '' order by id limit 1`)[0];
+	if (!advisor) return { ok: false, error: "A recovery email is saved, but no mailbox is connected, so no code was sent. The password was not changed." };
+	const code = randomBytes(9).toString("base64url");
+	const expires = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+	await sql`update operators set recovery_hash = ${hashCode(code)}, recovery_expires = ${expires} where id = 1`;
+	try {
+		const token = await accessTokenForAdvisor(Number(advisor.id));
+		await graphSendMail({ accessToken: token, to: email, subject: "Unique Advisor pilot recovery code", html: `<p>Your one-time Superadmin recovery code is ${code}. It expires in 30 minutes.</p>` });
+	} catch {
+		await sql`update operators set recovery_hash = '', recovery_expires = null where id = 1`;
+		return { ok: false, error: "The recovery code was not sent, and the password was not changed." };
+	}
+	return { ok: true, message: "A one-time code was sent to the saved recovery email. It expires in 30 minutes." };
+});
+export const redeemPilotRecovery = createServerFn({ method: "POST" }).validator((input) => input).handler(async ({ data }): Promise<any> => {
+	if (!(process.env.UA_HOST_ENV === "pilot" && process.env.UA_RELEASE_ENV === "pilot")) return { ok: false, error: "Recovery is only on the private pilot." };
+	const password = normalizeOperatorPassword(data?.password);
+	if (password !== normalizeOperatorPassword(data?.confirm)) return { ok: false, error: "Those passwords do not match." };
+	const problem = privateOperatorPassword(password);
+	if (problem) return { ok: false, error: problem };
+	const sql = await getSql();
+	const row = (await sql`select recovery_hash, recovery_expires from operators where id = 1`)[0];
+	const expires = row?.recovery_expires ? new Date(row.recovery_expires).getTime() : 0;
+	if (!row?.recovery_hash || !codesMatch(String(row.recovery_hash), String(data?.code || "")) || !expires || expires < Date.now()) {
+		return { ok: false, error: "That recovery code is not valid. The password was not changed." };
+	}
+	await sql`update operators set code_hash = ${hashCode(password)}, code_is_default = false, recovery_hash = '', recovery_expires = null where id = 1`;
+	return { ok: true };
+});
 export const changeOperatorCode = createServerFn({ method: "POST" }).validator((input) => input).handler(async ({ data }): Promise<any> => {
 	const next = (data.next ?? "").trim();
 	if (dbSource === "pglite" && privateOperatorPassword(next)) return { ok: false, error: privateOperatorPassword(next) };
+	if (process.env.UA_HOST_ENV === "pilot" && process.env.UA_RELEASE_ENV === "pilot") {
+		const problem = privateOperatorPassword(next);
+		if (problem) return { ok: false, error: problem };
+	}
 	if (next.length < 6) return {
 		ok: false,
 		error: "Use at least 6 characters for the new code."
@@ -1904,6 +1963,8 @@ async function deliver(account, to, subject, text, image, html, logo = null) {
 	});
 }
 async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "", signature = "", requested = false) {
+	const refusal = pilotMailRefusal(to);
+	if (refusal) throw new Error(refusal);
 	if (!requested && previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
 	const linked = imageUrl.length > 0;
 	const html = messageHtml(text, linked ? imageUrl : image ? "cid:card" : "", signature);
@@ -1964,6 +2025,8 @@ export async function sendRequestedCardMail(input: {
 	}
 }
 async function sendNewsletter(account, to, subject, html, text, logo) {
+	const refusal = pilotMailRefusal(to);
+	if (refusal) throw new Error(refusal);
 	if (previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
 	if (account.kind === "microsoft") {
 		const { accessTokenForAdvisor, graphSendMail } = await import("@/lib/microsoft-mail");

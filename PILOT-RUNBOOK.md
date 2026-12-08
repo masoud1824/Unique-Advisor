@@ -1,57 +1,148 @@
 # Private pilot
 
-This is a separate host from staging. Staging stays `UA_HOST_ENV=staging`, `UA_RELEASE_ENV=staging`, and `UA_OUTBOUND_BLOCK=1`. Do not point this pilot at the staging database, the acceptance desk, or any live customer database.
+Staging is a different project and a different database. Leave staging on `UA_HOST_ENV=staging`, `UA_RELEASE_ENV=staging`, and `UA_OUTBOUND_BLOCK=1`. Do not point the pilot at the staging database, the acceptance desk, or a live customer database.
 
-The pilot code is on `portability/vercel-neon`. A push of that branch does not create the pilot project and does not migrate staging.
+This file has no secrets. Do not paste database URLs, keys, or passwords into chat or into Git.
 
-## What this environment does
+The code is on `portability/vercel-neon`. A push does not create the pilot and does not migrate any database. `npm run build` does not migrate and does not seed.
 
-- The desk is marked Private Pilot. It does not show the staging “nothing can be sent” banner.
-- Mail is sent only to addresses in `UA_PILOT_TEST_RECIPIENTS`. If that list is empty, nothing is sent.
-- Dropbox saves stay under `UA_PILOT_DROPBOX_PREFIX` (default `/Pilot Tests`).
-- Scheduled birthday and campaign jobs stay off until `UA_PILOT_JOBS=1` and `UA_JOBS_EXECUTE=1` are both set.
-- `UA_OUTBOUND_BLOCK=1` or `UA_BUDGET_HALT=1` is the emergency stop.
-- The shared password `superadmin` does not open Superadmin, and the reset-to-default button is hidden.
-- The Claude prototype stays off even if `UA_CLAUDE_PROTOTYPE=1`.
-- The seed loads the fictional fixture only. It refuses a database whose name does not contain `pilot`, and any name containing staging, production, acceptance, or live.
+## Owner sign-in
 
-## What is not done from here
+Superadmin is `/admin`.
 
-No Vercel project, Neon database, OAuth app, or mailbox was created. Those need your accounts. Creating them is not a charge by itself if you stay on the free tiers below. Do not turn on Vercel Pro or Neon Launch until you accept the price.
+The seed writes a one-time bootstrap to `pilot-access.local.txt` on the computer that runs the seed. That file is gitignored. It is not the lasting password.
 
-- Vercel Hobby is $0. This repo’s `vercel.json` asks for the Montréal region and a quarter-hour cron. Hobby can reject that cron. Leave the cron unwired until jobs are turned on, or approve Vercel Pro at $20 per user each month.
-- Neon Free is $0 and is enough for this pilot. Launch is usage-priced and is not required.
-- Microsoft, Google, Dropbox, and Zoom charges are their own accounts. This app does not buy those subscriptions.
+On first open, `/admin` asks for that bootstrap, a new password of at least 8 characters, and a recovery email. The word `superadmin` is rejected. After the password is saved, the bootstrap stops working. Delete the file.
 
-## Create the pilot
+Recovery: `/admin` can email a one-time code to the recovery email. The code is sent only through a connected Microsoft mailbox, only to an address in `UA_PILOT_TEST_RECIPIENTS`, and it expires in 30 minutes. The code is not shown on screen. If no mailbox is connected, nothing is sent and the password is not changed. Until a mailbox is connected, the way back is the bootstrap, and only before the first password is saved.
 
-1. In Neon, create a new project in `aws-us-east-1`. Name the database `ua_pilot`. Copy the pooled URL and the direct URL. Both need `sslmode=require`. Do not reuse the staging URL.
-2. Create a new Vercel project from `masoud1824/Unique-Advisor`, branch `portability/vercel-neon`. Do not use the existing staging project. Framework Other. Node 22. Install `npm install --omit=dev --no-audit --no-fund`. Build `npm run build`. Do not add a deploy command that migrates.
-3. On that project’s Production slot only, set:
-   - `DATABASE_URL` pooled, `DATABASE_URL_UNPOOLED` direct
-   - `UA_DATA_PLANE=postgres`
-   - `UA_HOST_ENV=pilot`
-   - `UA_RELEASE_ENV=pilot`
-   - do not set `UA_OUTBOUND_BLOCK`
-   - do not set `UA_JOBS_EXECUTE` or `UA_PILOT_JOBS`
-   - `CRON_SECRET` of 16 characters or more
-   - `PUBLIC_APP_URL` and `BETTER_AUTH_URL` to the new `https` origin
-   - `BETTER_AUTH_SECRET`
-   - `XAI_API_KEY` and `UA_AI_ENABLED=1` if this pilot should call Grok
-   - `UA_PILOT_TEST_RECIPIENTS` with the test inboxes, comma-separated
-   - `UA_PILOT_DROPBOX_PREFIX=/Pilot Tests`
-4. From your computer, with the direct URL only in that shell:
-   `UA_HOSTED_SEED=yes UA_HOST_ENV=pilot UA_RELEASE_ENV=pilot npm run db:migrate`
-   then the same variables with `node scripts/release/seed-hosted.mjs`.
-   The access codes are written to `pilot-access.local.txt`. Do not commit or paste that file.
-5. Open `GET /api/health`. Expect `ok: true`, `hostEnv: "pilot"`, `pilot: true`, `jobs: "off"`. It must not show a database URL or a key.
-6. Advisor desk: `/a/staging-practice/desk` with the advisor code from the local file. The slug stays `staging-practice` because the fictional fixture uses that name. The host is still the pilot.
-7. Superadmin: `/admin` with the operator password from the local file. `superadmin` must fail.
+Each Superadmin action sends the current password to the server. `gateOperator` checks it. An advisor password does not pass that check. There is no shared default on the pilot, and the reset-to-default button is not shown.
 
-## Connect a mailbox
+Advisor desk codes are separate. They are also in the bootstrap file because those fictional advisors have no mailbox yet. They are not the Superadmin password.
 
-Register these callback paths on the pilot origin before connecting an account: `/api/microsoft/callback`, `/api/google/callback`, `/api/zoom/callback`, `/api/box/callback`, `/api/link/callback`. Application registration is separate from your own sign-in. Tokens stay on the server. Tell me which one account to connect first. You do not need both Microsoft and Google.
+## Callbacks that this code actually uses
 
-## Recovery
+Register these on the pilot `https` origin only. Do not register a path that is not in this list.
 
-`GET /api/health` shows the short commit. Code rollback is a redeploy of an older deployment of this same project. That does not undo a migration. Database recovery is a restore of this pilot’s own dump, taken from `DATABASE_URL_UNPOOLED` with `pg_dump`. Do not restore it into staging or production.
+| Path | Provider | Used for |
+| --- | --- | --- |
+| `/api/microsoft/callback` | Microsoft identity / Graph | The advisor mailbox and, when the requested scope is calendar-only, Outlook calendar. The app rejects any other return path. |
+| `/api/zoom/callback` | Zoom | Zoom sign-in. Built only from `PUBLIC_APP_URL`. Sign-in does not start if that variable is empty. |
+| `/api/link/callback` | Dropbox, and the other link providers | Dropbox file access. The same path is what the app sends for Google Calendar, Google Drive, Box, OneDrive, and Dropbox Sign OAuth. The start route refuses a return path that is not `/api/link/callback`. |
+
+`/api/box/callback` is a Box.com route, not Dropbox. The current sign-in start will not use it. Do not register it.
+
+`/api/google/callback` exists and calls the same finisher, but sign-in start will not send Google there. Register `/api/link/callback` for Google.
+
+`/api/dropbox-sign/event` is an inbound Dropbox Sign webhook, not a browser redirect. Register it only if Dropbox Sign is turned on later.
+
+Application registration is separate from each advisor pressing Connect. Tokens are stored for that advisor. They are not printed in the health check.
+
+## Required variables
+
+Set these on the pilot project's Production slot only. Leave Preview and Development empty of these values.
+
+New, and not copied from staging:
+
+| Name | Value |
+| --- | --- |
+| `DATABASE_URL` | New pooled Postgres URL for a database whose name contains `pilot` and does not contain staging, production, acceptance, or live. `sslmode=require`. |
+| `DATABASE_URL_UNPOOLED` | The direct URL for that same new database. |
+| `BETTER_AUTH_SECRET` | A new long random secret. |
+| `CRON_SECRET` | A new secret of at least 16 characters. Jobs stay off, but the cron route still checks this. |
+| `PUBLIC_APP_URL` | The pilot `https` origin, with no path. |
+| `BETTER_AUTH_URL` | The same origin. |
+| `UA_PILOT_TEST_RECIPIENTS` | Comma-separated test inboxes. Mail to any other address is refused. |
+
+Fixed values:
+
+| Name | Value |
+| --- | --- |
+| `UA_DATA_PLANE` | `postgres` |
+| `UA_HOST_ENV` | `pilot` |
+| `UA_RELEASE_ENV` | `pilot` |
+| `UA_PILOT_DROPBOX_PREFIX` | `/Pilot Tests` unless you choose another folder |
+
+Optional, and a secret if set:
+
+| Name | Rule |
+| --- | --- |
+| `XAI_API_KEY` | Needed for Grok. A key already used on staging can spend from the same account if you reuse it. Prefer a separate key. Do not paste it here. |
+| `UA_AI_ENABLED` | `1` only if Grok should answer. A key alone does not turn the model on. |
+
+Do not set these on the pilot:
+
+- `UA_OUTBOUND_BLOCK`
+- `UA_JOBS_EXECUTE`
+- `UA_PILOT_JOBS`
+- `UA_CLAUDE_PROTOTYPE`
+- `UA_BUDGET_HALT`, `UA_BUDGET_HALT_OPENAI`, `UA_BUDGET_HALT_MAIL`, `UA_BUDGET_HALT_SIGNATURE`
+
+Do not copy `DATABASE_URL` or `BETTER_AUTH_SECRET` from staging.
+
+## Commands
+
+From a checkout of this commit, with the direct URL only in that shell:
+
+```sh
+UA_HOSTED_SEED=yes UA_HOST_ENV=pilot UA_RELEASE_ENV=pilot npm run db:migrate
+UA_HOSTED_SEED=yes UA_HOST_ENV=pilot UA_RELEASE_ENV=pilot node scripts/release/seed-hosted.mjs
+```
+
+Migrate applies pending SQL files once and records them in `_migrations`. Run it again after a later deploy only when new migration files exist. It does not delete rows.
+
+Seed runs once. If advisors or an operator row already exist, it stops and does not change passwords or insert another copy. Deploying again does not run the seed.
+
+The seed writes `pilot-access.local.txt` with mode `0600`. Do not commit it.
+
+## Check
+
+`GET /api/health` should show `ok: true`, `hostEnv: "pilot"`, `releaseEnv: "pilot"`, `pilot: true`, `jobs: "off"`, and a short `commit`. It must not show a database URL, a key, or a password.
+
+Open `/admin`, complete owner setup, then delete the bootstrap file. Open `/a/staging-practice/desk` with the advisor code. The slug is the fictional fixture name. The host is the pilot.
+
+## What a stop flag actually blocks
+
+| Flag | Blocks | Does not block |
+| --- | --- | --- |
+| `UA_OUTBOUND_BLOCK=1` | Pilot mail, including an approved card or newsletter. Pilot Dropbox upload. New Zoom and calendar writes. Scheduled jobs. | A model reply, if `UA_AI_ENABLED=1` and the model budget is open. |
+| `UA_BUDGET_HALT=1` | Model calls. Pilot mail. Scheduled mail and signature jobs. | It is not a separate switch for Zoom. Zoom is stopped by the outbound flag above, not by this one. |
+| `UA_BUDGET_HALT_OPENAI=1` | Model calls only. | Mail, Dropbox, Zoom, and jobs. |
+| `UA_BUDGET_HALT_MAIL=1` | Pilot mail and the mail part of scheduled jobs. | The model, Dropbox, and Zoom meeting creation. An invitation email is still refused. |
+| `UA_BUDGET_HALT_SIGNATURE=1` | Scheduled signature calls. | Ordinary mail and the model. |
+
+`UA_BUDGET_HALT_OPENAI` is not an emergency stop for sending.
+
+## Test restrictions
+
+Mail has one To. The Graph body this app builds has no CC and no BCC. The To address is checked for cards, newsletters, e-letters, drip mail, support mail, and calendar invitations, on both Microsoft Graph and the SMTP path.
+
+A Zoom meeting or calendar event is created only on the advisor's own connected account. If the guest address is not a test destination, the meeting is not created. This does not by itself limit which of that advisor's calendars is used. Connecting a personal calendar means events can land there.
+
+Dropbox upload checks the folder on the server. A path outside `UA_PILOT_DROPBOX_PREFIX` is refused. The default prefix is `/Pilot Tests`.
+
+## Jobs, Claude, and later deploys
+
+Scheduled jobs stay off unless both `UA_PILOT_JOBS=1` and `UA_JOBS_EXECUTE=1` are set. Do not set them yet.
+
+The Claude prototype stays off on the pilot even if `UA_CLAUDE_PROTOTYPE=1` is present.
+
+A later deploy of this project replaces the running code and keeps the database. OAuth tokens, drafts, and accounts stay. Run `npm run db:migrate` only to apply new migration files. Do not run the seed again.
+
+Code rollback is a redeploy of an older deployment of this same project. It does not undo a migration. Database recovery is a `pg_dump` of this pilot's direct URL, restored only into this pilot. Do not restore it into staging.
+
+## Hosting and database location
+
+I could not see the existing Vercel account, so I am not telling you to buy a second subscription.
+
+Vercel's terms, section 4, say: "You shall only use the Services under a Hobby plan for your personal or non-commercial use." A private pilot of this platform is not personal non-commercial use. If the current team is already Pro, create the pilot project on that team. If the current team is Hobby, this pilot is not eligible for Hobby. Pro is listed at $20 per developer seat each month on [Vercel pricing](https://vercel.com/pricing), with usage beyond the included credit billed separately. Do not upgrade until you accept that price. The published Hobby and Pro pages were checked 7 December 2026.
+
+The quarter-hour cron in `vercel.json` is for later jobs. Jobs are off, so that cron does not need to succeed for the first pilot. Hobby can reject a frequent cron. That is a reason to leave jobs off, not a reason to buy Pro today.
+
+Neon regions, last updated 21 November 2026, are `aws-us-east-1`, `aws-us-east-2`, `aws-us-west-2`, `aws-eu-central-1`, `aws-eu-west-2`, `aws-ap-southeast-1`, `aws-ap-southeast-2`, and `aws-sa-east-1`. No Canada region is listed. The region cannot be changed later. `aws-us-east-1` was the nearest listed region to Montréal compute, not a decision that client information should sit in the United States. Do not create the pilot database until you choose a region. For later client records, a Postgres server in Canada can be used because this app uses ordinary `pg`. That choice is not made here.
+
+Vercel functions can run in Montréal (`yul1`) while the database is somewhere else. `yul1` rates are a Pro feature. I am not turning that on.
+
+## Not done
+
+No Vercel project, database, OAuth app, mailbox, or live send was created. The checks for these rules were local tests of the gates. They were not live integration tests.

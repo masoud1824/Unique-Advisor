@@ -313,7 +313,7 @@ export function microsoftCalendarReadOnly(scope: string) {
 }
 
 import { graphConversationMessagesUrl, graphSendMailBody } from "./graph-mail.ts";
-import { pilotRecipientAllowed } from "./pilot-env.ts";
+import { pilotMailRefusal } from "./pilot-env.ts";
 
 export { graphConversationMessagesUrl, graphSendMailBody };
 
@@ -327,8 +327,8 @@ export async function graphSendMail(input: {
   files?: { name: string; contentType: string; bytes: Buffer }[];
   requested?: boolean;
 }) {
-  const allowed = pilotRecipientAllowed(input.to);
-  if (!allowed.ok) throw new Error(allowed.error);
+  const refusal = pilotMailRefusal(input.to);
+  if (refusal) throw new Error(refusal);
   if (!input.requested && outboundBlocked()) throw new Error(OUTBOUND_BLOCKED);
   if (!input.requested && previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
   const attachments = [

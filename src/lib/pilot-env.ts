@@ -30,7 +30,15 @@ export function pilotDropboxAllowed(folder: string, env: NodeJS.ProcessEnv = pro
   return { ok: true };
 }
 
-/** Scheduled sends stay off on the pilot until both switches are set. An execution flag alone does not arm them. */
+/** Empty means this send may continue. A sentence means it must not. */
+export function pilotMailRefusal(address: string, env: NodeJS.ProcessEnv = process.env) {
+  const allowed = pilotRecipientAllowed(address, env);
+  if (!allowed.ok) return allowed.error;
+  if (!isPilot(env)) return "";
+  if (env.UA_OUTBOUND_BLOCK === "1") return "Outbound mail is blocked on this pilot. Nothing was sent.";
+  if (env.UA_BUDGET_HALT === "1" || env.UA_BUDGET_HALT_MAIL === "1") return "The mail budget switch is on. Nothing was sent.";
+  return "";
+}
 export function pilotJobsArmed(env: NodeJS.ProcessEnv = process.env) {
   return isPilot(env) && env.UA_PILOT_JOBS === "1" && env.UA_JOBS_EXECUTE === "1" && env.UA_OUTBOUND_BLOCK !== "1";
 }

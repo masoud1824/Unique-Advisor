@@ -17,6 +17,9 @@ import {
   listTemplates,
   loadPlatformSettings,
   resetOperatorCode,
+  claimPilotOwner,
+  requestPilotRecovery,
+  redeemPilotRecovery,
   saveBaseDomain,
   saveCatalogWording,
   savePlatformSettings,
@@ -454,6 +457,45 @@ function Admin() {
       </div>
     );
   }
+  if (!unlocked && gate.pilot && gate.codeIsDefault) {
+    return (
+      <div className="ua-auth">
+        <form
+          className="ua-auth-card"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            setError("");
+            void claimPilotOwner({
+              data: {
+                bootstrap: String(form.get("bootstrap") || ""),
+                password: String(form.get("password") || ""),
+                confirm: String(form.get("confirm") || ""),
+                recoveryEmail: String(form.get("recovery") || ""),
+              },
+            }).then((result: { ok?: boolean; error?: string }) => {
+              if (!result?.ok) {
+                setError(result?.error || "The owner password was not saved.");
+                return;
+              }
+              void unlockWith(String(form.get("password") || ""));
+            }).catch((caught: unknown) => {
+              setError(caught instanceof Error ? caught.message : "The owner password was not saved.");
+            });
+          }}
+        >
+          <h1>Private pilot owner</h1>
+          <p className="subtitle">Enter the one-time bootstrap, then choose your own password. The bootstrap stops working after this. The recovery email must be one of the pilot test destinations.</p>
+          <label>One-time bootstrap<input name="bootstrap" type="password" autoComplete="one-time-code" /></label>
+          <label>New password<input name="password" type="password" autoComplete="new-password" /></label>
+          <label>Confirm password<input name="confirm" type="password" autoComplete="new-password" /></label>
+          <label>Recovery email<input name="recovery" type="email" autoComplete="email" /></label>
+          {error && <p className="ua-auth-error" style={{ color: "#b42318", fontWeight: 800 }}>{error}</p>}
+          <button type="submit">Save owner password</button>
+        </form>
+      </div>
+    );
+  }
   if (!unlocked) {
     return (
       <div className="ua-auth">
@@ -493,6 +535,41 @@ function Admin() {
           >
             I cannot get in. Set the password to superadmin and open
           </button>
+          )}
+          {gate.pilot && (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                const form = new FormData(event.currentTarget);
+                if (!form.get("code")) {
+                  setError("");
+                  void requestPilotRecovery({ data: {} }).then((result: { ok?: boolean; error?: string; message?: string }) => {
+                    setError(result?.ok ? (result.message || "A code was sent.") : (result?.error || "No code was sent."));
+                  });
+                  return;
+                }
+                void redeemPilotRecovery({
+                  data: {
+                    code: String(form.get("code") || ""),
+                    password: String(form.get("password") || ""),
+                    confirm: String(form.get("confirm") || ""),
+                  },
+                }).then((result: { ok?: boolean; error?: string }) => {
+                  if (!result?.ok) {
+                    setError(result?.error || "The password was not changed.");
+                    return;
+                  }
+                  void unlockWith(String(form.get("password") || ""));
+                });
+              }}
+            >
+              <p className="subtitle">Recovery sends a one-time code to the email saved at first login. It is sent only if a mailbox is connected. The code is not shown here.</p>
+              <button type="submit">Email a recovery code</button>
+              <label>Recovery code<input name="code" autoComplete="one-time-code" /></label>
+              <label>New password<input name="password" type="password" autoComplete="new-password" /></label>
+              <label>Confirm password<input name="confirm" type="password" autoComplete="new-password" /></label>
+              <button type="submit">Set the new password</button>
+            </form>
           )}
           <p className="ua-auth-link">
             <Link to="/signup">Create an advisor account</Link>

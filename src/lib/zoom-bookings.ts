@@ -4,6 +4,7 @@ import { dbSource, getSql } from "@/lib/db";
 import { keepsAppointmentOnDesk, saveDeskAppointment } from "@/lib/desk-appointment";
 import { PREVIEW_WRITE_BLOCK, previewWritesBlocked } from "@/lib/preview-readonly";
 import { externalSideEffectsBlocked, ISOLATED_EXTERNAL_BLOCK } from "@/lib/isolated-test-desk";
+import { pilotMailRefusal } from "@/lib/pilot-env";
 import { linkAccessToken, readCalendars, accessToken } from "@/lib/advisor-links";
 import { writeContactLog } from "@/lib/contact-records";
 import { accessTokenForAdvisor, graphSendMail } from "@/lib/microsoft-mail";
@@ -175,6 +176,8 @@ function mailHtml(text: string) {
 
 async function sendMail(advisorId: number, to: string, subject: string, text: string, extra?: { html?: string; ics?: string }) {
   const address = to.trim();
+  const refusal = pilotMailRefusal(address);
+  if (refusal) return { ok: false as const, error: refusal };
   if (!address.includes("@")) return { ok: false as const, error: "A confirmation email could not be sent because the address is missing." };
   const row = await advisorMail(advisorId);
   if (!row) return { ok: false as const, error: "The advisor record could not be read, so the confirmation email was not sent." };
@@ -392,6 +395,8 @@ async function saveDeskOnlyBooking(advisorId: number, pending: PendingBooking) {
 }
 
 async function placePending(advisorId: number, pending: PendingBooking) {
+  const refusal = pilotMailRefusal(pending.contact_email);
+  if (refusal) return { ok: false as const, error: refusal };
   if (keepsAppointmentOnDesk(dbSource, externalSideEffectsBlocked())) return saveDeskOnlyBooking(advisorId, pending);
   const host = globalThis as { __uaInviteState?: Map<string, "sent" | "failed" | "unknown" | "not-sent"> };
   const invites = host.__uaInviteState ||= new Map();
@@ -497,6 +502,8 @@ export async function bookZoom(advisorId: number, args: { contactName?: string; 
   }
   const person = people[0];
   if (!person?.email.includes("@")) return { ok: false as const, error: `${person?.full_name || "That contact"} has no email address, so the invitation cannot be sent.` };
+  const refusal = pilotMailRefusal(person.email);
+  if (refusal) return { ok: false as const, error: refusal };
   const latest = history.at(-1) || "";
   if (/^change(?: the)? time\b/i.test(latest.trim())) {
     await takePending(advisorId);
