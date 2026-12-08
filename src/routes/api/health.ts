@@ -3,6 +3,7 @@ import { getSql } from "@/lib/db";
 import { hostedDataPlane, redactPrivate } from "@/lib/hosted-runtime";
 import { modelTransportOpen } from "@/lib/outbound-guard";
 import { configuredModelId, grokEnvKey, verifyModelAccess } from "@/lib/agent/model-config";
+import { isPilot, pilotJobsArmed, pilotTestRecipients } from "@/lib/pilot-env";
 
 let modelCache: { at: number; model: string; access: string; blocker: string } | null = null;
 
@@ -39,6 +40,11 @@ export const Route = createFileRoute("/api/health")({
             plane,
             database: "up",
             hostEnv: process.env.UA_HOST_ENV || "",
+            releaseEnv: process.env.UA_RELEASE_ENV || "",
+            pilot: isPilot(),
+            jobs: isPilot() ? (pilotJobsArmed() ? "armed" : "off") : "",
+            testDestinations: isPilot() ? pilotTestRecipients().length : 0,
+            commit: String(process.env.VERCEL_GIT_COMMIT_SHA || "").slice(0, 12),
             modelTransport: model.ok ? "open" : "closed",
             modelReason: model.ok ? "" : model.reason,
             modelId: modelAccess.model,

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   assertDisposablePostgresUrl,
   assertHostedSeedTarget,
+  assertPilotSeedTarget,
   budgetOpen,
   cronAuthorized,
   migrationApproved,
@@ -98,6 +99,26 @@ test("hosted seed refuses production names and accepts only a closed staging tar
   process.env.UA_DISPOSABLE_POSTGRES = "1";
   assert.throws(() => assertHostedSeedTarget("postgresql://user@ep.neon.tech/ua_disposable_seed"), /loopback|refuses/);
   assert.equal(assertHostedSeedTarget("postgresql://user@127.0.0.1/ua_disposable_seed"), "disposable");
+  for (const key of keys) {
+    if (previous[key] === undefined) delete process.env[key];
+    else process.env[key] = previous[key];
+  }
+});
+
+test("pilot seed accepts only a pilot database and refuses staging", () => {
+  const keys = ["UA_DISPOSABLE_POSTGRES", "UA_HOSTED_SEED", "UA_HOST_ENV", "UA_RELEASE_ENV", "UA_OUTBOUND_BLOCK", "UA_MIGRATE_APPROVED"];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  delete process.env.UA_DISPOSABLE_POSTGRES;
+  delete process.env.UA_OUTBOUND_BLOCK;
+  delete process.env.UA_MIGRATE_APPROVED;
+  process.env.UA_HOSTED_SEED = "yes";
+  process.env.UA_HOST_ENV = "pilot";
+  process.env.UA_RELEASE_ENV = "pilot";
+  assert.equal(assertPilotSeedTarget("postgresql://user@ep.neon.tech/ua_pilot?sslmode=require"), "pilot");
+  assert.throws(() => assertPilotSeedTarget("postgresql://user@ep.neon.tech/ua_staging?sslmode=require"), /pilot/);
+  assert.throws(() => assertPilotSeedTarget("postgresql://user@ep.neon.tech/ua_pilot_live?sslmode=require"), /refuses/);
+  process.env.UA_OUTBOUND_BLOCK = "1";
+  assert.throws(() => assertPilotSeedTarget("postgresql://user@ep.neon.tech/ua_pilot?sslmode=require"), /blocked outbound/);
   for (const key of keys) {
     if (previous[key] === undefined) delete process.env[key];
     else process.env[key] = previous[key];

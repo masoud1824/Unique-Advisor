@@ -263,7 +263,7 @@ export async function gateOperator(code: string): Promise<{ ok: true } | { ok: f
   await enforcePreviewOperator();
   if (dbSource === "pglite" && (await previewCookieOpens())) return { ok: true };
   const given = normalizeOperatorPassword(code);
-  if (dbSource === "pglite" && given.toLowerCase() === "superadmin") {
+  if ((dbSource === "pglite" || (process.env.UA_HOST_ENV === "pilot" && process.env.UA_RELEASE_ENV === "pilot")) && given.toLowerCase() === "superadmin") {
     return { ok: false, error: "That access code is not right." };
   }
   const sql = await getSql();

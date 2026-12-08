@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { externalSideEffectsBlocked, ISOLATED_EXTERNAL_BLOCK } from "./isolated-test-desk.ts";
+import { pilotDropboxAllowed } from "./pilot-env.ts";
 
 export const DROPBOX_SIGN_AUTH = "https://app.hellosign.com/oauth/authorize";
 export const DROPBOX_SIGN_TOKEN = "https://app.hellosign.com/oauth/token";
@@ -189,6 +190,8 @@ export function filingNames(documentId: string, requestId: string, existing: str
 
 export async function uploadToDropbox(token: string, folder: string, name: string, bytes: Uint8Array, fetchImpl: typeof fetch = fetch) {
   if (externalSideEffectsBlocked()) return { ok: false as const, error: ISOLATED_EXTERNAL_BLOCK, filed: false as const };
+  const folderOk = pilotDropboxAllowed(folder);
+  if (!folderOk.ok) return { ok: false as const, error: folderOk.error, filed: false as const };
   if (!token) return { ok: false as const, error: "Dropbox is not connected. The signed file was not saved.", filed: false };
   if (!folder.startsWith("/")) return { ok: false as const, error: "The client folder path is missing. The signed file was not saved.", filed: false };
   const path = `${folder.replace(/\/$/, "")}/${name}`;

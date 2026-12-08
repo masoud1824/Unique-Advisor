@@ -9,12 +9,16 @@ import { createHash, randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
-import { assertHostedSeedTarget } from "../hosted-guard.mjs";
+import { assertHostedSeedTarget, assertPilotSeedTarget } from "../hosted-guard.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const databaseUrl = process.env.DATABASE_URL_UNPOOLED?.trim() || "";
 if (!databaseUrl) throw new Error("Hosted seed requires DATABASE_URL_UNPOOLED.");
-assertHostedSeedTarget(databaseUrl);
+const pilotSeed = process.env.UA_HOST_ENV === "pilot";
+const seedKind = pilotSeed ? assertPilotSeedTarget(databaseUrl) : assertHostedSeedTarget(databaseUrl);
+if (seedKind !== "staging" && seedKind !== "pilot" && seedKind !== "disposable") {
+  throw new Error("Hosted seed refused that target.");
+}
 
 const fixture = JSON.parse(await readFile(join(root, "fixtures/sanitized-practice.fixture.json"), "utf8"));
 if (fixture.kind !== "sanitized-test-fixture" || fixture.notADatabaseBackup !== true) {
@@ -182,7 +186,7 @@ try {
   if (drip.rows[0]?.active !== false) throw new Error("Seed left a drip active.");
   await client.query("commit");
 
-  const secretFile = process.env.UA_SEED_SECRET_FILE?.trim() || join(root, "staging-access.local.txt");
+  const secretFile = process.env.UA_SEED_SECRET_FILE?.trim() || join(root, pilotSeed ? "pilot-access.local.txt" : "staging-access.local.txt");
   const resolvedSecret = resolve(secretFile);
   if (resolvedSecret.startsWith("/workspace/") || resolvedSecret === "/workspace") throw new Error("Refusing to write access codes into the acceptance tree.");
   const access = [

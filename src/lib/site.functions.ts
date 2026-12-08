@@ -50,7 +50,7 @@ export const getPublicSite = createServerFn({ method: "GET" })
     const slug = cleanSlug(data.slug ?? "");
     if (!slug) return null;
     const row = await findAdvisorBySlug(slug);
-    return row ? { ...toPublic(row), isolatedTest: externalSideEffectsBlocked(), releaseLabel: process.env.UA_RELEASE_ENV === "staging" ? "staging" : "" } : null;
+    return row ? { ...toPublic(row), isolatedTest: externalSideEffectsBlocked(), releaseLabel: process.env.UA_RELEASE_ENV === "staging" ? "staging" : process.env.UA_RELEASE_ENV === "pilot" && process.env.UA_HOST_ENV === "pilot" ? "pilot" : "" } : null;
   });
 
 export const saveAdvisorWebsite = createServerFn({ method: "POST" })

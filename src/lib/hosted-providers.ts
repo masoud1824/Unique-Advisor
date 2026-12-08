@@ -37,7 +37,15 @@ export function providerExecutionGate(env: NodeJS.ProcessEnv = process.env): { a
   }
   if (outboundBlocked()) return { attach: false, reason: OUTBOUND_BLOCKED };
   if (env.UA_HOST_ENV !== "production") {
-    return { attach: false, reason: "Providers stay disconnected until UA_HOST_ENV=production. An execution flag alone does not send." };
+    const pilotJobs = env.UA_HOST_ENV === "pilot" && env.UA_RELEASE_ENV === "pilot" && env.UA_PILOT_JOBS === "1";
+    if (!pilotJobs) {
+      return {
+        attach: false,
+        reason: env.UA_HOST_ENV === "pilot"
+          ? "Pilot scheduled jobs are off. Nothing was sent."
+          : "Providers stay disconnected until UA_HOST_ENV=production. An execution flag alone does not send.",
+      };
+    }
   }
   if (env.UA_JOBS_EXECUTE !== "1") {
     return { attach: false, reason: "UA_JOBS_EXECUTE is not 1. Nothing was sent." };

@@ -174,7 +174,7 @@ function Admin() {
     if (!quiet) setError("");
     const password = next.trim();
     if (!gate.signedIn && password.length < 8) {
-      if (!quiet) setError(gate.preview ? "Use at least 8 characters." : "Enter the Superadmin password. The first one is superadmin.");
+      if (!quiet) setError(gate.preview ? "Use at least 8 characters." : gate.pilot ? "Enter the pilot Superadmin password." : "Enter the Superadmin password. The first one is superadmin.");
       return;
     }
     try {
@@ -466,13 +466,14 @@ function Admin() {
           }}
         >
           <h1>Superadmin</h1>
-          <p className="subtitle">{defaultHint ? "First password is superadmin. Change it after you open this." : "If you changed the password, the word superadmin no longer works."}</p>
+          <p className="subtitle">{gate.pilot ? "This private pilot does not use the shared default password." : defaultHint ? "First password is superadmin. Change it after you open this." : "If you changed the password, the word superadmin no longer works."}</p>
           <label>
             Password
             <input name="opening" type="password" autoComplete="current-password" />
           </label>
           {error && <p className="ua-auth-error" style={{ color: "#b42318", fontWeight: 800 }}>{error}</p>}
           <button type="submit">Open</button>
+          {!gate.pilot && (
           <button
             type="button"
             style={{ width: "100%", marginTop: 12, background: "#b42318", color: "#fff", border: "none", padding: 14, borderRadius: 8, fontWeight: 800 }}
@@ -492,6 +493,7 @@ function Admin() {
           >
             I cannot get in. Set the password to superadmin and open
           </button>
+          )}
           <p className="ua-auth-link">
             <Link to="/signup">Create an advisor account</Link>
           </p>

@@ -110,3 +110,28 @@ export function assertHostedSeedTarget(url) {
   if (remote && !/sslmode=require/i.test(url)) throw new Error("Hosted seed requires sslmode=require.");
   return "staging";
 }
+
+/**
+ * Private pilot seed. Refuses staging, production, and acceptance databases.
+ * Outbound may be open. The URL is not returned and must not be logged.
+ */
+export function assertPilotSeedTarget(url) {
+  if (process.env.UA_HOSTED_SEED !== "yes") throw new Error("Pilot seed requires UA_HOSTED_SEED=yes.");
+  if (process.env.UA_HOST_ENV !== "pilot") throw new Error("Pilot seed requires UA_HOST_ENV=pilot.");
+  if (process.env.UA_RELEASE_ENV !== "pilot") throw new Error("Pilot seed requires UA_RELEASE_ENV=pilot.");
+  if (process.env.UA_OUTBOUND_BLOCK === "1") throw new Error("Pilot seed refuses a blocked outbound flag. Use the staging seed for a blocked host.");
+  if (process.env.UA_MIGRATE_APPROVED === "1") throw new Error("Pilot seed refuses an approved production migration flag.");
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error("Pilot seed URL is not a URL.");
+  }
+  const name = decodeURIComponent(parsed.pathname.replace(/^\//, "").split("?")[0]);
+  if (!name || !/pilot/i.test(name)) throw new Error("Pilot seed database name must include pilot.");
+  if (/staging|production|acceptance|live/i.test(name)) throw new Error("Pilot seed refuses that database name.");
+  if (/grok\.me/i.test(url)) throw new Error("Pilot seed refuses that database.");
+  const remote = parsed.hostname !== "127.0.0.1" && parsed.hostname !== "localhost";
+  if (remote && !/sslmode=require/i.test(url)) throw new Error("Pilot seed requires sslmode=require.");
+  return "pilot";
+}

@@ -129,6 +129,7 @@ export const getOperatorGate = createServerFn({ method: "GET" }).handler(async (
 		codeIsDefault: await operatorIsDefault(),
 		domain: await baseDomain(),
 		preview: dbSource === "pglite",
+		pilot: process.env.UA_HOST_ENV === "pilot" && process.env.UA_RELEASE_ENV === "pilot",
 		signedIn,
 		notice,
 		passwordAction
@@ -770,6 +771,7 @@ export const setSubscriberStatus = createServerFn({ method: "POST" }).validator(
 });
 export const resetOperatorCode = createServerFn({ method: "POST" }).validator((input) => input).handler(async (): Promise<any> => {
 	if (dbSource === "pglite") return { ok: false, error: "The preview password cannot be reset to the default." };
+	if (process.env.UA_HOST_ENV === "pilot" || process.env.UA_RELEASE_ENV === "pilot") return { ok: false, error: "The pilot Superadmin password cannot be reset to the shared default." };
 	await ready();
 	const hash = hashCode("superadmin");
 	const sql = await getSql();

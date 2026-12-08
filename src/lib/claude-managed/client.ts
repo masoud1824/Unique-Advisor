@@ -28,6 +28,7 @@ export function anthropicKey() {
 }
 
 export function claudePrototypeEnabled() {
+  if (process.env.UA_HOST_ENV === "pilot" || process.env.UA_RELEASE_ENV === "pilot") return false;
   return process.env.UA_CLAUDE_PROTOTYPE === "1";
 }
 
