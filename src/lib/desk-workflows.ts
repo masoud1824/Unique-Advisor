@@ -360,7 +360,7 @@ function decodeText(value: string) {
 
 const FORM_NOISE = new Set(["form", "forms", "from", "with", "that", "this", "your", "please", "find", "search", "need", "want", "show", "open", "look", "send", "file", "link", "links", "official", "canadian", "provider", "providers", "individual", "insurance", "useful", "page", "here", "pdf", "life", "policy", "request", "requested", "change", "online", "websites", "website", "saved", "canada", "only", "search", "websites"]);
 
-const FORM_INSURER_NAMES = ["canada life", "sun life", "empire life", "assumption life", "equitable life", "industrial alliance", "rbc life", "rbc insurance", "bmo life", "bmo insurance", "manulife", "equitable", "ivari", "desjardins", "assumption", "empire", "bmo", "rbc"];
+const FORM_INSURER_NAMES = ["canada life", "canadalife", "sun life", "sunlife", "empire life", "assumption life", "equitable life", "industrial alliance", "rbc life", "rbc insurance", "rbcinsurance", "bmo life", "bmo insurance", "bmoinsurance", "manulife", "equitable", "ivari", "desjardins", "assumption", "empire", "bmo", "rbc"];
 
 /** Words that name the form. Insurer, country, and generic words such as "change" do not count. */
 export function requestFormTerms(request: string) {
@@ -417,6 +417,10 @@ export function formMatchesRequest(request: string, title: string, href = "") {
   if (object) return new RegExp(`(?:change|transfer) of (?:policy |the )?(?:${object})|(?:${object}) change`, "i").test(hay);
   const terms = requestFormTerms(request);
   if (!terms.length) return false;
+  if (terms.includes("usage") && terms.includes("drug")) {
+    if (/expense|benefit|flyer|claim|authorization|prior/.test(hay)) return false;
+    return terms.filter((term) => term !== "usage").every((term) => termSeen(term, hay));
+  }
   return terms.every((term) => termSeen(term, hay));
 }
 
@@ -426,6 +430,7 @@ export function formSearchQuery(request: string) {
   const object = text.match(/\b(?:change|transfer)\s+of\s+(?:policy\s+|the\s+)?([a-z][a-z ]{0,40}?)(?:\s+form\b|\s+from\b|\s*$)/i)?.[1]?.trim();
   if (object && /\bowner/.test(object)) return `${text} "change of policy ownership" OR "change of ownership" filetype:pdf`;
   if (object) return `${text} "change of ${object}" OR "transfer of ${object}" filetype:pdf`;
+  if (/\bquestionnaire\b/i.test(text)) return `${text} official questionnaire`.slice(0, 180);
   return `${text} filetype:pdf`;
 }
 

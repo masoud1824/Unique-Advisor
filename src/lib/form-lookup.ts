@@ -524,7 +524,7 @@ export function webResultsNote(request: string, links: Array<{ title: string; hr
 const PROVIDER_SITES = [
   { name: /\bmanulife\b/i, hosts: ["manulife.com", "manulife.ca"] },
   { name: /\bcanada life\b/i, hosts: ["canadalife.com"] },
-  { name: /\bsun life\b/i, hosts: ["sunlife.com", "sunlife.ca"] },
+  { name: /\bsun\s*life\b/i, hosts: ["sunlife.com", "sunlife.ca"] },
   { name: /\b(?:industrial alliance|ia financial|iag)\b/i, hosts: ["ia.ca"] },
   { name: /\bequitable\b/i, hosts: ["equitable.ca"] },
   { name: /\bass(?:u|o)mption(?:\s+life)?\b/i, hosts: ["assumption.ca", "assomption.ca"] },
@@ -1169,7 +1169,7 @@ export async function formFileFromPages(query: string, pages: Array<{ title: str
   for (const candidate of candidates) {
     const file = await acceptedFormFile(candidate.href, fetchImpl, resolvePublicAddresses, Boolean(candidate.source), query);
     if (!file) continue;
-    const source = candidate.source || ordered.find((link) => link.href !== file && !isFormFileHref(link.href));
+    const source = candidate.source || ordered.find((link) => link.href !== file && !isFormFileHref(link.href) && (matchesAskedForm(query, link) || formLikeLink(link)));
     return [{ title: candidate.title || file, href: file }, ...(source ? [source] : [])];
   }
   return [];
@@ -1262,7 +1262,7 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   let generalOfficial: Array<{ title: string; href: string }> = [];
   const cited = await searchWithGrok(lookup, fetchImpl);
   if (!cited.ok && cited.access) lastAccess = cited.access;
-  const formQuery = /\bform\b|\bbeneficiar|\.pdf\b|\bownership\b|\bowner\b/i.test(query);
+  const formQuery = /\b(?:form|questionnaire)s?\b|\bbeneficiar|\.pdf\b|\bownership\b|\bowner\b/i.test(query);
   const namedFiles = (links: Array<{ title: string; href: string }>) => links.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !formConflictsRequest(query, link.title, link.href));
   if (cited.ok && formQuery) {
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link));

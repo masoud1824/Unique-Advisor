@@ -548,6 +548,34 @@ describe("saved page before the authorized search", () => {
     assert.equal(found.some((link) => link.href === live), true);
   });
 
+  it("does not list unrelated Sun Life pages when the drug questionnaire is the request", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const wrong = [
+      "https://suncentral.sunlife.ca/content/dam/sunlife/regional/canada/documents/insurance-solutions/810-5167.pdf",
+      "https://www.sunlife.ca/content/dam/sunlife/regional/canada/documents/gb/drug-benefits-flyer-gb9467.pdf",
+      "https://workplace.sunlife.ca/en/group-benefits/forms/forms-for-business-with-under-50-employees/",
+    ];
+    const form = "https://www.sunnet.sunlife.com/public/slfformdataintegrate/req/public/displayForm?formId=12-E&lang=en_CA";
+    try {
+      const reply = await searchOpenWeb("i want a Drug Usage Questionnaire from sunlife", (async (url: string | URL) => {
+        const href = String(url);
+        if (href.includes("api.x.ai")) {
+          return new Response(JSON.stringify({
+            output: [{ content: [{ annotations: [...wrong, form].map((item) => ({ type: "url_citation", url: item, title: item.includes("displayForm") ? "Drug questionnaire" : item })) }] }],
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (href.startsWith(form)) return new Response("<html><title>LC Forms</title>Drug questionnaire</html>", { status: 200, headers: { "content-type": "text/html" } });
+        return new Response("<html><title>The page has been moved</title></html>", { status: 200, headers: { "content-type": "text/html" } });
+      }) as typeof fetch);
+      assert.match(reply, /displayForm\?formId=12-E/);
+      assert.doesNotMatch(reply, /810-5167|drug-benefits-flyer|under-50-employees|Source page:/);
+    } finally {
+      if (previous === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previous;
+    }
+  });
+
   it("keeps the pending form when a long reply is clipped", () => {
     const pending = `Form requested: ${request}`;
     const clipped = clipDeskHistory(`${"word ".repeat(900)}\n${FORM_WEB_ASK}\n${pending}`);
