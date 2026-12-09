@@ -1,6 +1,7 @@
 import { setDefaultResultOrder } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { uploadToDropbox } from "./dropbox-sign.ts";
+import { findDropboxFolder } from "./dropbox-read.ts";
 import { isolatedDataDir, isolatedTestRequested, ISOLATED_TEST_DIR } from "./isolated-test-desk.ts";
 import { asksExplicitWebFormSearch } from "./delivery-audience.ts";
 import { OUTBOUND_BLOCKED, outboundBlocked } from "./outbound-guard.ts";
@@ -1087,24 +1088,6 @@ export function formFileInReply(reply: string) {
   return urls.find((url) => isFormFileHref(url)) || "";
 }
 
-function dropboxFolders(body: string, folderName: string) {
-  const wanted = folderName.toLowerCase().replace(/\s+/g, " ").trim();
-  let json: { matches?: Array<{ metadata?: { metadata?: { ".tag"?: string; name?: string; path_display?: string; path_lower?: string }; ".tag"?: string; name?: string; path_display?: string; path_lower?: string } }> };
-  try { json = JSON.parse(body); } catch { return []; }
-  const found: string[] = [];
-  const seen = new Set<string>();
-  for (const item of json.matches || []) {
-    const meta = item.metadata?.metadata || item.metadata;
-    if (!meta || meta[".tag"] === "file") continue;
-    const name = String(meta.name || "").toLowerCase().replace(/\s+/g, " ").trim();
-    const path = String(meta.path_display || meta.path_lower || "");
-    if (name !== wanted || !path.startsWith("/") || seen.has(path)) continue;
-    seen.add(path);
-    found.push(path);
-  }
-  return found;
-}
-
 /** File one already-found form in the named Dropbox folder. It does not fill or send the form. */
 export async function fileFormInDropbox(input: { token: string; folderName: string; href: string; fetchImpl?: typeof fetch }) {
   const folderName = String(input.folderName || "").trim();
@@ -1114,19 +1097,9 @@ export async function fileFormInDropbox(input: { token: string; folderName: stri
   const target = publicHttpsTarget(href);
   if (!target.ok) return `${target.reason} The form was not saved. Nothing was filed.`;
   const fetchImpl = input.fetchImpl || fetch;
-  let listed: Response;
-  try {
-    listed = await fetchImpl("https://api.dropboxapi.com/2/files/search_v2", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${input.token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ query: folderName, options: { max_results: 20, filename_only: true } }),
-    });
-  } catch {
-    return "Dropbox did not answer. The form was not saved. Nothing was filed.";
-  }
-  if (listed.status === 401 || listed.status === 403) return "Dropbox did not accept the connection. The form was not saved. Nothing was filed.";
-  if (!listed.ok) return "Dropbox did not list the client folders. The form was not saved. Nothing was filed.";
-  const folders = dropboxFolders(await listed.text(), folderName);
+  const found = await findDropboxFolder(input.token, folderName, fetchImpl);
+  if (!found.ok) return found.error;
+  const folders = found.paths;
   if (!folders.length) return `No Dropbox folder is named ${folderName}. The form was not saved. Nothing was filed.`;
   if (folders.length > 1) return `More than one Dropbox folder is named ${folderName}:\n${folders.map((path) => `- ${path}`).join("\n")}\nTell me which path to use. Nothing was filed.`;
   let file: Response;

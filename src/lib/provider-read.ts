@@ -38,7 +38,12 @@ async function readFiles(advisorId: number) {
     if (folder.error) return `${folder.error}\nNothing was uploaded.`;
     const files: unknown[] = Array.isArray(folder.files) ? folder.files : [];
     const names = files.filter((name): name is string => typeof name === "string" && name.length > 0);
-    return `Dropbox files:\n${names.map((name) => `- ${name}`).join("\n") || "That folder is empty."}\nNothing was uploaded.`;
+    const texts = "texts" in folder && Array.isArray(folder.texts) ? folder.texts : [];
+    const extracted = texts
+      .filter((item): item is { name: string; path: string; text: string } => Boolean(item && typeof item === "object" && "text" in item && typeof item.text === "string"))
+      .map((item) => `${item.path}: ${item.text}`);
+    const where = "folder" in folder && folder.folder ? `Dropbox folder ${folder.folder}` : "Dropbox files";
+    return `${where}:\n${names.map((name) => `- ${name}`).join("\n") || "That folder is empty."}${extracted.length ? `\n${extracted.join("\n")}` : ""}\nNothing was uploaded.`;
   } catch (error) {
     const message = error instanceof Error ? error.message : "Dropbox could not be read.";
     return `${message}\nNothing was uploaded.`;

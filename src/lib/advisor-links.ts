@@ -7,6 +7,7 @@ import { loadMicrosoftConfig, openSecret, sealSecret, accessTokenForAdvisor } fr
 import { safeZone } from "@/lib/meeting-time";
 import { noteLookup } from "@/lib/lookup-log";
 import { dropboxSignRefusal, dropboxSignTokenRequest } from "@/lib/dropbox-sign";
+import { downloadDropboxText, dropboxReadPath, listDropboxPath } from "@/lib/dropbox-read";
 const LINK_PROVIDERS = ["google", "zoom", "dropbox", "outlook_calendar", "box", "google_drive", "onedrive", "dropbox_sign", "docusign", "adobe_sign"];
 const SETUP = {
   google: {
@@ -743,28 +744,24 @@ async function readDropboxText(advisorId: number, path: string) {
   }
   const token = await accessToken(advisorId, "dropbox");
   if (!token) return { ok: false as const, error: "Dropbox is not connected. Connect it in Settings, then choose the file again." };
-  const response = await fetch("https://content.dropboxapi.com/2/files/download", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Dropbox-API-Arg": JSON.stringify({ path: safe })
-    }
-  });
-  if (!response.ok) {
-    const detail = (await response.text()).replace(/\s+/g, " ").slice(0, 160);
-    return { ok: false as const, error: `Dropbox could not open that file. ${detail}` };
-  }
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > 15e5) return { ok: false as const, error: "That file is too large. Use a CSV under 1.5 MB." };
-  const text = bytes.toString("utf8");
-  if (text.includes("\0")) return { ok: false as const, error: "That file is not a text list. Use CSV or JSON." };
-  return { ok: true as const, text };
+  return downloadDropboxText(token, safe);
 }
 async function readDropbox(advisorId: number) {
   noteLookup("files");
   const token = await accessToken(advisorId, "dropbox");
   const login = token ? null : await savedPassword(advisorId, "dropbox");
   if (!token && !login) return { connected: false, error: "Dropbox is not connected." };
+  const folder = dropboxReadPath();
+  if (token && folder) {
+    const listed = await listDropboxPath(token, folder);
+    if (!listed.ok) return { connected: true, error: listed.error, files: [] as string[], folder, texts: [] as Array<{ name: string; path: string; text: string }> };
+    const texts: Array<{ name: string; path: string; text: string }> = [];
+    for (const file of listed.entries.filter((item) => item.tag === "file" && item.name.toLowerCase().endsWith(".docx")).slice(0, 5)) {
+      const read = await downloadDropboxText(token, file.path);
+      if (read.ok) texts.push({ name: file.name, path: file.path, text: read.text });
+    }
+    return { connected: true, files: listed.entries.map((item) => item.name), folder, texts };
+  }
   const response = await fetch("https://api.dropboxapi.com/2/files/list_folder", {
     method: "POST",
     headers: {
