@@ -10,6 +10,8 @@ import { decideTranscript, micFailureMessage, microphoneTestReport, publicTransc
 import { emptyTurn, pushRecognition, readVoiceAutoSend, shouldAutoSend, turnText, voiceDebugEnabled, type TurnState } from "@/lib/voice-turn";
 import { appendVoiceLog } from "@/lib/voice-log.functions";
 import { previewCanSend, previewTitle, trayOffers } from "@/lib/chat-previews";
+import { deskBuildLabel, loadedDeskCommit } from "@/lib/desk-build";
+import { readDeskBuild } from "@/lib/desk-build.functions";
 import type { DeskData } from "@/lib/site-types";
 
 type Turn = { id?: number; role: "user" | "assistant"; content: string; at?: string; previews?: Action[] };
@@ -1109,6 +1111,8 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
   const playbackToken = useRef(0);
   const [micTest, setMicTest] = useState("");
   const [playbackNote, setPlaybackNote] = useState("");
+  const loadedBuild = loadedDeskCommit();
+  const [serverBuild, setServerBuild] = useState<{ commit: string; env: string; host: string; handler: string } | null>(null);
   const generation = useRef(0);
   const logRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -1118,6 +1122,22 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
   rulesOpenRef.current = rulesOpen;
   chatIdRef.current = chatId;
   phaseRef.current = voicePhase;
+
+  useEffect(() => {
+    let gone = false;
+    void readDeskBuild().then((row) => {
+      if (gone || !row || row.ok !== true) return;
+      setServerBuild({
+        commit: String(row.commit || ""),
+        env: String(row.env || ""),
+        host: String(row.host || ""),
+        handler: String(row.handler || ""),
+      });
+    }).catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, []);
 
   useEffect(() => subscribeAdvisorVoice((status) => {
     setVoicePhase(status.phase);
@@ -2473,6 +2493,16 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
               {playbackNote && <p className="ua-playback-note" data-playback-note>{playbackNote}</p>}
               <div className="ua-command-row">
                 <span className="text-sm font-extrabold" style={{ color: "#0f4c81" }}>Grok 4.7</span>
+                <span
+                  data-desk-build={loadedBuild}
+                  data-server-commit={serverBuild?.commit || ""}
+                  data-server-env={serverBuild?.env || ""}
+                  data-server-host={serverBuild?.host || ""}
+                  data-server-handler={serverBuild?.handler || "askAssistant"}
+                  className="text-sm font-semibold"
+                  style={{ color: serverBuild && serverBuild.commit !== loadedBuild ? "#b42318" : "#5a6a7a" }}
+                  title={serverBuild ? `Loaded ${loadedBuild}. Server ${serverBuild.commit} env=${serverBuild.env} host=${serverBuild.host} handler=${serverBuild.handler}` : `Loaded ${loadedBuild}. Server build not read yet.`}
+                >{deskBuildLabel(loadedBuild, serverBuild)}</span>
                 <button type="submit" className="ua-btn ua-ask" data-ask disabled={busy}>{busy ? "Thinking…" : "Ask"}</button>
                 {(replayReady || playableLine) && <button type="button" className="ua-btn-line" data-play-reply style={{ padding: "8px 12px" }} disabled={playingReply || busy} onClick={() => playReplyNow()}>{playingReply ? "Speaking…" : "Play reply"}</button>}
                 <button type="button" className="ua-btn-line" style={{ padding: "8px 12px" }} disabled={busy} onClick={() => void ask("List who has not been contacted for a long time, whose yearly KYC is due, and any upsell or cross-sell opportunities.")}>Review clients</button>
