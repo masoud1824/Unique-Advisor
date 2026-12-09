@@ -1,4 +1,4 @@
-import { spokenReply } from "./assistant-reply.ts";
+import { spokenReply, splitDeskDetails } from "./assistant-reply.ts";
 import { spokenSummary } from "./assistant-operating.ts";
 import { namedPeople } from "./delivery-audience.ts";
 import { formSpeechLine } from "./form-lookup.ts";
@@ -51,7 +51,7 @@ export function spokenBrief(reply: string, request = "") {
 function spokenBriefLine(reply: string, request = "") {
   const formLine = formSpeechLine(reply);
   if (formLine) return formLine;
-  const spoken = spokenReply(String(reply || ""));
+  const spoken = spokenReply(splitDeskDetails(String(reply || "")).main);
   if (!spoken) return "";
   if (wantsReadAloud(request)) {
     return spoken.length > 900 ? `${spoken.slice(0, 900).trim()} The rest is on the screen.` : spoken;

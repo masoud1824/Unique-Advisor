@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { describe, it } from "node:test";
 import { answerDropboxRead, docxPlainText, downloadDropboxText, findDropboxFolder, listDropboxPath } from "./dropbox-read.ts";
+import { splitDeskDetails } from "./assistant-reply.ts";
 import { dispatchTypedAdvisor, executeWrittenTool, runWrittenDesk } from "./agent/written-desk.ts";
+import { spokenBrief } from "./voice-desk.ts";
 
 const SENTENCE = "Unique Advisor connection test. Fictional client: Avery Sample.";
 
@@ -28,6 +30,65 @@ function docx(text: string) {
   header.writeUInt16LE(name.length, 26);
   return Buffer.concat([header, Buffer.from(name), compressed]);
 }
+
+function deflatedXml(xml: string) {
+  const raw = Buffer.from(xml);
+  const header = Buffer.alloc(30);
+  header.writeUInt32LE(0x04034b50, 0);
+  header.writeUInt16LE(8, 8);
+  const compressed = deflateRawSync(raw);
+  header.writeUInt32LE(compressed.length, 18);
+  header.writeUInt32LE(raw.length, 22);
+  const name = "word/document.xml";
+  header.writeUInt16LE(name.length, 26);
+  return Buffer.concat([header, Buffer.from(name), compressed]);
+}
+
+function storedXml(xml: string) {
+  const body = Buffer.from(xml);
+  const name = Buffer.from("word/document.xml");
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(0x0808, 6);
+  local.writeUInt16LE(name.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt32LE(body.length, 20);
+  central.writeUInt32LE(body.length, 24);
+  central.writeUInt16LE(name.length, 28);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(central.length + name.length, 12);
+  eocd.writeUInt32LE(local.length + name.length + body.length, 16);
+  return Buffer.concat([local, name, body, central, name, eocd]);
+}
+
+const WORDED = `<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
+  <w:body>
+    <w:p w14:paraId="1A2B3C4D" w14:textId="77777777" w:rsidR="a>b" w:rsidRDefault="00AB12CD">
+      <w:del w:id="1"><w:r><w:delText>do not show</w:delText></w:r></w:del>
+      <w:r w:rsidR="00AB12CD"><w:t>${SENTENCE}</w:t></w:r>
+    </w:p>
+    <w:p w14:paraId="AAAA1111" w14:textId="BBBB2222" w:rsidR="00CC33DD">
+      <w:r><w:t>Second paragraph.</w:t></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p w14:paraId="C1" w14:textId="C2" w:rsidR="C3"><w:r><w:t>Name</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p w:rsidR="a>b"><w:r><w:t>Avery Sample</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>Note</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t xml:space="preserve">Kept  spaces</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>`;
+
+const WORDED_TEXT = `${SENTENCE}\nSecond paragraph.\nName | Avery Sample\nNote | Kept  spaces`;
 
 function describedDocx(text: string) {
   const xml = Buffer.from(`<?xml version="1.0"?><w:document><w:p><w:t>${text}</w:t></w:p></w:document>`);
@@ -393,6 +454,10 @@ describe("pilot Dropbox read", () => {
       });
       assert.equal(result.calledModel, false);
       assert.match(result.reply, /Other authorized file/);
+      const visible = splitDeskDetails(result.reply);
+      assert.equal(visible.main, "Other authorized file.");
+      assert.match(visible.details, /Ref abc123def456 [0-9a-f]{8} env=production host=unique-advisor-pilot-unique-advisor\.vercel\.app handler=dispatchTypedAdvisor/);
+      assert.doesNotMatch(visible.main, /Ref |Metadata:|Commit:/);
       assert.match(result.reply, /Ref abc123def456 [0-9a-f]{8} env=production host=unique-advisor-pilot-unique-advisor\.vercel\.app handler=dispatchTypedAdvisor/);
       const newsletter = await runWrittenDesk({
         text: "What is on the calendar tomorrow?",
@@ -428,6 +493,44 @@ describe("pilot Dropbox read", () => {
       else process.env.VERCEL_URL = previousUrl;
       if (previousAi === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previousAi;
+    }
+  });
+
+  it("returns readable paragraphs and tables, not Word attributes", async () => {
+    assert.equal(docxPlainText(deflatedXml(WORDED)), WORDED_TEXT);
+    assert.equal(docxPlainText(storedXml(WORDED)), WORDED_TEXT);
+    assert.equal(docxPlainText(deflatedXml(`<w:document><w:p><w:r><w:t>A & B</w:t></w:r></w:p></w:document>`)), "A & B");
+    assert.doesNotMatch(WORDED_TEXT, /w14:|paraId|textId|rsidR|xml:space|do not show/);
+    const previousHost = process.env.UA_HOST_ENV;
+    const previousRelease = process.env.UA_RELEASE_ENV;
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    const fetchImpl = (async (url: string) => {
+      const address = String(url);
+      if (address.endsWith("/users/get_current_account")) {
+        return new Response(JSON.stringify({ root_info: { root_namespace_id: "6470174800", home_namespace_id: "6470174800" } }));
+      }
+      if (address.endsWith("/files/get_metadata")) return new Response(JSON.stringify({ ".tag": "file", path_display: "/Pilot Tests/Other Notes.docx" }));
+      if (address.endsWith("/files/download")) return new Response(deflatedXml(WORDED));
+      return new Response("no", { status: 500 });
+    }) as typeof fetch;
+    try {
+      const reply = await answerDropboxRead("token", "path:/Pilot Tests/Other Notes.docx", fetchImpl);
+      const parts = splitDeskDetails(reply);
+      assert.equal(parts.main, WORDED_TEXT);
+      assert.match(parts.details, /Metadata: 200/);
+      assert.match(parts.details, /Download: 200/);
+      assert.match(parts.details, /Commit:/);
+      assert.match(parts.details, /Nothing was uploaded/);
+      assert.doesNotMatch(parts.main, /Metadata:|Commit:|Dropbox read|w14:|paraId|textId|rsidR|\[\[ua-details\]\]/);
+      assert.doesNotMatch(spokenBrief(reply, "read it aloud"), /paraId|textId|rsidR|Metadata:|Dropbox read/);
+      assert.match(spokenBrief(reply, "read it aloud"), /Avery Sample/);
+      assert.match(spokenBrief(reply, "read it aloud"), /Second paragraph/);
+    } finally {
+      if (previousHost === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previousHost;
+      if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previousRelease;
     }
   });
 });

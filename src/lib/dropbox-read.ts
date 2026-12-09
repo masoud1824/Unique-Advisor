@@ -1,4 +1,5 @@
 import { inflateRawSync } from "node:zlib";
+import { formatDeskDetails } from "./assistant-reply.ts";
 import { deskTraceLine } from "./desk-trace.ts";
 import { isPilot, pilotDropboxAllowed } from "./pilot-env.ts";
 
@@ -143,26 +144,27 @@ export async function readExactDropboxFile(token: string, path: string, fetchImp
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength > 1_500_000) {
       traceRead({ path, namespace, metadata, download, readable: false });
-      return { ok: false as const, trace: fileTrace({ path, namespace, metadata, download, note: "The file is too large to read." }) };
+      return { ok: false as const, note: "The file is too large to read.", trace: fileTrace({ path, namespace, metadata, download }) };
     }
     const text = path.toLowerCase().endsWith(".docx") ? docxPlainText(bytes) : bytes.includes(0) ? "" : Buffer.from(bytes).toString("utf8");
     if (!text) {
       traceRead({ path, namespace, metadata, download, readable: false });
-      return { ok: false as const, trace: fileTrace({ path, namespace, metadata, download, note: "Dropbox returned the file, but it had no readable text." }) };
+      return { ok: false as const, note: "Dropbox returned the file, but it had no readable text.", trace: fileTrace({ path, namespace, metadata, download }) };
     }
     traceRead({ path, namespace, metadata, download, readable: true });
-    return { ok: true as const, text, trace: fileTrace({ path, namespace, metadata, download, text }) };
+    return { ok: true as const, text, trace: fileTrace({ path, namespace, metadata, download }) };
   }
   const same = !account.root || account.root === account.home;
   traceRead({ path, namespace: same ? "default" : "default, then root", metadata, download, readable: false });
   return {
     ok: false as const,
+    note: "Dropbox did not return this file. This was a direct file lookup, not a folder list.",
     trace: fileTrace({
       path,
       namespace: same ? "default" : "default, then root",
       metadata,
       download,
-      note: `Dropbox did not return this file.${detail ? ` ${detail}` : ""} This was a direct file lookup, not a folder list.`,
+      detail,
     }),
   };
 }
@@ -171,52 +173,58 @@ function traceRead(input: { path: string; namespace: string; metadata: number; d
   console.info(`[dropbox-read] ${deskTraceLine()} path=${input.path} namespace=${input.namespace} metadata=${input.metadata || "not-called"} download=${input.download || "not-called"} readable=${input.readable ? "yes" : "no"}`);
 }
 
-function fileTrace(input: { path: string; namespace: string; metadata: number; download: number; text?: string; note?: string }) {
-  return [
+function fileTrace(input: { path: string; namespace: string; metadata: number; download: number; detail?: string }) {
+  const lines = [
     `Path: ${input.path}`,
     "Lookup: direct file",
     `Namespace: ${input.namespace}`,
     `Metadata: ${input.metadata || "not-called"}`,
     `Download: ${input.download || "not-called"}`,
-    input.text ? `Text:\n${input.text.trim()}` : input.note || "Dropbox did not return this file.",
-  ].join("\n");
+  ];
+  if (input.detail) lines.push(`Detail: ${input.detail}`);
+  return lines.join("\n");
 }
 
 export async function answerDropboxRead(token: string, request: string, fetchImpl: typeof fetch = fetch) {
-  const lines = ["Dropbox read", `Commit: ${servingCommit()}`, "Connected: yes"];
+  const details = ["Dropbox read", `Commit: ${servingCommit()}`, "Connected: yes"];
+  const main: string[] = [];
   const given = explicitDropboxPath(request);
   const targets = given ? [given] : requestedDropboxTargets(request);
   if (!targets.length) {
-    return `${lines.join("\n")}\nNo folder or file path was given. The account root was not listed.\nNothing was uploaded.`;
+    return formatDeskDetails("No folder or file path was given. The account root was not listed.", details.join("\n"));
   }
   for (const path of targets) {
     if (isPilot()) {
       const allowed = pilotDropboxAllowed(path);
       if (!allowed.ok) {
-        lines.push(`Path: ${path}`, allowed.error);
+        details.push(`Path: ${path}`);
+        main.push(allowed.error);
         continue;
       }
     }
     if (isDropboxFilePath(path)) {
       const read = await readExactDropboxFile(token, path, fetchImpl);
-      lines.push(read.trace);
+      details.push(read.trace);
+      main.push(read.ok ? read.text : read.note);
       continue;
     }
     const listed = await listDropboxPath(token, path, fetchImpl);
-    lines.push(`Path: ${path}`, "Lookup: complete folder list", `Pages: ${listed.pages}`, `Namespace: ${listed.root && listed.root !== listed.home ? "root" : "default"}`);
+    details.push(`Path: ${path}`, "Lookup: complete folder list", `Pages: ${listed.pages}`, `Namespace: ${listed.root && listed.root !== listed.home ? "root" : "default"}`);
     if (!listed.ok) {
-      lines.push(listed.error);
+      main.push(listed.error);
       continue;
     }
-    lines.push(listed.entries.map((item) => item.path).map((item) => `- ${item}`).join("\n") || "That folder is empty.");
+    main.push(listed.entries.map((item) => `- ${item.path}`).join("\n") || "That folder is empty.");
     const files = listed.entries.filter((item) => item.tag === "file" && isDropboxFilePath(item.path));
     for (const file of files.slice(0, 5)) {
       const read = await readExactDropboxFile(token, file.path, fetchImpl);
-      lines.push(read.trace);
+      details.push(read.trace);
+      main.push(read.ok ? read.text : read.note);
     }
-    if (files.length > 5) lines.push(`${files.length - 5} more files were listed and not downloaded.`);
+    if (files.length > 5) main.push(`${files.length - 5} more files were listed and not downloaded.`);
   }
-  return `${lines.join("\n")}\nNothing was uploaded.`;
+  details.push("Nothing was uploaded.");
+  return formatDeskDetails(main.map((item) => item.trim()).filter(Boolean).join("\n\n"), details.join("\n"));
 }
 
 async function accountRoots(token: string, fetchImpl: typeof fetch): Promise<AccountRoots> {
@@ -336,20 +344,225 @@ export async function findDropboxFolder(token: string, folderName: string, fetch
   return { ok: false as const, error: `Dropbox did not finish searching for ${folderName}. I did not call the folder missing.`, paths: found };
 }
 
+type XmlNode = { name: string; children: Array<XmlNode | string> };
+
+function localName(name: string) {
+  const at = name.indexOf(":");
+  return at >= 0 ? name.slice(at + 1) : name;
+}
+
+function decodeXmlText(value: string) {
+  return value.replace(/&(#x[0-9a-fA-F]+|#\d+|[A-Za-z][A-Za-z0-9]+);/g, (whole, entity: string) => {
+    if (entity === "amp") return "&";
+    if (entity === "lt") return "<";
+    if (entity === "gt") return ">";
+    if (entity === "quot") return "\"";
+    if (entity === "apos") return "'";
+    const code = entity.startsWith("#x") ? Number.parseInt(entity.slice(2), 16) : entity.startsWith("#") ? Number.parseInt(entity.slice(1), 10) : Number.NaN;
+    return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
+}
+
+/** Element tree. Quoted attribute values are skipped, so they cannot become text. */
+function parseXml(xml: string): XmlNode {
+  const root: XmlNode = { name: "#root", children: [] };
+  const stack: XmlNode[] = [root];
+  const source = xml.replace(/^\uFEFF/, "");
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const current = stack[stack.length - 1];
+    if (source[i] !== "<") {
+      const next = source.indexOf("<", i);
+      const raw = source.slice(i, next < 0 ? n : next);
+      if (raw) current.children.push(decodeXmlText(raw));
+      i = next < 0 ? n : next;
+      continue;
+    }
+    if (source.startsWith("<!--", i)) {
+      const end = source.indexOf("-->", i + 4);
+      i = end < 0 ? n : end + 3;
+      continue;
+    }
+    if (source.startsWith("<![CDATA[", i)) {
+      const end = source.indexOf("]]>", i + 9);
+      const raw = source.slice(i + 9, end < 0 ? n : end);
+      if (raw) current.children.push(raw);
+      i = end < 0 ? n : end + 3;
+      continue;
+    }
+    if (source.startsWith("<?", i)) {
+      const end = source.indexOf("?>", i + 2);
+      i = end < 0 ? n : end + 2;
+      continue;
+    }
+    if (source.startsWith("<!", i)) {
+      const end = source.indexOf(">", i + 2);
+      i = end < 0 ? n : end + 1;
+      continue;
+    }
+    const closing = source.startsWith("</", i);
+    let j = i + (closing ? 2 : 1);
+    const nameStart = j;
+    while (j < n && source[j] !== ">" && source[j] !== "/" && !/\s/.test(source[j])) j += 1;
+    const name = source.slice(nameStart, j);
+    if (!name) {
+      i += 1;
+      continue;
+    }
+    if (closing) {
+      const end = source.indexOf(">", j);
+      i = end < 0 ? n : end + 1;
+      for (let depth = stack.length - 1; depth > 0; depth -= 1) {
+        if (stack[depth].name === name) {
+          stack.length = depth;
+          break;
+        }
+      }
+      continue;
+    }
+    let selfClosing = false;
+    while (j < n) {
+      while (j < n && /\s/.test(source[j])) j += 1;
+      if (j >= n) break;
+      if (source[j] === ">") {
+        j += 1;
+        break;
+      }
+      if (source[j] === "/" && source[j + 1] === ">") {
+        selfClosing = true;
+        j += 2;
+        break;
+      }
+      while (j < n && source[j] !== "=" && !/\s/.test(source[j]) && source[j] !== ">" && source[j] !== "/") j += 1;
+      while (j < n && /\s/.test(source[j])) j += 1;
+      if (source[j] !== "=") continue;
+      j += 1;
+      while (j < n && /\s/.test(source[j])) j += 1;
+      const quote = source[j];
+      if (quote === "\"" || quote === "'") {
+        const end = source.indexOf(quote, j + 1);
+        j = end < 0 ? n : end + 1;
+      } else {
+        while (j < n && !/\s/.test(source[j]) && source[j] !== ">") j += 1;
+      }
+    }
+    const node: XmlNode = { name, children: [] };
+    current.children.push(node);
+    if (!selfClosing) stack.push(node);
+    if (j <= i) j = i + 1;
+    i = j;
+  }
+  return root;
+}
+
+function isWordText(name: string) {
+  return name === "w:t" || name === "t";
+}
+
+function hasWordText(node: XmlNode): boolean {
+  if (isWordText(node.name) && node.children.some((child) => typeof child === "string" && child.trim())) return true;
+  return node.children.some((child) => typeof child !== "string" && hasWordText(child));
+}
+
+function paragraphText(node: XmlNode) {
+  let out = "";
+  const visit = (el: XmlNode) => {
+    const local = localName(el.name);
+    if (local === "del" || local === "instrText" || local === "delText" || local === "drawing" || local === "pict" || local === "object") return;
+    if (isWordText(el.name)) {
+      for (const child of el.children) if (typeof child === "string") out += child;
+      return;
+    }
+    if (local === "tab") {
+      out += "\t";
+      return;
+    }
+    if (local === "br" || local === "cr") {
+      out += "\n";
+      return;
+    }
+    for (const child of el.children) if (typeof child !== "string") visit(child);
+  };
+  visit(node);
+  return out.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function rowsOf(node: XmlNode): XmlNode[] {
+  const rows: XmlNode[] = [];
+  for (const child of node.children) {
+    if (typeof child === "string") continue;
+    const local = localName(child.name);
+    if (local === "tr") rows.push(child);
+    else if (local === "sdt" || local === "sdtContent" || local === "customXml") rows.push(...rowsOf(child));
+  }
+  return rows;
+}
+
+function renderTable(table: XmlNode): string {
+  const rows = rowsOf(table).map((row) => {
+    const cells: string[] = [];
+    const visit = (el: XmlNode) => {
+      const local = localName(el.name);
+      if (local === "tc") {
+        cells.push(cellText(el));
+        return;
+      }
+      if (local === "sdt" || local === "sdtContent" || local === "customXml") {
+        for (const child of el.children) if (typeof child !== "string") visit(child);
+      }
+    };
+    for (const child of row.children) if (typeof child !== "string") visit(child);
+    return cells.join(" | ");
+  });
+  return rows.filter((row) => row.trim()).join("\n");
+}
+
+function cellText(cell: XmlNode) {
+  const parts: string[] = [];
+  const visit = (el: XmlNode) => {
+    const local = localName(el.name);
+    if (local === "tbl") {
+      const table = renderTable(el);
+      if (table) parts.push(table);
+      return;
+    }
+    if (local === "p") {
+      const line = paragraphText(el);
+      if (line) parts.push(line);
+      return;
+    }
+    for (const child of el.children) if (typeof child !== "string") visit(child);
+  };
+  visit(cell);
+  return parts.join(" ");
+}
+
+function collectBlocks(node: XmlNode, blocks: string[]) {
+  const local = localName(node.name);
+  if (local === "AlternateContent") {
+    const choice = node.children.find((child): child is XmlNode => typeof child !== "string" && localName(child.name) === "Choice");
+    const fallback = node.children.find((child): child is XmlNode => typeof child !== "string" && localName(child.name) === "Fallback");
+    const chosen = choice && hasWordText(choice) ? choice : fallback;
+    if (chosen) collectBlocks(chosen, blocks);
+    return;
+  }
+  if (local === "tbl") {
+    const table = renderTable(node);
+    if (table) blocks.push(table);
+    return;
+  }
+  if (local === "p") {
+    blocks.push(paragraphText(node));
+    return;
+  }
+  for (const child of node.children) if (typeof child !== "string") collectBlocks(child, blocks);
+}
+
 function xmlText(xml: string) {
-  const decoded = xml
-    .replace(/<w:p[ >]/g, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&(#x[\da-fA-F]+|#\d+|[a-zA-Z]+);/g, (whole, entity: string) => {
-      if (entity === "amp") return "&";
-      if (entity === "lt") return "<";
-      if (entity === "gt") return ">";
-      if (entity === "quot") return "\"";
-      if (entity === "apos") return "'";
-      const code = entity.startsWith("#x") ? parseInt(entity.slice(2), 16) : entity.startsWith("#") ? parseInt(entity.slice(1), 10) : Number.NaN;
-      return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
-    });
-  return decoded.replace(/\n{2,}/g, "\n").trim();
+  const blocks: string[] = [];
+  collectBlocks(parseXml(xml), blocks);
+  return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 function inflateEntry(method: number, stored: Buffer) {

@@ -37,3 +37,25 @@ export function assistantPieces(content: string): ReplyPiece[] {
   if (rest) pieces.push({ text: rest });
   return pieces.length ? pieces : [{ text: content }];
 }
+
+export const DESK_DETAILS_START = "[[ua-details]]";
+export const DESK_DETAILS_END = "[[/ua-details]]";
+
+/** Readable answer first. Technical lines stay in the details block. */
+export function formatDeskDetails(main: string, details: string) {
+  const body = String(main || "").trim();
+  const extra = String(details || "").trim();
+  if (!extra) return body;
+  return `${body}\n\n${DESK_DETAILS_START}\n${extra}\n${DESK_DETAILS_END}`;
+}
+
+export function splitDeskDetails(content: string) {
+  const text = String(content || "");
+  const start = text.indexOf(DESK_DETAILS_START);
+  const end = text.lastIndexOf(DESK_DETAILS_END);
+  if (start < 0 || end < start) return { main: text.trim(), details: "" };
+  return {
+    main: text.slice(0, start).trim(),
+    details: text.slice(start + DESK_DETAILS_START.length, end).trim(),
+  };
+}

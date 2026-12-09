@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { approveAssistantAction, approveAssistantDraft, askAssistant, deleteAssistantChat, discardAssistantAction, discardAssistantDraft, listAssistantActions, listAssistantDrafts, listAssistantMessages, runMorningCheck, saveAssistantRules, speakAssistant, startAssistantChat, transcribeAssistant, warmAssistantVoice } from "@/lib/assistant.functions";
-import { assistantPieces } from "@/lib/assistant-reply";
+import { assistantPieces, splitDeskDetails } from "@/lib/assistant-reply";
 import { BROWSER_VOICE_FALLBACK, isEcho, playStoredReply, playableReplyLine, prepareDeskCommand, preferredBrowserVoice, repeatsRequest, shouldBargeIn, shouldCaptureSpeech, spokenBrief, transcriptHold, voiceAudible, type ClipPlay } from "@/lib/voice-desk";
 import { applyChosenName, isHearingCheck, resolveSpokenContact, spokenNameOptions, type SpokenMatch } from "@/lib/contact-match";
 import { assistantQuestions, isOnboardingDemo, openQuestions, questionAnswer, questionKey, showUnclearChoice } from "@/lib/advisor-intent";
@@ -1000,6 +1000,42 @@ function AssistantText({ text }: { text: string }) {
   return assistantPieces(text).map((piece, index) => "href" in piece
     ? <a key={index} href={piece.href} target="_blank" rel="noreferrer" style={{ color: "#9C5A38", textDecoration: "underline" }}>{piece.label}</a>
     : <span key={index}>{piece.text}</span>);
+}
+
+function DeskDiagnostics({ text }: { text: string }) {
+  if (!text) return null;
+  return (
+    <details className="ua-desk-details" style={{ marginTop: 8 }}>
+      <summary style={{ cursor: "pointer", color: "#5a6a7a", fontWeight: 600 }}>Technical details</summary>
+      <span>{text}</span>
+    </details>
+  );
+}
+
+function AssistantAnswer({ text, answered, busy, onAnswer }: { text: string; answered: string[]; busy: boolean; onAnswer: (line: string, question: string) => void }) {
+  const parts = splitDeskDetails(text);
+  const questions = openQuestions(parts.main, answered);
+  if (!questions.some((item) => item.asks)) {
+    return (
+      <>
+        <AssistantText text={parts.main} />
+        <DeskDiagnostics text={parts.details} />
+      </>
+    );
+  }
+  return (
+    <>
+      {questions.map((item, itemIndex) => (
+        <div key={itemIndex} className={itemIndex ? "mt-3" : ""}>
+          <AssistantText text={item.text} />
+          {item.open && /Form file:\s*https:\/\//i.test(item.text) ? (
+            <FormFolderChoices busy={busy} onAnswer={(line) => onAnswer(line, item.text)} />
+          ) : item.open && !/send now\?/i.test(item.text) && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => onAnswer(line, item.text)} />}
+        </div>
+      ))}
+      <DeskDiagnostics text={parts.details} />
+    </>
+  );
 }
 
 function FormFolderChoices({ busy, onAnswer }: { busy: boolean; onAnswer: (line: string) => void }) {
@@ -2304,28 +2340,15 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
                     {stamp(turn.at) && <span className="text-xs" style={{ color: "#5a6a7a" }}>{stamp(turn.at)}</span>}
                   </div>
                   <div className="mt-1 whitespace-pre-wrap">
-                    {turn.role === "assistant" && openQuestions(turn.content, answeredQuestions).some((item) => item.asks)
-                      ? openQuestions(turn.content, answeredQuestions).map((item, itemIndex) => (
-                        <div key={itemIndex} className={itemIndex ? "mt-3" : ""}>
-                          <AssistantText text={item.text} />
-                          {item.open && /Form file:\s*https:\/\//i.test(item.text) ? (
-                            <FormFolderChoices busy={busy} onAnswer={(line) => {
-                              const key = questionKey(item.text);
-                              setAnsweredQuestions((current) => current.includes(key) ? current : [...current, key]);
-                              setChoices([]);
-                              setChoiceNote("");
-                              void ask(line);
-                            }} />
-                          ) : item.open && !/send now\?/i.test(item.text) && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => {
-                            const key = questionKey(item.text);
-                            setAnsweredQuestions((current) => current.includes(key) ? current : [...current, key]);
-                            setChoices([]);
-                            setChoiceNote("");
-                            void ask(line);
-                          }} />}
-                        </div>
-                      ))
-                      : turn.role === "assistant" ? <AssistantText text={turn.content} /> : turn.content}
+                    {turn.role === "assistant" ? (
+                      <AssistantAnswer text={turn.content} answered={answeredQuestions} busy={busy} onAnswer={(line, question) => {
+                        const key = questionKey(question);
+                        setAnsweredQuestions((current) => current.includes(key) ? current : [...current, key]);
+                        setChoices([]);
+                        setChoiceNote("");
+                        void ask(line);
+                      }} />
+                    ) : turn.content}
                   </div>
                   {turn.previews && turn.previews.length > 0 && (
                     <div className="mt-3 grid gap-3">

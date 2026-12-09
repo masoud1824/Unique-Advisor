@@ -1,6 +1,7 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { dropboxReadTarget, dropboxToolRequest } from "../dropbox-read.ts";
+import { DESK_DETAILS_END } from "../assistant-reply.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
@@ -1235,7 +1236,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "A form result is the PDF or the direct file link. Do not stop on the HTML page that only lists the form. When the tool returns a Form file, ask whether to save it in Dropbox and which client folder. Do not upload it, and do not invent a folder.",
     "A yes that names a client folder is already filed by the application from the Form file in the conversation. Do not say Dropbox is disconnected unless that filing result says so, and do not ask the save question again after the advisor has answered it.",
     "A follow-up that names the form more narrowly, such as an individual change of ownership form, is still search_web. Keep the insurer from the conversation in that query.",
-    "A Dropbox file question uses read_service with kind dropbox. Quote the Dropbox read block, including Commit, Path, Metadata, Download, and Text. Do not say the file was missing when that block contains its text.",
+    "A Dropbox file question uses read_service with kind dropbox. The tool result is the reply. Its main text is the readable document, with paragraphs and tables kept and Word markup left out. Do not add Commit, Path, Metadata, Download, or a folder listing to that text. Do not say the file was missing when that result contains its text.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
@@ -1621,8 +1622,15 @@ export async function dispatchTypedAdvisor(input: {
   return runWithDeskTrace(async () => {
     const result = await runWrittenDesk(input);
     const line = deskTraceLine();
-    const reply = result.reply.includes(line) ? result.reply : `${result.reply}\n\n${line}`;
+    const reply = attachDeskTrace(result.reply, line);
     console.info(`[desk] ${line} calledModel=${result.calledModel} tools=${result.tools.map((item) => item.name).join(",") || "none"}`);
     return { ...result, reply, legacyHandler: false as const, externalSideEffects: 0 as const };
   });
+}
+
+function attachDeskTrace(reply: string, line: string) {
+  if (reply.includes(line)) return reply;
+  const end = reply.lastIndexOf(DESK_DETAILS_END);
+  if (end >= 0) return `${reply.slice(0, end)}${line}\n${reply.slice(end)}`;
+  return `${reply}\n\n${line}`;
 }
