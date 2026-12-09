@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { describe, it } from "node:test";
-import { answerDropboxRead, docxPlainText, downloadDropboxText, findDropboxFolder, listDropboxPath } from "./dropbox-read.ts";
+import { answerDropboxRead, docxPlainText, downloadDropboxText, findDropboxFolder, listDropboxPath, parseDropboxLocation } from "./dropbox-read.ts";
 import { splitDeskDetails } from "./assistant-reply.ts";
 import { dispatchTypedAdvisor, executeWrittenTool, runWrittenDesk } from "./agent/written-desk.ts";
 import { spokenBrief } from "./voice-desk.ts";
@@ -531,6 +531,226 @@ describe("pilot Dropbox read", () => {
       else process.env.UA_HOST_ENV = previousHost;
       if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
       else process.env.UA_RELEASE_ENV = previousRelease;
+    }
+  });
+});
+
+describe("dropbox folder and filename are joined once", () => {
+  const previous = {
+    host: process.env.UA_HOST_ENV,
+    release: process.env.UA_RELEASE_ENV,
+    ai: process.env.UA_AI_ENABLED,
+  };
+
+  function usePilot() {
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+  }
+
+  function restorePilot() {
+    if (previous.host === undefined) delete process.env.UA_HOST_ENV;
+    else process.env.UA_HOST_ENV = previous.host;
+    if (previous.release === undefined) delete process.env.UA_RELEASE_ENV;
+    else process.env.UA_RELEASE_ENV = previous.release;
+    if (previous.ai === undefined) delete process.env.UA_AI_ENABLED;
+    else process.env.UA_AI_ENABLED = previous.ai;
+  }
+
+  function dropboxFetch(expectPath: string, mode: "found" | "missing" | "folder") {
+    const requested: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const address = String(url);
+      if (address.endsWith("/users/get_current_account")) return new Response("{}");
+      if (address.endsWith("/files/list_folder") || address.endsWith("/files/list_folder/continue") || address.endsWith("/files/search_v2")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        requested.push(`list:${String(body.path ?? "")}`);
+        if (mode !== "folder") throw new Error(`search left the named file via ${address}`);
+        assert.equal(body.path, expectPath);
+        assert.notEqual(body.path, "");
+        return new Response(JSON.stringify({ entries: [], has_more: false }));
+      }
+      if (address.endsWith("/files/get_metadata")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        requested.push(`metadata:${body.path}`);
+        assert.equal(body.path, expectPath);
+        if (mode === "missing") return new Response(JSON.stringify({ error_summary: "path/not_found/" }), { status: 409 });
+        return new Response(JSON.stringify({ ".tag": "file", path_display: body.path }));
+      }
+      if (address.endsWith("/files/download")) {
+        const arg = JSON.parse(String((init?.headers as Record<string, string>)["Dropbox-API-Arg"]));
+        requested.push(`download:${arg.path}`);
+        assert.equal(arg.path, expectPath);
+        return new Response(docx(SENTENCE));
+      }
+      if (address.includes("/chat/completions")) return new Response("chat is not this mock", { status: 500 });
+      throw new Error(`unexpected Dropbox call ${address}`);
+    }) as typeof fetch;
+    return { fetchImpl, requested };
+  }
+
+  async function readPhrase(text: string, expectPath: string, mode: "found" | "missing" | "folder", history: Array<{ role?: string; content?: string }> = []) {
+    const { fetchImpl, requested } = dropboxFetch(expectPath, mode);
+    const result = await runWrittenDesk({
+      text,
+      history,
+      ports: {
+        readService: async (kind: string, request?: string) => {
+          assert.equal(kind, "dropbox");
+          assert.equal(String(request || "").split("\n")[0], `path:${expectPath}`);
+          return answerDropboxRead("token", request || "", fetchImpl);
+        },
+      } as never,
+    });
+    return { result, requested };
+  }
+
+  const phrases: Array<[string, string, "found" | "missing", string, string]> = [
+    ["Look only inside /Pilot Tests for nonexistent-review-999.docx", "/Pilot Tests/nonexistent-review-999.docx", "missing", "/Pilot Tests", "nonexistent-review-999.docx"],
+    ["Look only inside `/Pilot Tests` for `nonexistent-review-999.docx`", "/Pilot Tests/nonexistent-review-999.docx", "missing", "/Pilot Tests", "nonexistent-review-999.docx"],
+    ["Look only inside the Pilot Tests folder for nonexistent-review-999.docx", "/Pilot Tests/nonexistent-review-999.docx", "missing", "/Pilot Tests", "nonexistent-review-999.docx"],
+    ["Find nonexistent-review-999.docx within /Pilot Tests only", "/Pilot Tests/nonexistent-review-999.docx", "missing", "/Pilot Tests", "nonexistent-review-999.docx"],
+    ["Look only inside '/Pilot Tests' for 'quarterly-review.pdf'", "/Pilot Tests/quarterly-review.pdf", "missing", "/Pilot Tests", "quarterly-review.pdf"],
+    ["Look only inside /Pilot Tests for Pilot Test Text.docx", "/Pilot Tests/Pilot Test Text.docx", "found", "/Pilot Tests", "Pilot Test Text.docx"],
+    ["Look only inside `/Pilot Tests` for `Pilot Test Text.docx`", "/Pilot Tests/Pilot Test Text.docx", "found", "/Pilot Tests", "Pilot Test Text.docx"],
+    ["In the Pilot Tests folder, open Pilot Test Text.docx", "/Pilot Tests/Pilot Test Text.docx", "found", "/Pilot Tests", "Pilot Test Text.docx"],
+    ["Find Pilot Test Text.docx inside /Pilot Tests only", "/Pilot Tests/Pilot Test Text.docx", "found", "/Pilot Tests", "Pilot Test Text.docx"],
+    ["Please read the file Pilot Test Text.docx from the Pilot Tests folder", "/Pilot Tests/Pilot Test Text.docx", "found", "/Pilot Tests", "Pilot Test Text.docx"],
+    ["Read Pilot Test Text.docx", "/Pilot Tests/Pilot Test Text.docx", "found", "/Pilot Tests", "Pilot Test Text.docx"],
+    ["Open /Pilot Tests/Report for Avery.docx", "/Pilot Tests/Report for Avery.docx", "missing", "/Pilot Tests", "Report for Avery.docx"],
+    ["Open /Pilot Tests/Pilot Test Text.docx and read it.", "/Pilot Tests/Pilot Test Text.docx", "found", "/Pilot Tests", "Pilot Test Text.docx"],
+  ];
+
+  it("requests the joined path for existing and missing files, and does not search other folders", async () => {
+    usePilot();
+    try {
+      for (const [text, path, mode, folder, file] of phrases) {
+        const parsed = parseDropboxLocation(text);
+        assert.deepEqual(parsed, { folder, file, path }, text);
+        const { result, requested } = await readPhrase(text, path, mode);
+        assert.equal(result.calledModel, false, text);
+        assert.deepEqual(result.tools[0]?.arguments, { kind: "dropbox", folder, file, path }, text);
+        assert.deepEqual(requested, mode === "found" ? [`metadata:${path}`, `download:${path}`] : [`metadata:${path}`], text);
+        assert.equal(requested.some((item) => item.startsWith("list:")), false, text);
+        assert.doesNotMatch(result.reply, /Pilot Tests for /, text);
+        assert.match(result.reply, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), text);
+        if (mode === "found") {
+          assert.match(result.reply, /Unique Advisor connection test/);
+          assert.match(result.reply, /Metadata: 200/);
+          assert.match(result.reply, /Download: 200/);
+        } else {
+          assert.match(result.reply, /direct file lookup/);
+          assert.match(result.reply, /Metadata: 409/);
+          assert.doesNotMatch(result.reply, /listing does not include/);
+        }
+      }
+      const folderOnly = await readPhrase("Look only inside /Pilot Tests", "/Pilot Tests", "folder");
+      assert.deepEqual(folderOnly.requested, ["list:/Pilot Tests"]);
+      assert.deepEqual(folderOnly.result.tools[0]?.arguments, { kind: "dropbox", folder: "/Pilot Tests", file: "", path: "/Pilot Tests" });
+      assert.doesNotMatch(folderOnly.result.reply, /Pilot Tests for /);
+
+      const again = await readPhrase("try again", "/Pilot Tests/nonexistent-review-999.docx", "missing", [
+        { role: "user", content: "Look only inside /Pilot Tests for nonexistent-review-999.docx" },
+      ]);
+      assert.deepEqual(again.requested, ["metadata:/Pilot Tests/nonexistent-review-999.docx"]);
+      assert.equal((again.result.tools[0]?.arguments as { file?: string }).file, "nonexistent-review-999.docx");
+
+      const repaired = await readPhrase("try again", "/Pilot Tests/nonexistent-review-999.docx", "missing", [
+        { role: "assistant", content: "I looked at /Pilot Tests/Pilot Tests for nonexistent-review-999.docx" },
+      ]);
+      assert.deepEqual(repaired.requested, ["metadata:/Pilot Tests/nonexistent-review-999.docx"]);
+
+      const kept = await readPhrase("try again", "/Pilot Tests/Report for Avery.docx", "missing", [
+        { role: "user", content: "Open /Pilot Tests/Report for Avery.docx" },
+      ]);
+      assert.deepEqual(kept.requested, ["metadata:/Pilot Tests/Report for Avery.docx"]);
+      assert.equal((kept.result.tools[0]?.arguments as { file?: string }).file, "Report for Avery.docx");
+    } finally {
+      restorePilot();
+    }
+  });
+
+  it("uses structured folder and file arguments, and does not send a path that still contains instruction words", async () => {
+    usePilot();
+    process.env.UA_AI_ENABLED = "1";
+    const ports = {
+      designs: [],
+      getDraft: async () => null,
+      saveDraft: async () => ({ id: 1, kind: "newsletter", summary: "", preview: "" }),
+      listCards: async () => [],
+      listContacts: async () => [],
+      previewCard: async () => ({ ok: false as const, error: "no" }),
+      searchForms: async () => "",
+      listAppointments: async () => [],
+    };
+    try {
+      const stuffed = dropboxFetch("/Pilot Tests/nonexistent-review-999.docx", "missing");
+      const stuffedResult = await runWrittenDesk({
+        text: "Check the connected service.",
+        ports: {
+          ...ports,
+          readService: async (kind: string, request?: string) => {
+            assert.equal(kind, "dropbox");
+            assert.equal(String(request || "").split("\n")[0], "path:/Pilot Tests/nonexistent-review-999.docx");
+            return answerDropboxRead("token", request || "", stuffed.fetchImpl);
+          },
+        } as never,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: (async (url: string, init?: RequestInit) => {
+          if (String(url).includes("/chat/completions")) {
+            return new Response(JSON.stringify({
+              id: "req-path",
+              model: "grok-4.7",
+              choices: [{ message: { content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "read_service", arguments: JSON.stringify({ kind: "dropbox", path: "/Pilot Tests/Pilot Tests for nonexistent-review-999.docx" }) } }] } }],
+            }));
+          }
+          return stuffed.fetchImpl(url, init);
+        }) as typeof fetch,
+      });
+      assert.equal(stuffedResult.calledModel, true);
+      assert.deepEqual(stuffed.requested, ["metadata:/Pilot Tests/nonexistent-review-999.docx"]);
+      assert.deepEqual(stuffedResult.tools[0]?.arguments, {
+        kind: "dropbox",
+        folder: "/Pilot Tests",
+        file: "nonexistent-review-999.docx",
+        path: "/Pilot Tests/nonexistent-review-999.docx",
+      });
+      assert.doesNotMatch(JSON.stringify(stuffedResult.tools[0]?.arguments), /Pilot Tests for /);
+
+      const separate = dropboxFetch("/Pilot Tests/Pilot Test Text.docx", "found");
+      const separateResult = await executeWrittenTool({
+        readService: async (_kind: string, request?: string) => {
+          assert.equal(String(request || "").split("\n")[0], "path:/Pilot Tests/Pilot Test Text.docx");
+          return answerDropboxRead("token", request || "", separate.fetchImpl);
+        },
+      } as never, "read_service", {
+        kind: "dropbox",
+        folder: "/Pilot Tests",
+        file: "Pilot Test Text.docx",
+        path: "/Pilot Tests/Pilot Tests/Pilot Test Text.docx",
+      }, "Check the connected service.");
+      assert.deepEqual(separate.requested, ["metadata:/Pilot Tests/Pilot Test Text.docx", "download:/Pilot Tests/Pilot Test Text.docx"]);
+      assert.deepEqual(separateResult.arguments, {
+        kind: "dropbox",
+        folder: "/Pilot Tests",
+        file: "Pilot Test Text.docx",
+        path: "/Pilot Tests/Pilot Test Text.docx",
+      });
+      assert.match(separateResult.text, /Unique Advisor connection test/);
+
+      const userWins = dropboxFetch("/Pilot Tests/Pilot Test Text.docx", "found");
+      const preferred = await executeWrittenTool({
+        readService: async (_kind: string, request?: string) => answerDropboxRead("token", request || "", userWins.fetchImpl),
+      } as never, "read_service", {
+        kind: "dropbox",
+        folder: "/Pilot Tests",
+        file: "Pilot Tests for nonexistent-review-999.docx",
+        path: "/Pilot Tests/Pilot Tests for nonexistent-review-999.docx",
+      }, "Look only inside /Pilot Tests for Pilot Test Text.docx");
+      assert.deepEqual(userWins.requested, ["metadata:/Pilot Tests/Pilot Test Text.docx", "download:/Pilot Tests/Pilot Test Text.docx"]);
+      assert.equal((preferred.arguments as { path?: string }).path, "/Pilot Tests/Pilot Test Text.docx");
+    } finally {
+      restorePilot();
     }
   });
 });

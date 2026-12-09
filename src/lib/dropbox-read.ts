@@ -26,62 +26,275 @@ function pathRootHeader(root: string) {
   return root ? { "Dropbox-API-Path-Root": JSON.stringify({ ".tag": "root", root }) } : {};
 }
 
-function bareFileName(raw: string) {
-  let name = raw.trim().replace(/[.,);]+$/g, "");
-  const lead = /^(?:please|read|open|show|get|download|display|quote|the|file|document|contents|of|in|from|dropbox|and|it)\s+/i;
-  while (lead.test(name)) name = name.replace(lead, "");
-  if (!/^[A-Za-z0-9][^/]{0,80}\.(?:docx|pdf|txt|csv)$/i.test(name)) return "";
+const FILE_EXT = "(?:docx|pdf|txt|csv)";
+const LEAD_WORD = "please|read|open|show|get|download|display|quote|look|only|inside|within|for|the|file|document|contents|of|in|from|dropbox|and|it|a|an|folder|named|called|find|search";
+
+export type DropboxArgs = { folder: string; file: string; path: string };
+
+function leadPattern() {
+  return new RegExp(`^(?:${LEAD_WORD})\\s+`, "i");
+}
+
+function stripLead(raw: string) {
+  let name = raw.trim().replace(/^[`"'\s]+|[`"'\s.,);:]+$/g, "");
+  const lead = leadPattern();
+  while (lead.test(name)) name = name.replace(lead, "").trim();
   return name;
 }
 
-export function requestedDropboxPaths(text: string) {
-  const prefix = isPilot() ? pilotFolder() : "";
-  const found: string[] = [];
-  const explicit = String(text || "").match(/\/[A-Za-z0-9][^\n"`]{0,180}?\.(?:docx|pdf|txt|csv)/gi) || [];
-  for (const raw of explicit) {
-    const path = raw.trim().replace(/[.,);]+$/g, "");
-    if (prefix && path !== prefix && !path.startsWith(`${prefix}/`)) continue;
-    if (!found.includes(path)) found.push(path);
-  }
-  if (found.length || !prefix) return found.slice(0, 3);
-  const names = String(text || "").match(/[A-Za-z0-9][^/\n"`]{0,80}?\.(?:docx|pdf|txt|csv)/gi) || [];
-  for (const raw of names) {
-    const name = bareFileName(raw);
-    if (!name) continue;
-    const path = `${prefix}/${name}`;
-    if (!found.includes(path)) found.push(path);
-  }
-  return found.slice(0, 3);
+function isPlainFile(name: string) {
+  return new RegExp(`^[A-Za-z0-9][^/]{0,120}\\.${FILE_EXT}$`, "i").test(name);
 }
 
-export function isDropboxFilePath(path: string) {
-  return /\.(?:docx|pdf|txt|csv)$/i.test(path);
+function folderBase(folder: string) {
+  return folder.split("/").filter(Boolean).pop()?.toLowerCase() || "";
+}
+
+function relevantBase(folder: string) {
+  return folderBase(folder) || (isPilot() ? folderBase(pilotFolder()) : "");
+}
+
+function instructionOnly(value: string) {
+  const words = value.replace(/[.,);:]+$/g, "").replace(/\s+folder$/i, "").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const word = new RegExp(`^(?:${LEAD_WORD})$`, "i");
+  return words.every((item) => word.test(item));
+}
+
+function contaminatedFile(file: string, folder: string) {
+  if (/\b(?:only|inside|look|within)\b/i.test(file)) return true;
+  const glue = file.match(new RegExp(`^(.*?)\\s+\\bfor\\b\\s+(.+\\.${FILE_EXT})$`, "i"));
+  if (!glue) return false;
+  const left = glue[1].replace(/\s+folder$/i, "").trim();
+  const base = relevantBase(folder);
+  return !left || instructionOnly(left) || (Boolean(base) && left.toLowerCase() === base);
+}
+
+function cleanFileName(raw: string, folder = "") {
+  let name = stripLead(raw.replace(/[.,);:]+$/g, ""));
+  for (let guard = 0; name && guard < 6; guard += 1) {
+    const glue = name.match(new RegExp(`^(.*?)\\s+\\bfor\\b\\s+(.+\\.${FILE_EXT})$`, "i"));
+    if (glue && contaminatedFile(name, folder)) {
+      const next = stripLead(glue[2]);
+      if (!next || next === name) break;
+      name = next;
+      continue;
+    }
+    const comma = name.match(new RegExp(`^(.+),\\s*([A-Za-z0-9][^,]+\\.${FILE_EXT})$`, "i"));
+    if (comma) {
+      const next = stripLead(comma[2]);
+      if (next && next !== name && isPlainFile(next)) {
+        name = next;
+        continue;
+      }
+    }
+    const sentence = name.match(/^(.*[.?!])\s+([A-Za-z0-9].+)$/);
+    if (sentence) {
+      const next = stripLead(sentence[2]);
+      if (next && next !== name && isPlainFile(next)) {
+        name = next;
+        continue;
+      }
+    }
+    const peeled = stripLead(name);
+    if (peeled !== name) {
+      name = peeled;
+      continue;
+    }
+    break;
+  }
+  if (!isPlainFile(name)) return "";
+  if (/\b(?:only|inside|look|within)\b/i.test(name)) return "";
+  const base = relevantBase(folder);
+  if (base && name.toLowerCase() === base) return "";
+  return name;
+}
+
+function normalizeFolder(raw: string) {
+  let folder = raw.trim().replace(/^[`"']+|[`"']+$/g, "").trim();
+  folder = folder.replace(/\s+folder$/i, "").trim().replace(/[.,);:]+$/g, "");
+  if (!folder || /^(?:the|that|this|a|an|same|requested|dropbox)$/i.test(folder)) return "";
+  if (!folder.startsWith("/")) folder = `/${folder}`;
+  folder = folder.replace(/\/{2,}/g, "/").replace(/\/$/, "");
+  return folder === "/" ? "" : folder;
+}
+
+function usable(row: DropboxArgs | null): DropboxArgs | null {
+  if (!row?.path?.startsWith("/")) return null;
+  return row;
+}
+
+function joinDropbox(folder: string, file: string): DropboxArgs {
+  let dir = normalizeFolder(folder);
+  let name = file.trim().replace(/^[`"']+|[`"']+$/g, "");
+  if (name.startsWith("/")) {
+    const slash = name.lastIndexOf("/");
+    return slash > 0 ? splitSuppliedPath(name.slice(0, slash), name.slice(slash + 1)) : { folder: "", file: name, path: name };
+  }
+  if (!dir && name && isPilot()) dir = pilotFolder();
+  const cleaned = name ? cleanFileName(name, dir) : "";
+  if (cleaned) name = cleaned;
+  else if (name) name = "";
+  const base = folderBase(dir);
+  if (base && name.toLowerCase().startsWith(`${base.toLowerCase()}/`)) name = name.slice(base.length + 1);
+  if (dir && name) return { folder: dir, file: name, path: `${dir}/${name}` };
+  if (dir) return { folder: dir, file: "", path: dir };
+  return { folder: "", file: "", path: "" };
+}
+
+function splitSuppliedPath(folder: string, file: string): DropboxArgs {
+  const dir = normalizeFolder(folder);
+  const name = file.trim().replace(/[.,);]+$/g, "");
+  const cleaned = cleanFileName(name, dir);
+  if (cleaned && cleaned !== name && contaminatedFile(name, dir)) return joinDropbox(dir, cleaned);
+  if (!dir) return { folder: "", file: name, path: name };
+  return { folder: dir, file: name, path: `${dir}/${name}` };
+}
+
+function exactFilePaths(text: string) {
+  const found: DropboxArgs[] = [];
+  const re = /(?:^|[\s`"'(])(\/(?:[^/\n`"']+\/)+)([^/\n`"']+\.(?:docx|pdf|txt|csv))/gi;
+  for (const match of text.matchAll(re)) {
+    const row = splitSuppliedPath(match[1].replace(/\/$/, ""), match[2].replace(/[.,);]+$/g, ""));
+    if (row.path.startsWith("/") && !found.some((item) => item.path === row.path)) found.push(row);
+  }
+  return found;
+}
+
+function quotedParts(text: string) {
+  const spans: string[] = [];
+  for (const match of text.matchAll(/[`"]([^`"\n]{1,180})[`"]/g)) spans.push(match[1].trim());
+  for (const match of text.matchAll(/'([^'\n]{1,180})'/g)) {
+    const span = match[1].trim();
+    if (span.startsWith("/") || new RegExp(`\\.${FILE_EXT}$`, "i").test(span)) spans.push(span);
+  }
+  let folder = "";
+  let file = "";
+  for (const span of spans) {
+    if (span.includes("/") && new RegExp(`\\.${FILE_EXT}$`, "i").test(span)) {
+      const slash = span.lastIndexOf("/");
+      return { folder: "", file: "", exact: splitSuppliedPath(span.slice(0, slash), span.slice(slash + 1)) };
+    }
+  }
+  for (const span of spans) {
+    if (new RegExp(`\\.${FILE_EXT}$`, "i").test(span) && !span.includes("/")) {
+      if (!file) file = span;
+      continue;
+    }
+    if (!folder && (span.startsWith("/") || /^[A-Za-z0-9][^`"'\n]{0,80}$/.test(span)) && !/\b(?:for|only|inside|look|within)\b/i.test(span)) folder = span;
+  }
+  return { folder, file, exact: null as DropboxArgs | null };
+}
+
+function folderFromProse(text: string) {
+  const pathLike = /(?:^|\s)(\/[A-Za-z0-9][^/\n`"']{0,100}?)(?=\s+(?:for|only|inside|within|and|to)\b|\s+folder\b|[,.)\n]|$)/gi;
+  const found = pathLike.exec(text);
+  if (found) return normalizeFolder(found[1]);
+  const named = text.match(/\b(?:inside|in|within|under|from)\s+(?:the\s+)?([A-Za-z0-9][^/\n`"']{0,80}?)\s+folder\b/i)
+    || text.match(/\bthe\s+([A-Za-z0-9][^/\n`"']{0,80}?)\s+folder\b/i);
+  return named ? normalizeFolder(named[1]) : "";
+}
+
+function fileFromProse(text: string, folder: string) {
+  const re = /[A-Za-z0-9][^/\n`"']{0,160}\.(?:docx|pdf|txt|csv)/gi;
+  for (const match of text.matchAll(re)) {
+    const name = cleanFileName(match[0], folder);
+    if (name) return name;
+  }
+  return "";
+}
+
+/** Folder and filename parsed separately. The path is those two pieces joined once. */
+export function parseDropboxLocation(text: string): DropboxArgs | null {
+  const source = String(text || "");
+  if (!source.trim()) return null;
+  const exact = exactFilePaths(source);
+  if (exact[0]) return usable(exact[0]);
+  const quoted = quotedParts(source);
+  if (quoted.exact) return usable(quoted.exact);
+  const folder = quoted.folder || folderFromProse(source);
+  const file = quoted.file || fileFromProse(source, folder);
+  if (!folder && !file) return null;
+  return usable(joinDropbox(folder, file));
+}
+
+export function requestedDropboxPaths(text: string) {
+  const exact = exactFilePaths(String(text || "")).slice(0, 3).map((item) => item.path);
+  if (exact.length) return exact;
+  const one = parseDropboxLocation(text);
+  return one?.file && one.path ? [one.path] : [];
+}
+
+function folderFallback(text: string): DropboxArgs | null {
+  const prefix = pilotFolder();
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`(?:^|\\s|\\n|\`)${escaped}(?=$|[\\s.,);\`\\n])`, "i").test(`\n${String(text || "")}`)) {
+    return { folder: prefix, file: "", path: prefix };
+  }
+  if (isPilot() && /\bdropbox\b/i.test(text) && /\b(?:files?|folders?|list|show|open|read|what|inside|contents)\b/i.test(text)) {
+    return { folder: prefix, file: "", path: prefix };
+  }
+  return null;
+}
+
+function locationFromText(text: string): DropboxArgs | null {
+  return parseDropboxLocation(text) || folderFallback(text);
 }
 
 /** A file path, or the pilot folder when that is what was asked for. Not one filename. */
 export function requestedDropboxTargets(text: string) {
   const files = requestedDropboxPaths(text);
   if (files.length) return files;
-  const prefix = pilotFolder();
-  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (new RegExp(`(?:^|\\s|\\n)${escaped}(?=$|[\\s.,);\\n])`, "i").test(`\n${String(text || "")}`)) return [prefix];
-  if (isPilot() && /\bdropbox\b/i.test(text) && /\b(?:files?|folders?|list|show|open|read|what|inside|contents)\b/i.test(text)) return [prefix];
-  return [];
+  const folder = locationFromText(text);
+  return folder?.path ? [folder.path] : [];
 }
 
 /** Latest authorized path. A newsletter request is not a Dropbox read, even if an older turn named a file. */
-export function dropboxReadTarget(text: string, history: Array<{ role?: string; content?: string }> = []) {
-  if (/\b(?:upload|save|delete|move|rename)\b/i.test(text) && !/\b(?:read|open|show|download)\b/i.test(text)) return "";
-  if (/\b(?:newsletters?|e-?letters?|greeting cards?|campaigns?)\b/i.test(text) && !/\bdropbox\b/i.test(text)) return "";
-  const direct = requestedDropboxTargets(text);
-  if (direct[0]) return direct[0];
-  if (!/\b(?:dropbox|that file|the file|the folder|try again|read it|open it|same file)\b/i.test(text)) return "";
+export function dropboxReadLocation(text: string, history: Array<{ role?: string; content?: string }> = []): DropboxArgs | null {
+  if (/\b(?:upload|save|delete|move|rename)\b/i.test(text) && !/\b(?:read|open|show|download)\b/i.test(text)) return null;
+  if (/\b(?:newsletters?|e-?letters?|greeting cards?|campaigns?)\b/i.test(text) && !/\bdropbox\b/i.test(text)) return null;
+  const direct = locationFromText(text);
+  if (direct?.path) return direct;
+  if (!/\b(?:dropbox|that file|the file|the folder|try again|read it|open it|same file)\b/i.test(text)) return null;
   for (const turn of [...history].reverse()) {
-    const found = requestedDropboxTargets(String(turn.content || ""));
-    if (found[0]) return found[0];
+    const found = locationFromText(String(turn.content || ""));
+    if (found?.path) return found;
   }
-  if (isPilot() && /\bdropbox\b/i.test(text)) return pilotFolder();
-  return "";
+  if (isPilot() && /\bdropbox\b/i.test(text)) return { folder: pilotFolder(), file: "", path: pilotFolder() };
+  return null;
+}
+
+export function dropboxReadTarget(text: string, history: Array<{ role?: string; content?: string }> = []) {
+  return dropboxReadLocation(text, history)?.path || "";
+}
+
+export function isDropboxFilePath(path: string) {
+  return /\.(?:docx|pdf|txt|csv)$/i.test(path);
+}
+
+/** User text wins when it names a file. Otherwise folder and file are joined once; a stuffed path is not kept. */
+export function resolveDropboxToolArgs(args: { folder?: string; file?: string; path?: string }, userText = ""): DropboxArgs | null {
+  const fromUser = parseDropboxLocation(userText);
+  if (fromUser?.file) return fromUser;
+  const folderArg = String(args.folder || "").trim();
+  const fileArg = String(args.file || "").trim();
+  const pathArg = String(args.path || "").trim();
+  if (fromUser?.folder && !fromUser.file) {
+    const modelFile = fileArg || (isDropboxFilePath(pathArg) ? pathArg.slice(pathArg.lastIndexOf("/") + 1) : "");
+    if (modelFile) return usable(joinDropbox(fromUser.folder, modelFile));
+    return fromUser;
+  }
+  if (folderArg && fileArg) return usable(joinDropbox(folderArg, fileArg));
+  if (pathArg.startsWith("/")) {
+    if (isDropboxFilePath(pathArg)) {
+      const slash = pathArg.lastIndexOf("/");
+      return usable(splitSuppliedPath(pathArg.slice(0, slash), pathArg.slice(slash + 1)));
+    }
+    return usable(joinDropbox(pathArg, ""));
+  }
+  if (folderArg) return usable(joinDropbox(folderArg, ""));
+  if (fileArg) return usable(joinDropbox("", fileArg));
+  return fromUser?.path ? fromUser : null;
 }
 
 export function dropboxToolRequest(path: string, userText = "") {

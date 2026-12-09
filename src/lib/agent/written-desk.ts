@@ -1,6 +1,6 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
-import { dropboxReadTarget, dropboxToolRequest } from "../dropbox-read.ts";
+import { dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
@@ -398,13 +398,15 @@ const TOOLS = [
     type: "function",
     function: {
       name: "read_service",
-      description: "Read one connected service: inbox, calendar, zoom, or dropbox. For dropbox, path is the folder or file to open. Use the path the user named, including one from earlier in the conversation. This does not send, book, or upload. The result includes the download status and any extracted text. Do not replace it with a claim that a listing omitted the file.",
+      description: "Read one connected service: inbox, calendar, zoom, or dropbox. For dropbox, pass folder and file separately. folder is only the directory. file is only the filename. Do not include words such as for, inside, only, or look in file. path is only an exact /folder/file.ext the user already wrote. This does not send, book, or upload. The result includes the download status and any extracted text. Do not replace it with a claim that a listing omitted the file.",
       parameters: {
         type: "object",
         additionalProperties: false,
         properties: {
           kind: { type: "string", description: "inbox, calendar, zoom, or dropbox" },
-          path: { type: "string", description: "Dropbox folder or file path, such as /Pilot Tests or /Pilot Tests/Name.docx. Omit for inbox, calendar, and zoom." },
+          folder: { type: "string", description: "Dropbox directory only, such as /Pilot Tests. Omit the filename." },
+          file: { type: "string", description: "Filename only, such as Notes.docx. Omit the folder and instruction words." },
+          path: { type: "string", description: "Exact /folder/file.ext only when the user supplied that full path. Otherwise omit." },
         },
         required: ["kind"],
       },
@@ -946,7 +948,7 @@ async function portraitFor(ports: WrittenPorts, kind: "card" | "newsletter" | "l
   return brand.photo;
 }
 
-export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview }> {
+export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview; arguments?: Record<string, unknown> }> {
   if (name === "get_current_draft") {
     return { text: draftText(await ports.getDraft()) };
   }
@@ -1179,8 +1181,16 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const kind = String(args.kind || "").trim().toLowerCase();
     if (!["inbox", "calendar", "zoom", "dropbox"].includes(kind)) return { text: "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent." };
     if (!ports.readService) return { text: "That service was not loaded. Nothing was guessed or sent." };
-    const path = String(args.path || "").trim();
-    return { text: await ports.readService(kind, dropboxToolRequest(kind === "dropbox" ? path : "", userText)) };
+    if (kind !== "dropbox") return { text: await ports.readService(kind, userText) };
+    const resolved = resolveDropboxToolArgs({
+      folder: String(args.folder || ""),
+      file: String(args.file || ""),
+      path: String(args.path || ""),
+    }, userText);
+    return {
+      text: await ports.readService(kind, dropboxToolRequest(resolved?.path || "", userText)),
+      arguments: { kind: "dropbox", folder: resolved?.folder || "", file: resolved?.file || "", path: resolved?.path || "" },
+    };
   }
   if (name === "list_useful_links") {
     if (!ports.listUsefulLinks) return { text: "Useful Links were not loaded. Nothing was invented." };
@@ -1235,7 +1245,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "A form result is the PDF or the direct file link. Do not stop on the HTML page that only lists the form. When the tool returns a Form file, ask whether to save it in Dropbox and which client folder. Do not upload it, and do not invent a folder.",
     "A yes that names a client folder is already filed by the application from the Form file in the conversation. Do not say Dropbox is disconnected unless that filing result says so, and do not ask the save question again after the advisor has answered it.",
     "A follow-up that names the form more narrowly, such as an individual change of ownership form, is still search_web. Keep the insurer from the conversation in that query.",
-    "A Dropbox file question uses read_service with kind dropbox. The tool result is the reply. Its main text is the readable document, with paragraphs and tables kept and Word markup left out. Do not add Commit, Path, Metadata, Download, or a folder listing to that text. Do not say the file was missing when that result contains its text.",
+    "A Dropbox file question uses read_service with kind dropbox. Pass folder and file as separate arguments. Do not put the folder or words such as for, inside, only, or look in file. An exact /folder/file.ext the user wrote may be path. The tool result is the reply. Its main text is the readable document, with paragraphs and tables kept and Word markup left out. Do not add Commit, Path, Metadata, Download, or a folder listing to that text. Do not say the file was missing when that result contains its text.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
@@ -1299,9 +1309,9 @@ export async function runWrittenDesk(input: {
   model?: string;
 }): Promise<WrittenResult> {
   const requestedModel = input.model || configuredModelId();
-  const namedDropbox = dropboxReadTarget(input.text, input.history || []);
-  if (namedDropbox && input.ports.readService) {
-    const text = await input.ports.readService("dropbox", dropboxToolRequest(namedDropbox, input.text));
+  const namedDropbox = dropboxReadLocation(input.text, input.history || []);
+  if (namedDropbox?.path && input.ports.readService) {
+    const text = await input.ports.readService("dropbox", dropboxToolRequest(namedDropbox.path, input.text));
     return {
       ok: true,
       keywordFallback: false,
@@ -1311,7 +1321,7 @@ export async function runWrittenDesk(input: {
       requestedModel,
       returnedModel: "",
       requestId: "",
-      tools: [{ name: "read_service", arguments: { kind: "dropbox", path: namedDropbox }, result: clip(text, 1200) }],
+      tools: [{ name: "read_service", arguments: { kind: "dropbox", folder: namedDropbox.folder, file: namedDropbox.file, path: namedDropbox.path }, result: clip(text, 1200) }],
       inputTokens: null,
       outputTokens: null,
     };
@@ -1541,7 +1551,7 @@ export async function runWrittenDesk(input: {
       try { args = JSON.parse(String(call.function?.arguments || "{}")) as Record<string, unknown>; } catch { args = {}; }
       let traceName = name;
       let traceArgs = args;
-      let done: { text: string; preview?: WrittenPreview };
+      let done: { text: string; preview?: WrittenPreview; arguments?: Record<string, unknown> };
       try {
         const lookupAgain = agreedPending && ["search_provider_forms", "search_web", "list_useful_links"].includes(name);
         if (lookupAgain) {
@@ -1568,6 +1578,7 @@ export async function runWrittenDesk(input: {
           traceArgs = { query: agreedPending };
         }
       }
+      if (done.arguments) traceArgs = done.arguments;
       if (done.preview) previews.push(done.preview);
       if (traceName === "search_web" || name === "search_web" || name === "search_provider_forms") searchBodies.push(done.text);
       tools.push({ name: traceName, arguments: traceArgs, result: clip(done.text, 1200) });
