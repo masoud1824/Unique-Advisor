@@ -1,5 +1,4 @@
 import { inflateRawSync } from "node:zlib";
-import { formatDeskDetails } from "./assistant-reply.ts";
 import { deskTraceLine } from "./desk-trace.ts";
 import { isPilot, pilotDropboxAllowed } from "./pilot-env.ts";
 
@@ -183,6 +182,16 @@ function fileTrace(input: { path: string; namespace: string; metadata: number; d
   ];
   if (input.detail) lines.push(`Detail: ${input.detail}`);
   return lines.join("\n");
+}
+
+const DESK_DETAILS_START = "[[ua-details]]";
+const DESK_DETAILS_END = "[[/ua-details]]";
+
+function formatDeskDetails(main: string, details: string) {
+  const body = String(main || "").trim();
+  const extra = String(details || "").trim();
+  if (!extra) return body;
+  return `${body}\n\n${DESK_DETAILS_START}\n${extra}\n${DESK_DETAILS_END}`;
 }
 
 export async function answerDropboxRead(token: string, request: string, fetchImpl: typeof fetch = fetch) {

@@ -1,7 +1,6 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { dropboxReadTarget, dropboxToolRequest } from "../dropbox-read.ts";
-import { DESK_DETAILS_END } from "../assistant-reply.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
@@ -1627,6 +1626,8 @@ export async function dispatchTypedAdvisor(input: {
     return { ...result, reply, legacyHandler: false as const, externalSideEffects: 0 as const };
   });
 }
+
+const DESK_DETAILS_END = "[[/ua-details]]";
 
 function attachDeskTrace(reply: string, line: string) {
   if (reply.includes(line)) return reply;

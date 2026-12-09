@@ -1,7 +1,7 @@
 import { spokenReply, splitDeskDetails } from "./assistant-reply.ts";
 import { spokenSummary } from "./assistant-operating.ts";
 import { namedPeople } from "./delivery-audience.ts";
-import { formSpeechLine } from "./form-lookup.ts";
+import { formSpeechLine } from "./form-speech.ts";
 
 const recentTurns = new Map<string, number>();
 const turnsInFlight = new Set<string>();
