@@ -25,6 +25,153 @@ function pathRootHeader(root: string) {
   return root ? { "Dropbox-API-Path-Root": JSON.stringify({ ".tag": "root", root }) } : {};
 }
 
+function bareFileName(raw: string) {
+  let name = raw.trim().replace(/[.,);]+$/g, "");
+  const lead = /^(?:please|read|open|show|get|download|display|quote|the|file|document|contents|of|in|from|dropbox|and|it)\s+/i;
+  while (lead.test(name)) name = name.replace(lead, "");
+  if (!/^[A-Za-z0-9][^/]{0,80}\.(?:docx|pdf|txt|csv)$/i.test(name)) return "";
+  return name;
+}
+
+export function requestedDropboxPaths(text: string) {
+  const prefix = isPilot() ? pilotFolder() : "";
+  const found: string[] = [];
+  const explicit = String(text || "").match(/\/[A-Za-z0-9][^\n"`]{0,180}?\.(?:docx|pdf|txt|csv)/gi) || [];
+  for (const raw of explicit) {
+    const path = raw.trim().replace(/[.,);]+$/g, "");
+    if (prefix && path !== prefix && !path.startsWith(`${prefix}/`)) continue;
+    if (!found.includes(path)) found.push(path);
+  }
+  if (found.length || !prefix) return found.slice(0, 3);
+  const names = String(text || "").match(/[A-Za-z0-9][^/\n"`]{0,80}?\.(?:docx|pdf|txt|csv)/gi) || [];
+  for (const raw of names) {
+    const name = bareFileName(raw);
+    if (!name) continue;
+    const path = `${prefix}/${name}`;
+    if (!found.includes(path)) found.push(path);
+  }
+  return found.slice(0, 3);
+}
+
+function servingCommit() {
+  return String(process.env.VERCEL_GIT_COMMIT_SHA || "local").slice(0, 12);
+}
+
+async function dropboxCall(fetchImpl: typeof fetch, token: string, root: string, url: string, body: unknown) {
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      ...pathRootHeader(root),
+    },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  return { status: response.status, text: text.replace(/[A-Za-z0-9_\-]{24,}/g, "[redacted]").slice(0, 180) };
+}
+
+/** Read one named file. A folder sample that omits it is not the result. */
+export async function readExactDropboxFile(token: string, path: string, fetchImpl: typeof fetch = fetch) {
+  const account = await accountRoots(token, fetchImpl);
+  const modes = [""];
+  if (account.root) modes.push(account.root);
+  let metadata = 0;
+  let download = 0;
+  let namespace = "default";
+  let detail = "";
+  for (const root of modes) {
+    namespace = root ? "root" : "default";
+    const meta = await dropboxCall(fetchImpl, token, root, META_URL, { path });
+    metadata = meta.status;
+    detail = meta.status === 200 ? "" : meta.text;
+    if (meta.status !== 200) continue;
+    const response = await fetchImpl(DOWNLOAD_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Dropbox-API-Arg": JSON.stringify({ path }),
+        ...pathRootHeader(root),
+      },
+    });
+    download = response.status;
+    if (!response.ok) {
+      detail = (await response.text()).replace(/[A-Za-z0-9_\-]{24,}/g, "[redacted]").slice(0, 180);
+      continue;
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > 1_500_000) {
+      traceRead({ path, namespace, metadata, download, readable: false });
+      return { ok: false as const, trace: fileTrace({ path, namespace, metadata, download, note: "The file is too large to read." }) };
+    }
+    const text = path.toLowerCase().endsWith(".docx") ? docxPlainText(bytes) : bytes.includes(0) ? "" : Buffer.from(bytes).toString("utf8");
+    if (!text) {
+      traceRead({ path, namespace, metadata, download, readable: false });
+      return { ok: false as const, trace: fileTrace({ path, namespace, metadata, download, note: "Dropbox returned the file, but it had no readable text." }) };
+    }
+    traceRead({ path, namespace, metadata, download, readable: true });
+    return { ok: true as const, text, trace: fileTrace({ path, namespace, metadata, download, text }) };
+  }
+  const same = !account.root || account.root === account.home;
+  traceRead({ path, namespace: same ? "default" : "default, then root", metadata, download, readable: false });
+  return {
+    ok: false as const,
+    trace: fileTrace({
+      path,
+      namespace: same ? "default" : "default, then root",
+      metadata,
+      download,
+      note: `Dropbox did not return this file.${detail ? ` ${detail}` : ""} This was a direct file lookup, not a folder list.`,
+    }),
+  };
+}
+
+function traceRead(input: { path: string; namespace: string; metadata: number; download: number; readable: boolean }) {
+  console.info(`[dropbox-read] commit=${servingCommit()} path=${input.path} namespace=${input.namespace} metadata=${input.metadata || "not-called"} download=${input.download || "not-called"} readable=${input.readable ? "yes" : "no"}`);
+}
+
+function fileTrace(input: { path: string; namespace: string; metadata: number; download: number; text?: string; note?: string }) {
+  return [
+    `Path: ${input.path}`,
+    "Lookup: direct file",
+    `Namespace: ${input.namespace}`,
+    `Metadata: ${input.metadata || "not-called"}`,
+    `Download: ${input.download || "not-called"}`,
+    input.text ? `Text:\n${input.text.trim()}` : input.note || "Dropbox did not return this file.",
+  ].join("\n");
+}
+
+export async function answerDropboxRead(token: string, request: string, fetchImpl: typeof fetch = fetch) {
+  const lines = ["Dropbox read", `Commit: ${servingCommit()}`, "Connected: yes"];
+  const paths = requestedDropboxPaths(request);
+  if (!paths.length) {
+    const folder = dropboxReadPath();
+    if (!folder) return `${lines.join("\n")}\nNo file path was named, and this host does not list the account root.\nNothing was uploaded.`;
+    const listed = await listDropboxPath(token, folder, fetchImpl);
+    lines.push(`Path: ${folder}`, `Lookup: complete folder list`, `Pages: ${listed.pages}`, `Namespace: ${listed.root && listed.root !== listed.home ? "root" : "default"}`);
+    if (!listed.ok) return `${lines.join("\n")}\n${listed.error}\nNothing was uploaded.`;
+    const names = listed.entries.map((item) => item.path);
+    lines.push(names.map((path) => `- ${path}`).join("\n") || "That folder is empty.");
+    for (const file of listed.entries.filter((item) => item.tag === "file" && item.name.toLowerCase().endsWith(".docx")).slice(0, 3)) {
+      const read = await readExactDropboxFile(token, file.path, fetchImpl);
+      lines.push(read.trace);
+    }
+    return `${lines.join("\n")}\nNothing was uploaded.`;
+  }
+  for (const path of paths) {
+    if (isPilot()) {
+      const allowed = pilotDropboxAllowed(path);
+      if (!allowed.ok) {
+        lines.push(allowed.error);
+        continue;
+      }
+    }
+    const read = await readExactDropboxFile(token, path, fetchImpl);
+    lines.push(read.trace);
+  }
+  return `${lines.join("\n")}\nNothing was uploaded.`;
+}
+
 async function accountRoots(token: string, fetchImpl: typeof fetch): Promise<AccountRoots> {
   try {
     const response = await fetchImpl(ACCOUNT_URL, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
@@ -69,7 +216,8 @@ export async function listDropboxPath(token: string, path: string, fetchImpl: ty
     if (!allowed.ok) return { ok: false as const, error: allowed.error, entries: [] as DropboxEntry[], pages: 0, root: "", home: "" };
   }
   const account = await accountRoots(token, fetchImpl);
-  let page = await dropboxJson(fetchImpl, token, account.root, LIST_URL, { path: folder, recursive: false, limit: 200 });
+  const root = account.root && account.root !== account.home ? account.root : "";
+  let page = await dropboxJson(fetchImpl, token, root, LIST_URL, { path: folder, recursive: false, limit: 200 });
   const entries: DropboxEntry[] = [];
   let pages = 0;
   for (let guard = 0; guard < 20; guard += 1) {
@@ -86,7 +234,7 @@ export async function listDropboxPath(token: string, path: string, fetchImpl: ty
     }
     if (!json.has_more) return { ok: true as const, entries, pages, root: account.root, home: account.home };
     if (!json.cursor) return { ok: false as const, error: `Dropbox did not finish listing ${folder || "the root"}. I did not treat the unfinished page as the whole folder.`, entries, pages, root: account.root, home: account.home };
-    page = await dropboxJson(fetchImpl, token, account.root, CONTINUE_URL, { cursor: json.cursor });
+    page = await dropboxJson(fetchImpl, token, root, CONTINUE_URL, { cursor: json.cursor });
   }
   return { ok: false as const, error: `Dropbox did not finish listing ${folder || "the root"}. I did not treat the unfinished pages as the whole folder.`, entries, pages, root: account.root, home: account.home };
 }
@@ -141,8 +289,59 @@ export async function findDropboxFolder(token: string, folderName: string, fetch
   return { ok: false as const, error: `Dropbox did not finish searching for ${folderName}. I did not call the folder missing.`, paths: found };
 }
 
-export function docxPlainText(bytes: Uint8Array) {
-  const data = Buffer.from(bytes);
+function xmlText(xml: string) {
+  const decoded = xml
+    .replace(/<w:p[ >]/g, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(#x[\da-fA-F]+|#\d+|[a-zA-Z]+);/g, (whole, entity: string) => {
+      if (entity === "amp") return "&";
+      if (entity === "lt") return "<";
+      if (entity === "gt") return ">";
+      if (entity === "quot") return "\"";
+      if (entity === "apos") return "'";
+      const code = entity.startsWith("#x") ? parseInt(entity.slice(2), 16) : entity.startsWith("#") ? parseInt(entity.slice(1), 10) : Number.NaN;
+      return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
+    });
+  return decoded.replace(/\n{2,}/g, "\n").trim();
+}
+
+function inflateEntry(method: number, stored: Buffer) {
+  try {
+    if (method === 0) return stored.toString("utf8");
+    if (method === 8) return inflateRawSync(stored).toString("utf8");
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function centralDocumentXml(data: Buffer) {
+  const eocd = data.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  if (eocd < 0 || eocd + 22 > data.length) return "";
+  const count = data.readUInt16LE(eocd + 10);
+  let offset = data.readUInt32LE(eocd + 16);
+  for (let index = 0; index < count && offset + 46 <= data.length; index += 1) {
+    if (data.readUInt32LE(offset) !== 0x02014b50) break;
+    const method = data.readUInt16LE(offset + 10);
+    const compressed = data.readUInt32LE(offset + 20);
+    const nameLength = data.readUInt16LE(offset + 28);
+    const extraLength = data.readUInt16LE(offset + 30);
+    const commentLength = data.readUInt16LE(offset + 32);
+    const localOffset = data.readUInt32LE(offset + 42);
+    const name = data.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+    if (name === "word/document.xml" && localOffset + 30 <= data.length && data.readUInt32LE(localOffset) === 0x04034b50) {
+      const localName = data.readUInt16LE(localOffset + 26);
+      const localExtra = data.readUInt16LE(localOffset + 28);
+      const start = localOffset + 30 + localName + localExtra;
+      const xml = inflateEntry(method, data.subarray(start, start + compressed));
+      if (xml.includes("<")) return xml;
+    }
+    offset += 46 + nameLength + extraLength + commentLength;
+  }
+  return "";
+}
+
+function localDocumentXml(data: Buffer) {
   let offset = 0;
   while (offset + 30 < data.length) {
     if (data.readUInt32LE(offset) !== 0x04034b50) break;
@@ -153,42 +352,44 @@ export function docxPlainText(bytes: Uint8Array) {
     const nameStart = offset + 30;
     const name = data.subarray(nameStart, nameStart + nameLength).toString("utf8");
     const start = nameStart + nameLength + extraLength;
-    const stored = data.subarray(start, start + compressed);
-    if (name === "word/document.xml") {
-      const xml = (method === 0 ? stored : method === 8 ? inflateRawSync(stored) : Buffer.alloc(0)).toString("utf8");
-      return xml
-        .replace(/<w:p[ >]/g, "\n")
-        .replace(/<[^>]+>/g, "")
-        .replace(/&/g, "&")
-        .replace(/</g, "<")
-        .replace(/>/g, ">")
-        .replace(/"/g, "\"")
-        .replace(/&#39;/g, "'")
-        .replace(/\n{2,}/g, "\n")
-        .trim();
+    if (name === "word/document.xml" && compressed > 0) {
+      const xml = inflateEntry(method, data.subarray(start, start + compressed));
+      if (xml.includes("<")) return xml;
     }
+    if (!compressed) break;
     offset = start + compressed;
   }
   return "";
 }
 
+export function docxPlainText(bytes: Uint8Array) {
+  const data = Buffer.from(bytes);
+  const xml = centralDocumentXml(data) || localDocumentXml(data);
+  return xml ? xmlText(xml) : "";
+}
+
 export async function downloadDropboxText(token: string, path: string, fetchImpl: typeof fetch = fetch) {
   const account = await accountRoots(token, fetchImpl);
-  const response = await fetchImpl(DOWNLOAD_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Dropbox-API-Arg": JSON.stringify({ path }),
-      ...pathRootHeader(account.root),
-    },
-  });
-  if (!response.ok) return { ok: false as const, error: `Dropbox did not return ${path}.` };
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > 1_500_000) return { ok: false as const, error: `${path} is too large to read.` };
-  if (path.toLowerCase().endsWith(".docx")) {
-    const text = docxPlainText(bytes);
-    return text ? { ok: true as const, text } : { ok: false as const, error: `${path} did not contain readable document text.` };
+  const modes = [""];
+  if (account.root && account.root !== account.home) modes.push(account.root);
+  for (const root of modes) {
+    const response = await fetchImpl(DOWNLOAD_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Dropbox-API-Arg": JSON.stringify({ path }),
+        ...pathRootHeader(root),
+      },
+    });
+    if (!response.ok) continue;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > 1_500_000) return { ok: false as const, error: `${path} is too large to read.` };
+    if (path.toLowerCase().endsWith(".docx")) {
+      const text = docxPlainText(bytes);
+      return text ? { ok: true as const, text } : { ok: false as const, error: `${path} did not contain readable document text.` };
+    }
+    if (bytes.includes(0)) return { ok: false as const, error: `${path} is not a text file.` };
+    return { ok: true as const, text: Buffer.from(bytes).toString("utf8") };
   }
-  if (bytes.includes(0)) return { ok: false as const, error: `${path} is not a text file.` };
-  return { ok: true as const, text: Buffer.from(bytes).toString("utf8") };
+  return { ok: false as const, error: `Dropbox did not return ${path}.` };
 }

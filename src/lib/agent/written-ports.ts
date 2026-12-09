@@ -334,7 +334,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
       return reportContactBirthdays({ query }, advisorId, when);
     },
-    async readService(kind) {
+    async readService(kind, request) {
       if (kind === "calendar") {
         try {
           const calendar = await readCalendars(advisorId);
@@ -346,7 +346,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           return `${message}\nNothing was booked.`;
         }
       }
-      if (kind === "inbox" || kind === "zoom" || kind === "dropbox") return readConnectedPreview(advisorId, kind);
+      if (kind === "inbox" || kind === "zoom" || kind === "dropbox") return readConnectedPreview(advisorId, kind, request || "");
       return "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent.";
     },
     async brand() {

@@ -1,5 +1,6 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
+import { requestedDropboxPaths } from "../dropbox-read.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
@@ -91,7 +92,7 @@ export type WrittenPorts = {
   listUsefulLinks?(): Promise<string>;
   searchWeb?(query: string): Promise<string>;
   fileForm?(folder: string, href: string): Promise<string>;
-  readService?(kind: string): Promise<string>;
+  readService?(kind: string, request?: string): Promise<string>;
   brand?(): Promise<AdvisorBrand>;
   getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
   recordPreview?(preview: WrittenPreview, payload: Record<string, unknown>): Promise<number>;
@@ -1174,7 +1175,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const kind = String(args.kind || "").trim().toLowerCase();
     if (!["inbox", "calendar", "zoom", "dropbox"].includes(kind)) return { text: "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent." };
     if (!ports.readService) return { text: "That service was not loaded. Nothing was guessed or sent." };
-    return { text: await ports.readService(kind) };
+    return { text: await ports.readService(kind, userText) };
   }
   if (name === "list_useful_links") {
     if (!ports.listUsefulLinks) return { text: "Useful Links were not loaded. Nothing was invented." };
@@ -1229,6 +1230,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "A form result is the PDF or the direct file link. Do not stop on the HTML page that only lists the form. When the tool returns a Form file, ask whether to save it in Dropbox and which client folder. Do not upload it, and do not invent a folder.",
     "A yes that names a client folder is already filed by the application from the Form file in the conversation. Do not say Dropbox is disconnected unless that filing result says so, and do not ask the save question again after the advisor has answered it.",
     "A follow-up that names the form more narrowly, such as an individual change of ownership form, is still search_web. Keep the insurer from the conversation in that query.",
+    "A Dropbox file question uses read_service with kind dropbox. Quote the Dropbox read block, including Commit, Path, Metadata, Download, and Text. Do not say the file was missing when that block contains its text.",
     "list_connections and read_service are the mailbox, calendar, Zoom, Dropbox, and other connected services. list_useful_links is the saved link library. search_web is for a public search. Quote only the Form file and Source page URLs the tool returns. Do not invent or rewrite a URL. A 403 means that page did not open. It does not mean the form is missing. A disconnected service stays disconnected.",
     "A calendar question uses list_calendar for saved appointments and read_service for the connected calendar. propose_meeting does not book. Leave an open draft as it is.",
     "draft_email writes a draft even when the mailbox is disconnected. It does not send.",
@@ -1292,6 +1294,24 @@ export async function runWrittenDesk(input: {
   model?: string;
 }): Promise<WrittenResult> {
   const requestedModel = input.model || configuredModelId();
+  const namedDropbox = requestedDropboxPaths(input.text);
+  const dropboxWrite = /\b(?:upload|save|delete|move|rename)\b/i.test(input.text);
+  if (namedDropbox.length && !dropboxWrite && input.ports.readService) {
+    const text = await input.ports.readService("dropbox", input.text);
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: text,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "read_service", arguments: { kind: "dropbox", path: namedDropbox[0] }, result: clip(text, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const held = writtenCardSendReply(input.text, input.history || []);
   if (held) {
     return {
