@@ -214,6 +214,11 @@ export default defineConfig(({ command, isPreview }) => ({
             // manifest + head-tag middleware). Nitro v3 defaults serverDir to
             // false, so removing this silently unwires /?install=1 on deploys.
             serverDir: "./server",
+            // Duration belongs on the one Nitro server function. A vercel.json
+            // functions glob does not match this output and fails the deploy.
+            vercel: {
+              functions: { maxDuration: 60 },
+            },
           }),
         ]
       : []),

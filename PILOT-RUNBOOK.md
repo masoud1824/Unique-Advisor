@@ -4,7 +4,9 @@ Staging is a different project and a different database. Leave staging on `UA_HO
 
 This file has no secrets. Do not paste database URLs, keys, or passwords into chat or into Git.
 
-The code is on `portability/vercel-neon`. A push does not create the pilot and does not migrate any database. `npm run build` does not migrate and does not seed.
+The pilot deploy branch is `pilot/deploy`. Do not deploy `portability/vercel-neon` to this project. That branch still has the staging `vercel.json`, including the function pattern that Vercel rejects and the quarter-hour cron. Pushing `pilot/deploy` does not redeploy staging.
+
+`vercel.json` on this branch has no `functions` glob and no cron. Nitro writes one server, `__server`, with `maxDuration` 60. A pattern such as `src/routes/api/**/*.ts` is not a Vercel function and fails the deploy. Jobs are not registered.
 
 ## Owner sign-in
 
