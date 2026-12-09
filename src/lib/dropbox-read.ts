@@ -1,4 +1,5 @@
 import { inflateRawSync } from "node:zlib";
+import { deskTraceLine } from "./desk-trace.ts";
 import { isPilot, pilotDropboxAllowed } from "./pilot-env.ts";
 
 const ACCOUNT_URL = "https://api.dropboxapi.com/2/users/get_current_account";
@@ -51,6 +52,46 @@ export function requestedDropboxPaths(text: string) {
     if (!found.includes(path)) found.push(path);
   }
   return found.slice(0, 3);
+}
+
+export function isDropboxFilePath(path: string) {
+  return /\.(?:docx|pdf|txt|csv)$/i.test(path);
+}
+
+/** A file path, or the pilot folder when that is what was asked for. Not one filename. */
+export function requestedDropboxTargets(text: string) {
+  const files = requestedDropboxPaths(text);
+  if (files.length) return files;
+  const prefix = pilotFolder();
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`(?:^|\\s|\\n)${escaped}(?=$|[\\s.,);\\n])`, "i").test(`\n${String(text || "")}`)) return [prefix];
+  if (isPilot() && /\bdropbox\b/i.test(text) && /\b(?:files?|folders?|list|show|open|read|what|inside|contents)\b/i.test(text)) return [prefix];
+  return [];
+}
+
+/** Latest authorized path. A newsletter request is not a Dropbox read, even if an older turn named a file. */
+export function dropboxReadTarget(text: string, history: Array<{ role?: string; content?: string }> = []) {
+  if (/\b(?:upload|save|delete|move|rename)\b/i.test(text) && !/\b(?:read|open|show|download)\b/i.test(text)) return "";
+  if (/\b(?:newsletters?|e-?letters?|greeting cards?|campaigns?)\b/i.test(text) && !/\bdropbox\b/i.test(text)) return "";
+  const direct = requestedDropboxTargets(text);
+  if (direct[0]) return direct[0];
+  if (!/\b(?:dropbox|that file|the file|the folder|try again|read it|open it|same file)\b/i.test(text)) return "";
+  for (const turn of [...history].reverse()) {
+    const found = requestedDropboxTargets(String(turn.content || ""));
+    if (found[0]) return found[0];
+  }
+  if (isPilot() && /\bdropbox\b/i.test(text)) return pilotFolder();
+  return "";
+}
+
+export function dropboxToolRequest(path: string, userText = "") {
+  const clean = String(path || "").trim();
+  return clean.startsWith("/") ? `path:${clean}\n${userText || ""}` : String(userText || "");
+}
+
+export function explicitDropboxPath(request: string) {
+  const match = String(request || "").match(/^path:(\/[^\n]{0,300})/);
+  return match ? match[1].trim().replace(/[.,);]+$/g, "") : "";
 }
 
 function servingCommit() {
@@ -127,7 +168,7 @@ export async function readExactDropboxFile(token: string, path: string, fetchImp
 }
 
 function traceRead(input: { path: string; namespace: string; metadata: number; download: number; readable: boolean }) {
-  console.info(`[dropbox-read] commit=${servingCommit()} path=${input.path} namespace=${input.namespace} metadata=${input.metadata || "not-called"} download=${input.download || "not-called"} readable=${input.readable ? "yes" : "no"}`);
+  console.info(`[dropbox-read] ${deskTraceLine()} path=${input.path} namespace=${input.namespace} metadata=${input.metadata || "not-called"} download=${input.download || "not-called"} readable=${input.readable ? "yes" : "no"}`);
 }
 
 function fileTrace(input: { path: string; namespace: string; metadata: number; download: number; text?: string; note?: string }) {
@@ -143,31 +184,37 @@ function fileTrace(input: { path: string; namespace: string; metadata: number; d
 
 export async function answerDropboxRead(token: string, request: string, fetchImpl: typeof fetch = fetch) {
   const lines = ["Dropbox read", `Commit: ${servingCommit()}`, "Connected: yes"];
-  const paths = requestedDropboxPaths(request);
-  if (!paths.length) {
-    const folder = dropboxReadPath();
-    if (!folder) return `${lines.join("\n")}\nNo file path was named, and this host does not list the account root.\nNothing was uploaded.`;
-    const listed = await listDropboxPath(token, folder, fetchImpl);
-    lines.push(`Path: ${folder}`, `Lookup: complete folder list`, `Pages: ${listed.pages}`, `Namespace: ${listed.root && listed.root !== listed.home ? "root" : "default"}`);
-    if (!listed.ok) return `${lines.join("\n")}\n${listed.error}\nNothing was uploaded.`;
-    const names = listed.entries.map((item) => item.path);
-    lines.push(names.map((path) => `- ${path}`).join("\n") || "That folder is empty.");
-    for (const file of listed.entries.filter((item) => item.tag === "file" && item.name.toLowerCase().endsWith(".docx")).slice(0, 3)) {
-      const read = await readExactDropboxFile(token, file.path, fetchImpl);
-      lines.push(read.trace);
-    }
-    return `${lines.join("\n")}\nNothing was uploaded.`;
+  const given = explicitDropboxPath(request);
+  const targets = given ? [given] : requestedDropboxTargets(request);
+  if (!targets.length) {
+    return `${lines.join("\n")}\nNo folder or file path was given. The account root was not listed.\nNothing was uploaded.`;
   }
-  for (const path of paths) {
+  for (const path of targets) {
     if (isPilot()) {
       const allowed = pilotDropboxAllowed(path);
       if (!allowed.ok) {
-        lines.push(allowed.error);
+        lines.push(`Path: ${path}`, allowed.error);
         continue;
       }
     }
-    const read = await readExactDropboxFile(token, path, fetchImpl);
-    lines.push(read.trace);
+    if (isDropboxFilePath(path)) {
+      const read = await readExactDropboxFile(token, path, fetchImpl);
+      lines.push(read.trace);
+      continue;
+    }
+    const listed = await listDropboxPath(token, path, fetchImpl);
+    lines.push(`Path: ${path}`, "Lookup: complete folder list", `Pages: ${listed.pages}`, `Namespace: ${listed.root && listed.root !== listed.home ? "root" : "default"}`);
+    if (!listed.ok) {
+      lines.push(listed.error);
+      continue;
+    }
+    lines.push(listed.entries.map((item) => item.path).map((item) => `- ${item}`).join("\n") || "That folder is empty.");
+    const files = listed.entries.filter((item) => item.tag === "file" && isDropboxFilePath(item.path));
+    for (const file of files.slice(0, 5)) {
+      const read = await readExactDropboxFile(token, file.path, fetchImpl);
+      lines.push(read.trace);
+    }
+    if (files.length > 5) lines.push(`${files.length - 5} more files were listed and not downloaded.`);
   }
   return `${lines.join("\n")}\nNothing was uploaded.`;
 }

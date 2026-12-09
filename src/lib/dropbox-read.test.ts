@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { describe, it } from "node:test";
 import { answerDropboxRead, docxPlainText, downloadDropboxText, findDropboxFolder, listDropboxPath } from "./dropbox-read.ts";
-import { runWrittenDesk } from "./agent/written-desk.ts";
+import { dispatchTypedAdvisor, executeWrittenTool, runWrittenDesk } from "./agent/written-desk.ts";
 
 const SENTENCE = "Unique Advisor connection test. Fictional client: Avery Sample.";
 
@@ -223,6 +223,211 @@ describe("pilot Dropbox read", () => {
       else process.env.UA_HOST_ENV = previousHost;
       if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
       else process.env.UA_RELEASE_ENV = previousRelease;
+    }
+  });
+
+  it("reads another authorized file, reports a failed download, and does not let the model invent a listing", async () => {
+    const previousHost = process.env.UA_HOST_ENV;
+    const previousRelease = process.env.UA_RELEASE_ENV;
+    const previousAi = process.env.UA_AI_ENABLED;
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    process.env.UA_AI_ENABLED = "1";
+    const OTHER = "Other authorized file.";
+    let modelCalls = 0;
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const address = String(url);
+      if (address.includes("/chat/completions")) {
+        modelCalls += 1;
+        return new Response(JSON.stringify({
+          id: "req-dropbox",
+          model: "grok-4.7",
+          choices: [{ message: { content: "", tool_calls: [{ id: "call-1", type: "function", function: { name: "read_service", arguments: JSON.stringify({ kind: "dropbox", path: "/Pilot Tests/Other Notes.docx" }) } }] } }],
+        }));
+      }
+      if (address.endsWith("/users/get_current_account")) {
+        return new Response(JSON.stringify({ root_info: { root_namespace_id: "6470174800", home_namespace_id: "6470174800" } }));
+      }
+      if (address.endsWith("/files/get_metadata")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        assert.equal(body.path, "/Pilot Tests/Other Notes.docx");
+        return new Response(JSON.stringify({ ".tag": "file", name: "Other Notes.docx", path_display: body.path }));
+      }
+      if (address.endsWith("/files/download")) return new Response(docx(OTHER));
+      return new Response("no", { status: 500 });
+    }) as typeof fetch;
+    try {
+      const result = await runWrittenDesk({
+        text: "Check the connected service.",
+        ports: {
+          readService: async (_kind: string, request?: string) => answerDropboxRead("token", request || "", fetchImpl),
+          designs: [],
+          getDraft: async () => null,
+          saveDraft: async () => ({ id: 1, kind: "newsletter", summary: "", preview: "" }),
+          listCards: async () => [],
+          listContacts: async () => [],
+          previewCard: async () => ({ ok: false as const, error: "no" }),
+          searchForms: async () => "",
+          listAppointments: async () => [],
+        } as never,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl,
+      });
+      assert.equal(modelCalls, 1);
+      assert.equal(result.calledModel, true);
+      assert.match(result.reply, /Metadata: 200/);
+      assert.match(result.reply, /Download: 200/);
+      assert.match(result.reply, /Other authorized file/);
+      assert.doesNotMatch(result.reply, /listing does not include/);
+      const failed = await answerDropboxRead("token", "path:/Pilot Tests/Missing.docx", (async (url: string) => {
+        const address = String(url);
+        if (address.endsWith("/users/get_current_account")) return new Response(JSON.stringify({ root_info: { root_namespace_id: "6470174800", home_namespace_id: "6470174800" } }));
+        if (address.endsWith("/files/get_metadata")) return new Response(JSON.stringify({ error_summary: "path/not_found/" }), { status: 409 });
+        if (address.endsWith("/files/download")) return new Response("missing", { status: 409 });
+        return new Response("no", { status: 500 });
+      }) as typeof fetch);
+      assert.match(failed, /Metadata: 409/);
+      assert.match(failed, /direct file lookup/);
+      assert.doesNotMatch(failed, /listing does not include/);
+    } finally {
+      if (previousHost === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previousHost;
+      if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previousRelease;
+      if (previousAi === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previousAi;
+    }
+  });
+
+  it("lists only the named folder and keeps a failed document download in the result", async () => {
+    const previousHost = process.env.UA_HOST_ENV;
+    const previousRelease = process.env.UA_RELEASE_ENV;
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    const paths: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const address = String(url);
+      if (address.endsWith("/users/get_current_account")) {
+        return new Response(JSON.stringify({ root_info: { root_namespace_id: "6470174800", home_namespace_id: "6470174800" } }));
+      }
+      if (address.endsWith("/files/list_folder")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        paths.push(body.path);
+        assert.notEqual(body.path, "");
+        return new Response(JSON.stringify({
+          entries: [
+            { ".tag": "file", name: "Other Notes.docx", path_display: "/Pilot Tests/Other Notes.docx" },
+            { ".tag": "file", name: "Broken.docx", path_display: "/Pilot Tests/Broken.docx" },
+          ],
+          has_more: false,
+        }));
+      }
+      if (address.endsWith("/files/get_metadata")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        return new Response(JSON.stringify({ ".tag": "file", path_display: body.path }));
+      }
+      if (address.endsWith("/files/download")) {
+        const arg = JSON.parse(String((init?.headers as Record<string, string>)["Dropbox-API-Arg"]));
+        if (arg.path.endsWith("Broken.docx")) return new Response("no", { status: 409 });
+        return new Response(docx("Other authorized file."));
+      }
+      return new Response("no", { status: 500 });
+    }) as typeof fetch;
+    try {
+      const result = await executeWrittenTool({
+        readService: async (_kind: string, request?: string) => answerDropboxRead("token", request || "", fetchImpl),
+      } as never, "read_service", { kind: "dropbox", path: "/Pilot Tests" }, "Show the Pilot Tests folder.");
+      assert.deepEqual(paths, ["/Pilot Tests"]);
+      assert.match(result.text, /Other Notes.docx/);
+      assert.match(result.text, /Broken.docx/);
+      assert.match(result.text, /Other authorized file/);
+      assert.match(result.text, /Download: 409/);
+      const refused = await answerDropboxRead("token", "path:/Clients/secret.docx", (async () => {
+        throw new Error("outside the prefix must not be requested");
+      }) as typeof fetch);
+      assert.match(refused, /\/Pilot Tests/);
+      assert.doesNotMatch(refused, /secret\.docx: /);
+    } finally {
+      if (previousHost === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previousHost;
+      if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previousRelease;
+    }
+  });
+
+  it("follows a later request for the same file and stamps the deployed host on the desk reply", async () => {
+    const previousHost = process.env.UA_HOST_ENV;
+    const previousRelease = process.env.UA_RELEASE_ENV;
+    const previousSha = process.env.VERCEL_GIT_COMMIT_SHA;
+    const previousEnv = process.env.VERCEL_ENV;
+    const previousUrl = process.env.VERCEL_URL;
+    const previousAi = process.env.UA_AI_ENABLED;
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    process.env.UA_AI_ENABLED = "1";
+    process.env.VERCEL_GIT_COMMIT_SHA = "abc123def456789";
+    process.env.VERCEL_ENV = "production";
+    process.env.VERCEL_URL = "unique-advisor-pilot-unique-advisor.vercel.app";
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const address = String(url);
+      if (address.endsWith("/users/get_current_account")) {
+        return new Response(JSON.stringify({ root_info: { root_namespace_id: "6470174800", home_namespace_id: "6470174800" } }));
+      }
+      if (address.endsWith("/files/get_metadata")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        assert.equal(body.path, "/Pilot Tests/Other Notes.docx");
+        return new Response(JSON.stringify({ ".tag": "file", path_display: body.path }));
+      }
+      if (address.endsWith("/files/download")) return new Response(docx("Other authorized file."));
+      if (address.endsWith("/files/list_folder")) return new Response(JSON.stringify({ entries: [], has_more: false }));
+      return new Response("no", { status: 500 });
+    }) as typeof fetch;
+    try {
+      const result = await dispatchTypedAdvisor({
+        text: "try again",
+        history: [{ role: "user", content: "Open /Pilot Tests/Other Notes.docx" }],
+        ports: {
+          readService: async (_kind: string, request?: string) => answerDropboxRead("token", request || "", fetchImpl),
+        } as never,
+      });
+      assert.equal(result.calledModel, false);
+      assert.match(result.reply, /Other authorized file/);
+      assert.match(result.reply, /Ref abc123def456 [0-9a-f]{8} env=production host=unique-advisor-pilot-unique-advisor\.vercel\.app handler=dispatchTypedAdvisor/);
+      const newsletter = await runWrittenDesk({
+        text: "What is on the calendar tomorrow?",
+        history: [{ role: "user", content: "Open /Pilot Tests/Other Notes.docx" }],
+        ports: {
+          readService: async () => { throw new Error("newsletter must not read Dropbox"); },
+          designs: [],
+          getDraft: async () => null,
+          saveDraft: async () => ({ id: 1, kind: "newsletter", summary: "", preview: "" }),
+          listCards: async () => [],
+          listContacts: async () => [],
+          previewCard: async () => ({ ok: false as const, error: "no" }),
+          searchForms: async () => "",
+          listAppointments: async () => [],
+        } as never,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: (async () => new Response(JSON.stringify({ id: "n1", model: "grok-4.7", choices: [{ message: { content: "No calendar was loaded for tomorrow. Nothing was booked." } }] }))) as typeof fetch,
+      });
+      assert.equal(newsletter.calledModel, true);
+      assert.match(newsletter.reply, /calendar/i);
+      assert.doesNotMatch(newsletter.reply, /Other authorized file/);
+    } finally {
+      if (previousHost === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previousHost;
+      if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previousRelease;
+      if (previousSha === undefined) delete process.env.VERCEL_GIT_COMMIT_SHA;
+      else process.env.VERCEL_GIT_COMMIT_SHA = previousSha;
+      if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousEnv;
+      if (previousUrl === undefined) delete process.env.VERCEL_URL;
+      else process.env.VERCEL_URL = previousUrl;
+      if (previousAi === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previousAi;
     }
   });
 });

@@ -4784,6 +4784,8 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
         });
       }
       handled = written.calledModel ? "grok" : "model-unavailable";
+      const ref = written.reply.split("\n").find((line) => line.startsWith("Ref ")) || "ref=missing";
+      console.info(`[desk] ${ref} handler=askAssistant calledModel=${written.calledModel}`);
       const sent = await replyWith(gate.row.id, chatId, written.reply, onDelta, written.actions);
       return { ...sent, requestedModel: written.requestedModel, returnedModel: written.returnedModel, calledModel: written.calledModel };
     }

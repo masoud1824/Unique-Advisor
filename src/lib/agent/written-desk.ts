@@ -1,6 +1,7 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
-import { requestedDropboxPaths } from "../dropbox-read.ts";
+import { dropboxReadTarget, dropboxToolRequest } from "../dropbox-read.ts";
+import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
   asksNewsletterDesigns,
@@ -397,11 +398,14 @@ const TOOLS = [
     type: "function",
     function: {
       name: "read_service",
-      description: "Read one connected service: inbox, calendar, zoom, or dropbox. This does not send, book, or upload. If it is not connected, say so.",
+      description: "Read one connected service: inbox, calendar, zoom, or dropbox. For dropbox, path is the folder or file to open. Use the path the user named, including one from earlier in the conversation. This does not send, book, or upload. The result includes the download status and any extracted text. Do not replace it with a claim that a listing omitted the file.",
       parameters: {
         type: "object",
         additionalProperties: false,
-        properties: { kind: { type: "string", description: "inbox, calendar, zoom, or dropbox" } },
+        properties: {
+          kind: { type: "string", description: "inbox, calendar, zoom, or dropbox" },
+          path: { type: "string", description: "Dropbox folder or file path, such as /Pilot Tests or /Pilot Tests/Name.docx. Omit for inbox, calendar, and zoom." },
+        },
         required: ["kind"],
       },
     },
@@ -1175,7 +1179,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const kind = String(args.kind || "").trim().toLowerCase();
     if (!["inbox", "calendar", "zoom", "dropbox"].includes(kind)) return { text: "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent." };
     if (!ports.readService) return { text: "That service was not loaded. Nothing was guessed or sent." };
-    return { text: await ports.readService(kind, userText) };
+    const path = String(args.path || "").trim();
+    return { text: await ports.readService(kind, dropboxToolRequest(kind === "dropbox" ? path : "", userText)) };
   }
   if (name === "list_useful_links") {
     if (!ports.listUsefulLinks) return { text: "Useful Links were not loaded. Nothing was invented." };
@@ -1216,7 +1221,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
   return [
     "You are the written assistant for one signed-in advisor.",
     "The conversation, the open draft, and the tools are your context. You decide whether this is an edit, a new draft, a search, or a schedule. Do not let one word choose the workflow.",
-    "You decide the action from the conversation and the tools. Do not guess a missing template, contact, link, file, or appointment. If a tool does not return it, say it was not returned. Do not switch the advisor to a different library.",
+    "You decide the action from the conversation and the tools. Do not guess a missing template, contact, link, or appointment. If a tool does not return it, say it was not returned. Do not say a Dropbox file was missing unless the Dropbox tool result says the download failed. Do not switch the advisor to a different library.",
     "Newsletter designs, greeting cards, e-letter templates, and drip campaigns are four different libraries. Never say a library is missing when it is listed below. Never offer a greeting card when the advisor asked for a letter template.",
     "Creating or sending a card, newsletter, letter, or drip campaign means showing it on that library's template. Use preview_card, save_newsletter, save_letter or apply_eletter_template, or preview_campaign. Do not answer with an unformatted note. Do not invent a template name or a card message.",
     "A letter uses save_letter, which places it on an e-letter template. Putting that letter on another template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
@@ -1294,10 +1299,9 @@ export async function runWrittenDesk(input: {
   model?: string;
 }): Promise<WrittenResult> {
   const requestedModel = input.model || configuredModelId();
-  const namedDropbox = requestedDropboxPaths(input.text);
-  const dropboxWrite = /\b(?:upload|save|delete|move|rename)\b/i.test(input.text);
-  if (namedDropbox.length && !dropboxWrite && input.ports.readService) {
-    const text = await input.ports.readService("dropbox", input.text);
+  const namedDropbox = dropboxReadTarget(input.text, input.history || []);
+  if (namedDropbox && input.ports.readService) {
+    const text = await input.ports.readService("dropbox", dropboxToolRequest(namedDropbox, input.text));
     return {
       ok: true,
       keywordFallback: false,
@@ -1307,7 +1311,7 @@ export async function runWrittenDesk(input: {
       requestedModel,
       returnedModel: "",
       requestId: "",
-      tools: [{ name: "read_service", arguments: { kind: "dropbox", path: namedDropbox[0] }, result: clip(text, 1200) }],
+      tools: [{ name: "read_service", arguments: { kind: "dropbox", path: namedDropbox }, result: clip(text, 1200) }],
       inputTokens: null,
       outputTokens: null,
     };
@@ -1530,6 +1534,7 @@ export async function runWrittenDesk(input: {
       };
     }
     messages.push({ role: "assistant", content: message.content || "", tool_calls: calls });
+    let dropboxReply = "";
     for (const call of calls) {
       const name = String(call.function?.name || "");
       let args: Record<string, unknown> = {};
@@ -1567,6 +1572,22 @@ export async function runWrittenDesk(input: {
       if (traceName === "search_web" || name === "search_web" || name === "search_provider_forms") searchBodies.push(done.text);
       tools.push({ name: traceName, arguments: traceArgs, result: clip(done.text, 1200) });
       messages.push({ role: "tool", tool_call_id: String(call.id || name), content: done.text.slice(0, 4000) });
+      if (traceName === "read_service" && String(traceArgs.kind || "").toLowerCase() === "dropbox") dropboxReply = done.text;
+    }
+    if (dropboxReply) {
+      return {
+        ok: true,
+        keywordFallback: false,
+        reply: dropboxReply,
+        actions: previews,
+        calledModel: true,
+        requestedModel,
+        returnedModel,
+        requestId: requestIds.join(","),
+        tools,
+        inputTokens,
+        outputTokens,
+      };
     }
   }
   await ensureAuthorizedSearch();
@@ -1597,6 +1618,11 @@ export async function dispatchTypedAdvisor(input: {
   apiKey?: string;
   model?: string;
 }) {
-  const result = await runWrittenDesk(input);
-  return { ...result, legacyHandler: false as const, externalSideEffects: 0 as const };
+  return runWithDeskTrace(async () => {
+    const result = await runWrittenDesk(input);
+    const line = deskTraceLine();
+    const reply = result.reply.includes(line) ? result.reply : `${result.reply}\n\n${line}`;
+    console.info(`[desk] ${line} calledModel=${result.calledModel} tools=${result.tools.map((item) => item.name).join(",") || "none"}`);
+    return { ...result, reply, legacyHandler: false as const, externalSideEffects: 0 as const };
+  });
 }
