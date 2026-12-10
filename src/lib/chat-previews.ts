@@ -19,7 +19,7 @@ type Sql = {
 export function previewCanSend(action: { status?: string; kind?: string; canSend?: boolean }) {
   if (action.canSend === false) return false;
   const kind = String(action.kind || "");
-  if (kind.endsWith("-preview")) return false;
+  if (kind === "email-draft" || kind.endsWith("-preview")) return false;
   const status = String(action.status || "pending");
   return status === "pending";
 }
@@ -30,7 +30,7 @@ export function previewTitle(kind: string) {
   if (kind === "newsletter" || kind === "newsletter-preview") return "Newsletter preview";
   if (kind === "campaign" || kind === "campaign-preview") return "Campaign preview";
   if (kind === "signature") return "Signature preview";
-  if (kind === "email-reply-preview") return "Reply draft";
+  if (kind === "email-reply-preview" || kind === "email-draft") return "Reply draft";
   return "Waiting for approval";
 }
 

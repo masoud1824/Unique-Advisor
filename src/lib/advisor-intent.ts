@@ -702,9 +702,56 @@ export function cardConfirmLine(title: string, name: string) {
   return `Just to confirm: send the ${title} e-card to ${name}?`;
 }
 
+const ADVISOR_QUESTION = /(?:^|\n)\s*(?:e-?card:|appointment:)?\s*(?:did you mean\b|which \w|shall i\b|should i\b|do you want\b|just to confirm:|send now\?|what day and time|what time should|press approve|form file:\s*https:)/i;
+
+/** A question the desk is asking the advisor. A question inside an email is not one of these. */
+export function advisorPrompt(text: string) {
+  return ADVISOR_QUESTION.test(String(text || ""));
+}
+
+export function replyLooksLikeDraft(text: string) {
+  const body = String(text || "");
+  return /(?:^|\n)\s*(?:subject|to):/i.test(body)
+    || /\b(?:revised reply draft|reply draft|email draft|revised draft|welcome email draft)\b/i.test(body);
+}
+
+/** A question mark inside the draft stays in the draft. It does not ask the advisor to approve. */
+export function draftContentQuestion(part: string, full = "") {
+  if (!/\?/.test(part) || advisorPrompt(part)) return false;
+  return replyLooksLikeDraft(full || part);
+}
+
 export function assistantQuestions(text: string) {
-  const blocks = String(text || "").split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
-  return blocks.map((part) => ({ text: part, asks: /\?/.test(part) }));
+  const source = String(text || "");
+  const blocks = source.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
+  return blocks.map((part) => ({ text: part, asks: /\?/.test(part) && !draftContentQuestion(part, source) }));
+}
+
+export function draftOnlyTurn(text: string) {
+  const tidy = String(text || "");
+  if (/\b(?:draft only|full revised draft only|show the full revised draft)\b/i.test(tidy)) return true;
+  return /\b(?:do not|don't|never)\b[^.]{0,120}\b(?:send|book|calendar|schedul)\b/i.test(tidy);
+}
+
+export function leavesCalendarAlone(text: string) {
+  return /\b(?:do not|don't|never)\b[^.]{0,80}\bcalendar\b/i.test(String(text || ""));
+}
+
+/** A follow-up that edits the reply already on screen, not a new inbox search. */
+export function revisesOpenReply(text: string) {
+  const tidy = String(text || "");
+  if (!/\b(?:reply|draft|email)\b/i.test(tidy)) return false;
+  return /\b(?:revis|rewrit|reword|edit|change|update|shorten|sign)\b/i.test(tidy);
+}
+
+/** Yes or No after a draft is not approval, unless the desk itself asked for a decision. */
+export function bareDraftChoice(userText: string, lastAssistant: string) {
+  const tidy = String(userText || "").trim();
+  if (!/^(?:please\s+)?(?:yes|yeah|yep|yup|no|nope|nah)\b[.!]?$/i.test(tidy)) return "";
+  if (/send now\?/i.test(lastAssistant)) return "";
+  if (assistantQuestions(lastAssistant).some((item) => item.asks && advisorPrompt(item.text))) return "";
+  if (!replyLooksLikeDraft(lastAssistant)) return "";
+  return "That question stays in the draft. It is not an approval. Nothing was sent or booked.";
 }
 
 export function questionKey(text: string) {
@@ -724,7 +771,7 @@ export function questionAnswer(question: string, choice: string) {
   const lower = typed.toLowerCase();
   if (!typed) return "";
   if (lower !== "yes" && lower !== "no") return typed;
-  const booking = /\b(?:shall i book|zoom meeting|appointment)\b/i.test(question);
+  const booking = /\bshall i book\b/i.test(question) || (/\bjust to confirm:/i.test(question) && /\b(?:zoom meeting|appointment)\b/i.test(question));
   const card = question.match(/\bthe\s+(.+?)\s+cards?\b/i)?.[1]?.replace(/^did you mean\s+/i, "").trim() || "";
   if (lower === "no") {
     if (booking && !card) return "No, do not book that appointment.";

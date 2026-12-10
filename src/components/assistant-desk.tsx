@@ -3,7 +3,7 @@ import { approveAssistantAction, approveAssistantDraft, askAssistant, deleteAssi
 import { assistantPieces, splitDeskDetails } from "@/lib/assistant-reply";
 import { BROWSER_VOICE_FALLBACK, isEcho, playStoredReply, playableReplyLine, prepareDeskCommand, preferredBrowserVoice, repeatsRequest, shouldBargeIn, shouldCaptureSpeech, spokenBrief, transcriptHold, voiceAudible, type ClipPlay } from "@/lib/voice-desk";
 import { applyChosenName, isHearingCheck, resolveSpokenContact, spokenNameOptions, type SpokenMatch } from "@/lib/contact-match";
-import { assistantQuestions, isOnboardingDemo, openQuestions, questionAnswer, questionKey, showUnclearChoice } from "@/lib/advisor-intent";
+import { assistantQuestions, advisorPrompt, isOnboardingDemo, openQuestions, questionAnswer, questionKey, showUnclearChoice } from "@/lib/advisor-intent";
 import { shouldReplacePreview } from "@/lib/delivery-audience";
 import { refersToAppointment } from "@/lib/calendar-span";
 import { decideTranscript, micFailureMessage, microphoneTestReport, publicTranscriptionError, soundsLikeNoise, transcriptEchoesPrompt, transcriptionPrompt } from "@/lib/transcript-guard";
@@ -1047,7 +1047,7 @@ function AssistantAnswer({ text, answered, busy, onAnswer }: { text: string; ans
           <AssistantText text={item.text} />
           {item.open && /Form file:\s*https:\/\//i.test(item.text) ? (
             <FormFolderChoices busy={busy} onAnswer={(line) => onAnswer(line, item.text)} />
-          ) : item.open && !/send now\?/i.test(item.text) && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => onAnswer(line, item.text)} />}
+          ) : item.open && advisorPrompt(item.text) && !/send now\?/i.test(item.text) && <QuestionChoices question={item.text} busy={busy} onAnswer={(line) => onAnswer(line, item.text)} />}
         </div>
       ))}
       <DeskDiagnostics text={parts.details} />
@@ -1707,36 +1707,6 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     void askRef.current(line, { voice: true });
   }
 
-  async function speakScript(script: string) {
-    const line = script.replace(/\s+/g, " ").trim();
-    if (!line) return;
-    const minePlay = ++playbackToken.current;
-    invalidatePlayback();
-    dropAudio = false;
-    const owner = playbackGeneration;
-    setPlaybackNote("");
-    const markStarted = () => {
-      if (minePlay !== playbackToken.current || owner !== playbackGeneration) return;
-      setPlayingReply(true);
-      setPlaybackNote("");
-    };
-    const outcome = await playStoredReply({
-      line,
-      speakServer: async (text) => {
-        if (owner !== playbackGeneration) return { started: false, dropped: true, blocked: false };
-        const audio = await speakAssistant({ data: { slug: desk.slug, code, text } }).catch(() => ({ ok: false as const, error: "" }));
-        if (minePlay !== playbackToken.current || owner !== playbackGeneration) return { started: false, dropped: true, blocked: false };
-        if (audio && "audio" in audio && audio.ok && audio.audio) return playVoiceClip(audio.audio, audio.mime || "audio/mpeg", markStarted, owner);
-        return { started: false, dropped: false, blocked: true };
-      },
-      speakBrowser: (text) => owner === playbackGeneration ? speakInBrowser(text, markStarted, owner) : Promise.resolve({ started: false, dropped: true, blocked: false }),
-    });
-    if (minePlay === playbackToken.current) {
-      setPlayingReply(false);
-      if (!outcome.spoke) setPlaybackNote(outcome.note);
-    }
-  }
-
   async function ask(spoken?: string, options?: { confirmed?: boolean; voice?: boolean }) {
     primeAdvisorAudio();
     const fromVoice = options?.voice === true;
@@ -1798,8 +1768,6 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       const speakTyped = (line: string) => {
         if (fromVoice) return;
         showReply(line);
-        const script = playableReplyLine(line, content);
-        if (script) void speakScript(script);
       };
       const offerSpeech = async (line: string) => {
         if (!fromVoice) return;
@@ -2536,7 +2504,6 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
                 className="ua-field font-normal"
               />
               {error && <p className="ua-assist-note text-sm font-semibold" style={{ color: "#b42318" }}>{error}</p>}
-              {playbackNote && <p className="ua-playback-note" data-playback-note>{playbackNote}</p>}
               <div className="ua-command-row">
                 <span className="text-sm font-extrabold" style={{ color: "#0f4c81" }}>Grok 4.7</span>
                 <span

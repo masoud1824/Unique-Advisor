@@ -248,9 +248,40 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       return `Approval #${row.id} still matches this draft. Outbound mail is blocked, so it was not sent.`;
     },
     async saveEmail(subject, body) {
+      const saved = await this.reviseReplyDraft({ to: "", subject, body });
+      return `Draft email “${saved.subject}” is saved. The mailbox is not required for a draft. Nothing was sent.\n\n${saved.body}`;
+    },
+    async getReplyDraft() {
       const sql = await getSql();
-      await sql`insert into assistant_actions (advisor_id, kind, summary, payload) values (${advisorId}, 'email-draft', ${subject}, ${JSON.stringify({ subject, body })})`.catch(() => undefined);
-      return `Draft email “${subject}” is saved. The mailbox is not required for a draft. Nothing was sent.\n\n${body}`;
+      const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' order by id desc limit 1`.catch(() => []);
+      const row = rows[0];
+      if (!row) return null;
+      try {
+        const parsed = JSON.parse(String(row.payload || "{}")) as { to?: string; subject?: string; body?: string; preview?: string };
+        return { id: Number(row.id), to: String(parsed.to || ""), subject: String(parsed.subject || ""), body: String(parsed.body || parsed.preview || "") };
+      } catch {
+        return null;
+      }
+    },
+    async reviseReplyDraft(next) {
+      const sql = await getSql();
+      const current = await this.getReplyDraft();
+      const to = String(next.to || current?.to || "").slice(0, 240);
+      const subject = String(next.subject || current?.subject || "Reply").slice(0, 180);
+      const body = String(next.body || current?.body || "").slice(0, 4000);
+      const summary = `To ${to} · ${subject} · not sent`.slice(0, 180);
+      const payload = JSON.stringify({ to, subject, body, preview: body, sourceSubject: subject });
+      if (current?.id) {
+        await sql`update assistant_actions set summary = ${summary}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending'`;
+        return { id: current.id, to, subject, body };
+      }
+      const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'email-reply-preview', ${summary}, ${payload}, 'pending') returning id`.catch(() => []);
+      return { id: Number(inserted[0]?.id || 0), to, subject, body };
+    },
+    async withdrawSendApprovals() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number }>`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and status = 'pending' and kind in ('email-draft', 'written-approval') returning id`.catch(() => []);
+      return rows.length;
     },
     async getLetter() {
       const sql = await getSql();

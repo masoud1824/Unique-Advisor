@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { adjustPieceText, isCalendarAsk, isFileAsk, isZoomAsk, pieceChange, taskKind } from "../advisor-intent.ts";
+import { adjustPieceText, advisorPrompt, assistantQuestions, bareDraftChoice, isCalendarAsk, isFileAsk, isZoomAsk, pieceChange, questionAnswer, taskKind } from "../advisor-intent.ts";
 import { refersToAppointment } from "../calendar-span.ts";
 import { keepsOpenPreview } from "../delivery-audience.ts";
 import { orchestrationControl } from "../orchestration.ts";
@@ -33,6 +33,9 @@ import {
   writtenNewsletterRequest,
   withRequestedSignature,
   writtenDeskBypass,
+  mergeRevisedDraft,
+  sendApprovalCard,
+  shownRevisedDraft,
   type WrittenDraft,
   type WrittenPorts,
 } from "./written-desk.ts";
@@ -561,6 +564,9 @@ describe("written desk", { concurrency: 1 }, () => {
     const deskSource = readFileSync(new URL("../../components/assistant-desk.tsx", import.meta.url), "utf8");
     assert.match(deskSource, /data-play-reply/);
     assert.match(deskSource, /\["Yes", "No", "Schedule"\]/);
+    assert.match(deskSource, /advisorPrompt\(item\.text\)/);
+    assert.equal((deskSource.match(/data-playback-note/g) || []).length, 1);
+    assert.doesNotMatch(deskSource, /speakTyped = \(line: string\) => \{[^}]*speakScript/s);
     try {
       let step = 0;
       const shown = await runWrittenDesk({
@@ -1286,6 +1292,171 @@ describe("mailbox reply through the typed desk", () => {
     }
   });
 });
+
+describe("draft-only reply revision", () => {
+  const revision = "Revise that reply to ask whether Tuesday at 10:00 a.m. Toronto time works for Masoud. Sign it Masoud Zangeneh. Show the full revised draft only. Do not send it, check the calendar, or book anything.";
+  const revisedText = [
+    "Hello Avery,",
+    "",
+    "Would Tuesday at 10:00 a.m. Toronto time work for Masoud?",
+    "",
+    "Masoud Zangeneh",
+    "",
+    "Shall I book it?",
+  ].join("\n");
+
+  it("reads a subject, then edits that reply without an approval card or advisor question", async () => {
+    const store: { draft: { id: number; to: string; subject: string; body: string } | null; withdrawn: number; approved: number; meetings: number; saved: number } = {
+      draft: null,
+      withdrawn: 0,
+      approved: 0,
+      meetings: 0,
+      saved: 0,
+    };
+    const replyPorts = {
+      ...ports(null),
+      async recordPreview(preview: { preview?: string }, payload: Record<string, unknown>) {
+        store.draft = {
+          id: 41,
+          to: String(payload.to || ""),
+          subject: String(payload.subject || ""),
+          body: String(payload.body || preview.preview || ""),
+        };
+        return 41;
+      },
+      async getReplyDraft() {
+        return store.draft;
+      },
+      async reviseReplyDraft(next: { id?: number; to: string; subject: string; body: string }) {
+        store.draft = { id: store.draft?.id || next.id || 41, to: next.to, subject: next.subject, body: next.body };
+        return store.draft;
+      },
+      async withdrawSendApprovals() {
+        store.withdrawn += 1;
+        return 1;
+      },
+      async approvePending() {
+        store.approved += 1;
+        return "approved";
+      },
+      async saveEmail() {
+        store.saved += 1;
+        return "saved as a sendable draft";
+      },
+      async listAppointments() {
+        store.meetings += 1;
+        return [];
+      },
+    };
+    const found = await dispatchTypedAdvisor({
+      text: "Find the email titled 'Unique Advisor Pilot Test 2.' Summarize it and draft a short reply. Do not send anything or book a meeting.",
+      ports: {
+        ...replyPorts,
+        async readInboxSubject(subject) {
+          return findMessagesBySubject(async () => new Response(JSON.stringify({
+            value: [{
+              id: "m-2",
+              subject,
+              receivedDateTime: "2026-12-09T16:00:00Z",
+              from: { emailAddress: { name: "Avery Sample", address: "avery@example.invalid" } },
+              body: { contentType: "text", content: "Unique Advisor Pilot Test 2. This is fictional." },
+            }],
+          }), { status: 200 }), "mail-token", subject);
+        },
+      },
+      fetchImpl: async () => {
+        throw new Error("the model must not run for the subject lookup");
+      },
+    });
+    assert.equal(found.calledModel, false);
+    assert.equal(found.actions[0]?.kind, "email-reply-preview");
+    assert.equal(previewCanSend(found.actions[0] || {}), false);
+    assert.match(found.actions[0]?.preview || "", /Thank you for your email/);
+    assert.match(store.draft?.body || "", /Thank you for your email/);
+    assert.equal(store.saved, 0);
+    const previous = process.env.UA_AI_ENABLED;
+    const halt = process.env.UA_BUDGET_HALT;
+    process.env.UA_AI_ENABLED = "1";
+    delete process.env.UA_BUDGET_HALT;
+    try {
+      let step = 0;
+      const edited = await dispatchTypedAdvisor({
+        text: revision,
+        history: [{ role: "assistant", content: found.reply }],
+        ports: replyPorts,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return new Response(JSON.stringify({
+              id: "req-tools",
+              model: "grok-4.7",
+              choices: [{ message: { content: "", tool_calls: [
+                { id: "call-draft", type: "function", function: { name: "draft_email", arguments: JSON.stringify({ subject: "Re: Unique Advisor Pilot Test 2", body: "Old generic body" }) } },
+                { id: "call-meet", type: "function", function: { name: "propose_meeting", arguments: JSON.stringify({ person: "Masoud", when: "Tuesday", time: "10:00" }) } },
+                { id: "call-yes", type: "function", function: { name: "approve_pending", arguments: "{}" } },
+                { id: "call-cal", type: "function", function: { name: "list_calendar", arguments: "{}" } },
+              ] } }],
+            }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+          return new Response(JSON.stringify({
+            id: "req-final",
+            model: "grok-4.7",
+            choices: [{ message: { content: revisedText } }],
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        },
+      });
+      assert.equal(edited.calledModel, true);
+      assert.match(edited.reply, /Would Tuesday at 10:00 a\.m\. Toronto time work for Masoud\?/);
+      assert.match(edited.reply, /Masoud Zangeneh/);
+      assert.match(edited.reply, /To: avery@example.invalid/);
+      assert.match(edited.reply, /Unique Advisor Pilot Test 2/);
+      assert.doesNotMatch(edited.reply, /Shall I book it\?/);
+      assert.doesNotMatch(edited.reply, /Thank you for your email/);
+      assert.equal(edited.actions[0]?.kind, "email-reply-preview");
+      assert.equal(previewCanSend(edited.actions[0] || {}), false);
+      assert.match(edited.actions[0]?.preview || "", /Tuesday at 10:00 a\.m\. Toronto time/);
+      assert.match(edited.actions[0]?.preview || "", /Masoud Zangeneh/);
+      assert.doesNotMatch(edited.actions[0]?.preview || "", /Thank you for your email|Old generic body/);
+      assert.equal(edited.actions.some((item) => item.kind === "email-draft"), false);
+      assert.equal(store.saved, 0);
+      assert.equal(store.approved, 0);
+      assert.equal(store.meetings, 0);
+      assert.ok(store.withdrawn > 0);
+      assert.match(store.draft?.body || "", /Tuesday at 10:00 a\.m\. Toronto time/);
+      assert.equal(store.draft?.to, "avery@example.invalid");
+      const asked = assistantQuestions(edited.reply).find((item) => /Tuesday/.test(item.text));
+      assert.equal(asked?.asks, false);
+      assert.equal(advisorPrompt(asked?.text || ""), false);
+      assert.equal(questionAnswer(asked?.text || "", "yes"), "yes");
+      assert.match(edited.tools.map((item) => item.result).join("\n"), /draft only/i);
+      const yes = await dispatchTypedAdvisor({
+        text: "Yes",
+        history: [{ role: "assistant", content: edited.reply }],
+        ports: replyPorts,
+        fetchImpl: async () => {
+          throw new Error("yes after a draft must not call the model");
+        },
+      });
+      assert.equal(yes.calledModel, false);
+      assert.equal(store.approved, 0);
+      assert.match(yes.reply, /not an approval/);
+      assert.equal(bareDraftChoice("Yes", edited.reply).length > 0, true);
+      assert.equal(sendApprovalCard({ subject: "Only a subject" }), null);
+      const card = sendApprovalCard({ to: "avery@example.invalid", subject: "Re: Unique Advisor Pilot Test 2", body: store.draft?.body || "" });
+      assert.equal(card?.summary, "To avery@example.invalid · Re: Unique Advisor Pilot Test 2");
+      assert.match(card?.preview || "", /Tuesday at 10:00 a\.m\. Toronto time/);
+      assert.match(shownRevisedDraft(mergeRevisedDraft(store.draft, revisedText)), /Masoud Zangeneh/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+      if (halt === undefined) delete process.env.UA_BUDGET_HALT;
+      else process.env.UA_BUDGET_HALT = halt;
+    }
+  });
+});
+
 
 
 
