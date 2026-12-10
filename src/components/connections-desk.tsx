@@ -3,6 +3,7 @@ import { beginMicrosoftConnect, getMailSettings, saveMailSettings } from "@/lib/
 import { beginZoomConnect, checkSignatureStatus, disconnectConnection, listConnectionStatus, loadFileStore, loadSignatureTest, previewConnectedRead, saveFileStore, saveTestSigners } from "@/lib/advisor-links.functions";
 import { browserPublicUrl } from "@/lib/preview-path-prefix";
 import { SIGNATURE_TEST } from "@/lib/signature-test-preview";
+import { zoomProviderFailure } from "@/lib/zoom-provider-error";
 import type { DeskData } from "@/lib/site-types";
 
 type LinkRow = { provider: string; label: string; connected: boolean; account: string; ready: boolean };
@@ -19,6 +20,7 @@ export function ConnectionsDesk({ code, desk, home }: { code: string; desk: Desk
   if (home !== "settings") return null;
   const [links, setLinks] = useState<LinkRow[]>([]);
   const [note, setNote] = useState("");
+  const [zoomFailure, setZoomFailure] = useState("");
   const [busy, setBusy] = useState("");
   const [mailFrom, setMailFrom] = useState("");
   const [mailName, setMailName] = useState("");
@@ -57,12 +59,24 @@ export function ConnectionsDesk({ code, desk, home }: { code: string; desk: Desk
   }
 
   useEffect(() => {
-    void refresh();
     const params = new URLSearchParams(window.location.search);
+    const zoom = params.get("zoom");
     const link = params.get("link");
-    if (link === "connected") setNote("That account is connected. Only this advisor can use it.");
-    if (link === "error") setNote(params.get("detail") || "Sign-in did not finish. Nothing was sent.");
-    if (link === "connected" || link === "error") document.getElementById("connections")?.scrollIntoView({ block: "start" });
+    const failure = zoomProviderFailure(params.get("detail") || "");
+    void refresh().finally(() => {
+      if (zoom === "connected") {
+        setZoomFailure("");
+        setNote("Zoom is connected for this advisor. Nothing was sent or booked.");
+      } else if (zoom === "error") {
+        setZoomFailure(failure);
+        setNote(failure);
+      } else if (link === "connected") {
+        setNote("That account is connected. Only this advisor can use it.");
+      } else if (link === "error") {
+        setNote(failure);
+      }
+      if (zoom || link === "connected" || link === "error") document.getElementById("connections")?.scrollIntoView({ block: "start" });
+    });
   }, [desk.slug, code]);
 
   async function connectZoom() {
@@ -253,6 +267,7 @@ export function ConnectionsDesk({ code, desk, home }: { code: string; desk: Desk
               <div>
                 <p className="text-sm font-semibold">{link.label}</p>
                 <p className="text-xs" style={{ color: "#5a6a7a" }}>{link.connected ? `Connected as ${link.account}` : "Not connected"}</p>
+                {link.provider === "zoom" && zoomFailure && <p className="mt-1 text-xs font-semibold" style={{ color: "#b42318" }}>{zoomFailure}</p>}
               </div>
               {link.connected && (
                 <button type="button" className="ua-btn-line" style={{ padding: "4px 8px" }} disabled={busy === link.provider} onClick={() => void disconnectConnection({ data: { slug: desk.slug, code, provider: link.provider } }).then(() => refresh())}>

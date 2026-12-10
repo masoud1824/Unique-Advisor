@@ -4,6 +4,7 @@ import { ensureLinkTables, saveAdvisorLink } from "@/lib/advisor-links";
 import { openSecret, signingKey } from "@/lib/microsoft-mail";
 import { connectionSetupBlocked, ISOLATED_EXTERNAL_BLOCK } from "@/lib/isolated-test-desk";
 import { configuredPublicOrigin, zoomClientIdError, zoomRedirectUri } from "@/lib/public-origin";
+import { normalizeZoomCredential, zoomProviderFailure } from "@/lib/zoom-provider-error";
 
 async function zoomApp() {
   await ensureLinkTables();
@@ -11,9 +12,15 @@ async function zoomApp() {
     select client_id, client_secret from link_apps where provider = 'zoom'
   `)[0];
   if (!row?.client_id || !row.client_secret) return null;
-  const clientSecret = await openSecret(row.client_secret);
-  if (!clientSecret) return null;
-  return { clientId: row.client_id, clientSecret };
+  let clientSecret = "";
+  try {
+    clientSecret = await openSecret(row.client_secret);
+  } catch {
+    return { clientId: row.client_id.trim(), clientSecret: "", unusable: "The saved Zoom secret could not be read. Paste the Development Client Secret again in Superadmin. Nothing was connected." };
+  }
+  const normalized = normalizeZoomCredential(row.client_id, clientSecret);
+  if (!normalized.ok) return { clientId: row.client_id.trim(), clientSecret: "", unusable: normalized.error };
+  return { clientId: normalized.clientId, clientSecret: normalized.clientSecret, unusable: "" };
 }
 
 function signState(body: string, key: Buffer) {
@@ -25,6 +32,7 @@ export async function beginZoomSignIn(advisorId: number, slug: string) {
   if (!redirectUri) return { ok: false as const, error: "Set PUBLIC_APP_URL to this site's https address before Zoom sign-in. Nothing was started." };
   const app = await zoomApp();
   if (!app) return { ok: false as const, error: "Add the Zoom app in Superadmin first." };
+  if (app.unusable) return { ok: false as const, error: app.unusable };
   if (zoomClientIdError(app.clientId)) return { ok: false as const, error: "The saved Zoom Client ID is not a Zoom app ID. Open Superadmin and paste the Client ID. Nothing was started." };
   const nonce = randomBytes(18).toString("base64url");
   const payload = Buffer.from(JSON.stringify({ id: advisorId, n: nonce, e: Date.now() + 20 * 60 * 1000 })).toString("base64url");
@@ -59,12 +67,12 @@ async function readState(state: string) {
   }
   if (!parsed.id || !parsed.n || !parsed.e || parsed.e < Date.now()) return null;
   await ensureLinkTables();
-  const row = (await (await getSql())<{ advisor_id: number; slug: string }>`
+  const row = (await (await getSql())<{ advisor_id: number; slug: string; redirect_uri: string }>`
     delete from oauth_states where state = ${parsed.n} and provider = 'zoom' and advisor_id = ${parsed.id}
-    returning advisor_id, slug
+    returning advisor_id, slug, redirect_uri
   `)[0];
   if (!row) return null;
-  return { advisorId: Number(row.advisor_id), slug: row.slug };
+  return { advisorId: Number(row.advisor_id), slug: row.slug, redirectUri: row.redirect_uri || "" };
 }
 
 function deskUrl(slug: string, zoom: string, detail = "") {
@@ -88,14 +96,15 @@ export async function completeZoomSignIn(request: Request) {
   const saved = state ? await readState(state).catch(() => null) : null;
   if (!saved) return redirectDesk("unknown", "error", "This Zoom sign-in link expired. Press Sign in with Zoom again.");
   const oauthError = current.searchParams.get("error_description") || current.searchParams.get("error") || "";
-  if (oauthError) return redirectDesk(saved.slug, "error", oauthError);
+  if (oauthError) return redirectDesk(saved.slug, "error", zoomProviderFailure(oauthError));
   const code = current.searchParams.get("code") ?? "";
-  if (!code) return redirectDesk(saved.slug, "error", "Zoom did not return a sign-in code.");
-  const redirectUri = zoomRedirectUri();
+  if (!code) return redirectDesk(saved.slug, "error", "Zoom did not return a sign-in code. Nothing was connected.");
+  const redirectUri = saved.redirectUri || zoomRedirectUri();
   if (!redirectUri) return redirectDesk(saved.slug, "error", "Set PUBLIC_APP_URL before Zoom sign-in.");
   try {
     const app = await zoomApp();
     if (!app) return redirectDesk(saved.slug, "error", "Add the Zoom app in Superadmin first.");
+    if (app.unusable) return redirectDesk(saved.slug, "error", app.unusable);
     if (zoomClientIdError(app.clientId)) return redirectDesk(saved.slug, "error", "The saved Zoom Client ID is not a Zoom app ID. Nothing was connected.");
     if (connectionSetupBlocked()) return redirectDesk(saved.slug, "error", ISOLATED_EXTERNAL_BLOCK);
     const body = new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri });
@@ -108,7 +117,7 @@ export async function completeZoomSignIn(request: Request) {
       body,
     });
     const text = await response.text();
-    if (!response.ok) return redirectDesk(saved.slug, "error", text.replace(/\s+/g, " ").slice(0, 220));
+    if (!response.ok) return redirectDesk(saved.slug, "error", zoomProviderFailure(text));
     const tokens = JSON.parse(text) as { access_token?: string; refresh_token?: string; expires_in?: number };
     if (!tokens.access_token || !tokens.refresh_token) {
       return redirectDesk(saved.slug, "error", "Zoom did not allow continued access. Sign in again and approve.");
@@ -122,7 +131,10 @@ export async function completeZoomSignIn(request: Request) {
     });
     return redirectDesk(saved.slug, "connected");
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Zoom sign-in failed.";
-    return redirectDesk(saved.slug, "error", message);
+    const message = error instanceof Error ? error.message : "";
+    const safe = /secret|bearer|client_secret|authorization/i.test(message)
+      ? "The saved Zoom secret could not be read. Nothing was connected."
+      : zoomProviderFailure(message || "Zoom sign-in failed.");
+    return redirectDesk(saved.slug, "error", safe);
   }
 }
