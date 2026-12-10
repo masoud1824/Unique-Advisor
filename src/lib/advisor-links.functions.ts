@@ -17,6 +17,7 @@ import {
   connectIcloudCalendar,
 } from "@/lib/advisor-links";
 import { beginZoomSignIn } from "@/lib/zoom-oauth";
+import { configuredPublicOrigin, zoomClientIdError, zoomRedirectUri } from "@/lib/public-origin";
 import { listSignatureNotices, markSignatureNoticesRead as markSignatureHistoryRead } from "@/lib/signature-notice-store";
 import { checkAdvisorSignatures, retrySignatureFiling, startSignatureWatch } from "@/lib/signature-watch";
 import { SIGNATURE_TEST } from "@/lib/signature-test-preview";
@@ -31,7 +32,15 @@ export const loadLinkApps = createServerFn({ method: "POST" })
   .handler(async ({ data }) => {
     const gate = await gateOperator(data.code);
     if (!gate.ok) return gate;
-    return { ok: true as const, apps: await linkAppStatus() };
+    try {
+      return { ok: true as const, apps: await linkAppStatus(), publicOrigin: configuredPublicOrigin(), zoomRedirect: zoomRedirectUri() };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const safe = /secret|token|password|api_key|client_secret|bearer/i.test(message)
+        ? "Connection app status could not be read. Nothing was changed."
+        : (message || "Connection app status could not be read.").replace(/\s+/g, " ").slice(0, 180);
+      return { ok: false as const, error: safe };
+    }
   });
 
 export const saveConnectionApp = createServerFn({ method: "POST" })
@@ -45,15 +54,30 @@ export const saveConnectionApp = createServerFn({ method: "POST" })
     const clientId = data.clientId.trim();
     const clientSecret = data.clientSecret.trim();
     const apiKey = String(data.apiKey || "").trim();
-    if (clientId.length < 6 || clientSecret.length < 6) return { ok: false as const, error: "Paste both the app ID and the secret." };
-    if (data.provider === "dropbox_sign" && apiKey.length < 6) return { ok: false as const, error: "Dropbox Sign also needs the API key, used only to verify callbacks." };
+    if (data.provider === "zoom") {
+      const invalid = zoomClientIdError(clientId);
+      if (invalid) return { ok: false as const, error: invalid };
+    }
+    if (clientId.length < 6) return { ok: false as const, error: "Paste the app ID. Nothing was saved." };
+    if (clientSecret && clientSecret.length < 6) return { ok: false as const, error: "The secret is too short. Leave it blank to keep the saved secret. Nothing was saved." };
+    if (!clientSecret) {
+      await ensureLinkTables();
+      const existing = (await (await getSql())<{ client_secret: string }>`select client_secret from link_apps where provider = ${data.provider}`)[0];
+      if (!existing?.client_secret) return { ok: false as const, error: "Paste the Client Secret the first time. Nothing was saved." };
+    }
+    if (data.provider === "dropbox_sign" && apiKey.length < 6) {
+      if (apiKey) return { ok: false as const, error: "Dropbox Sign also needs the API key, used only to verify callbacks." };
+      await ensureLinkTables();
+      const existingKey = (await (await getSql())<{ api_key: string }>`select api_key from link_apps where provider = 'dropbox_sign'`)[0];
+      if (!existingKey?.api_key) return { ok: false as const, error: "Dropbox Sign also needs the API key, used only to verify callbacks." };
+    }
     try {
       await saveLinkApp(data.provider, clientId, clientSecret, apiKey);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Dropbox Sign could not be saved.";
+      const message = error instanceof Error ? error.message : "The app could not be saved.";
       return { ok: false as const, error: message.slice(0, 180) };
     }
-    return { ok: true as const, apps: await linkAppStatus() };
+    return { ok: true as const, apps: await linkAppStatus(), publicOrigin: configuredPublicOrigin(), zoomRedirect: zoomRedirectUri() };
   });
 
 export const saveTestSigners = createServerFn({ method: "POST" })

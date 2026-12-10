@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { advisorBirthdayWindow, dripDue, HOSTED_CRON, scheduleCoversQuarterHours, tickDecision } from "./hosted-jobs.ts";
 import { assertHostedDatabaseConfigured } from "./hosted-runtime.ts";
-import { absoluteAppUrl, configuredPublicOrigin, zoomRedirectUri } from "./public-origin.ts";
+import { absoluteAppUrl, configuredPublicOrigin, PILOT_PUBLIC_ORIGIN, zoomClientIdError, zoomRedirectUri } from "./public-origin.ts";
 
 
 test("America/Toronto 9:00 is the winter and summer UTC hour, including the DST change", () => {
@@ -72,8 +72,12 @@ test("a duplicate tick is not a second send", () => {
 test("links use the configured origin and do not invent a Grok domain", () => {
   const pub = process.env.PUBLIC_APP_URL;
   const auth = process.env.BETTER_AUTH_URL;
+  const host = process.env.UA_HOST_ENV;
+  const release = process.env.UA_RELEASE_ENV;
   delete process.env.PUBLIC_APP_URL;
   delete process.env.BETTER_AUTH_URL;
+  delete process.env.UA_HOST_ENV;
+  delete process.env.UA_RELEASE_ENV;
   assert.equal(configuredPublicOrigin(), "");
   assert.equal(absoluteAppUrl("/api/book/abc"), "/api/book/abc");
   assert.equal(zoomRedirectUri(), "");
@@ -83,9 +87,21 @@ test("links use the configured origin and do not invent a Grok domain", () => {
   process.env.PUBLIC_APP_URL = "https://desk.example/ignored";
   assert.equal(zoomRedirectUri(), "https://desk.example/api/zoom/callback");
   assert.equal(absoluteAppUrl("/api/meetings/ics?token=abc"), "https://desk.example/api/meetings/ics?token=abc");
+  process.env.PUBLIC_APP_URL = "https://project-bh2c9.vercel.app";
+  process.env.UA_HOST_ENV = "pilot";
+  process.env.UA_RELEASE_ENV = "pilot";
+  assert.equal(configuredPublicOrigin(), PILOT_PUBLIC_ORIGIN);
+  assert.equal(zoomRedirectUri(), `${PILOT_PUBLIC_ORIGIN}/api/zoom/callback`);
+  assert.equal(zoomClientIdError("lg0sIKwESLOJb2yo17cugQ"), "");
+  assert.match(zoomClientIdError("advisor@example.com"), /email/);
+  assert.match(zoomClientIdError(""), /Client ID/);
   if (pub === undefined) delete process.env.PUBLIC_APP_URL;
   else process.env.PUBLIC_APP_URL = pub;
   if (auth === undefined) delete process.env.BETTER_AUTH_URL;
   else process.env.BETTER_AUTH_URL = auth;
+  if (host === undefined) delete process.env.UA_HOST_ENV;
+  else process.env.UA_HOST_ENV = host;
+  if (release === undefined) delete process.env.UA_RELEASE_ENV;
+  else process.env.UA_RELEASE_ENV = release;
 });
 

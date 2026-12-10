@@ -29,7 +29,7 @@ Register these on the pilot `https` origin only. Do not register a path that is 
 | Path | Provider | Used for |
 | --- | --- | --- |
 | `/api/microsoft/callback` | Microsoft identity / Graph | The advisor mailbox and, when the requested scope is calendar-only, Outlook calendar. The app rejects any other return path. |
-| `/api/zoom/callback` | Zoom | Zoom sign-in. Built only from `PUBLIC_APP_URL`. Sign-in does not start if that variable is empty. |
+| `/api/zoom/callback` | Zoom | Zoom sign-in. On the pilot this is `https://unique-advisor-pilot-unique-advisor.vercel.app/api/zoom/callback`, even if `PUBLIC_APP_URL` still names another host. Keep the Zoom app's original development callback registered as well. |
 | `/api/link/callback` | Dropbox, and the other link providers | Dropbox file access. The same path is what the app sends for Google Calendar, Google Drive, Box, OneDrive, and Dropbox Sign OAuth. The start route refuses a return path that is not `/api/link/callback`. |
 
 `/api/box/callback` is a Box.com route, not Dropbox. The current sign-in start will not use it. Do not register it.
@@ -52,7 +52,7 @@ New, and not copied from staging:
 | `DATABASE_URL_UNPOOLED` | The direct URL for that same new database. |
 | `BETTER_AUTH_SECRET` | A new long random secret. |
 | `CRON_SECRET` | A new secret of at least 16 characters. Jobs stay off, but the cron route still checks this. |
-| `PUBLIC_APP_URL` | The pilot `https` origin, with no path. |
+| `PUBLIC_APP_URL` | `https://unique-advisor-pilot-unique-advisor.vercel.app`, with no path. The pilot Zoom redirect uses that origin even when this variable is still the older project host. |
 | `BETTER_AUTH_URL` | The same origin. |
 | `UA_PILOT_TEST_RECIPIENTS` | Comma-separated test inboxes. Mail to any other address is refused. |
 

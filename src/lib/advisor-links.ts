@@ -163,14 +163,14 @@ async function linkAppStatus() {
 async function saveLinkApp(provider: string, clientId: string, clientSecret: string, apiKey = "") {
   if (provider === "outlook_calendar") return;
   await ensureLinkTables();
-  const sealed = await sealSecret(clientSecret);
+  const sealed = clientSecret ? await sealSecret(clientSecret) : "";
   const sealedKey = apiKey ? await sealSecret(apiKey) : "";
   await (await getSql())`
     insert into link_apps (provider, client_id, client_secret, api_key)
     values (${provider}, ${clientId}, ${sealed}, ${sealedKey})
     on conflict (provider) do update set
       client_id = excluded.client_id,
-      client_secret = excluded.client_secret,
+      client_secret = case when excluded.client_secret = '' then link_apps.client_secret else excluded.client_secret end,
       api_key = case when excluded.api_key = '' then link_apps.api_key else excluded.api_key end
   `;
 }

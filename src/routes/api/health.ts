@@ -4,6 +4,7 @@ import { hostedDataPlane, redactPrivate } from "@/lib/hosted-runtime";
 import { modelTransportOpen } from "@/lib/outbound-guard";
 import { configuredModelId, grokEnvKey, verifyModelAccess } from "@/lib/agent/model-config";
 import { isPilot, pilotJobsArmed, pilotTestRecipients } from "@/lib/pilot-env";
+import { configuredPublicOrigin, zoomRedirectUri } from "@/lib/public-origin";
 
 let modelCache: { at: number; model: string; access: string; blocker: string } | null = null;
 
@@ -42,6 +43,8 @@ export const Route = createFileRoute("/api/health")({
             hostEnv: process.env.UA_HOST_ENV || "",
             releaseEnv: process.env.UA_RELEASE_ENV || "",
             pilot: isPilot(),
+            publicOrigin: configuredPublicOrigin(),
+            zoomRedirect: zoomRedirectUri(),
             jobs: isPilot() ? (pilotJobsArmed() ? "armed" : "off") : "",
             testDestinations: isPilot() ? pilotTestRecipients().length : 0,
             commit: String(process.env.VERCEL_GIT_COMMIT_SHA || "").slice(0, 12),

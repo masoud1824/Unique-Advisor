@@ -37,7 +37,7 @@ import { DEFAULT_ASSISTANT, type AssistantSettings } from "@/lib/assistant-polic
 import { CARDS } from "@/lib/catalog";
 import { ELETTER_DESIGNS, ELETTER_SWATCH, packEletter, type EletterDesign } from "@/lib/eletter";
 import { loadLinkApps, saveConnectionApp } from "@/lib/advisor-links.functions";
-import { zoomRedirectUri } from "@/lib/public-origin";
+import { zoomClientIdError } from "@/lib/public-origin";
 import { emptySocial } from "@/lib/newsletter";
 import { SupportAdmin, SupportSettings } from "@/components/support-admin";
 import { VoiceLogsAdmin } from "@/components/voice-logs-admin";
@@ -139,6 +139,9 @@ function Admin() {
   const [zoomReady, setZoomReady] = useState(false);
   const [zoomSavedId, setZoomSavedId] = useState("");
   const [zoomSecretMask, setZoomSecretMask] = useState("");
+  const [appsError, setAppsError] = useState("");
+  const [zoomRedirect, setZoomRedirect] = useState("");
+  const [publicOrigin, setPublicOrigin] = useState("");
   const [boxClientId, setBoxClientId] = useState("");
   const [boxSecret, setBoxSecret] = useState("");
   const [boxReady, setBoxReady] = useState(false);
@@ -172,6 +175,29 @@ function Admin() {
   const [editingDefault, setEditingDefault] = useState<number | null>(null);
   const [defaultEdit, setDefaultEdit] = useState("");
   const [operatingText, setOperatingText] = useState("");
+
+  function showLinkApps(apps: { ok: boolean; error?: string; apps?: Array<{ provider: string; configured?: boolean; clientId?: string; secretMask?: string; apiKeyMask?: string }>; publicOrigin?: string; zoomRedirect?: string } | null) {
+    if (!apps) return;
+    if (!apps.ok || !apps.apps) {
+      setAppsError(apps.error || "Connection app status could not be read. This is not the same as no app saved.");
+      return;
+    }
+    setAppsError("");
+    setPublicOrigin(apps.publicOrigin || "");
+    setZoomRedirect(apps.zoomRedirect || "");
+    const zoom = apps.apps.find((app) => app.provider === "zoom");
+    setZoomReady(Boolean(zoom?.clientId));
+    setZoomSavedId(zoom?.clientId || "");
+    setZoomSecretMask(zoom?.secretMask || "");
+    setBoxReady(Boolean(apps.apps.find((app) => app.provider === "box")?.configured));
+    setDriveReady(Boolean(apps.apps.find((app) => app.provider === "google_drive")?.configured));
+    setDropboxReady(Boolean(apps.apps.find((app) => app.provider === "dropbox")?.configured));
+    setDocuReady(Boolean(apps.apps.find((app) => app.provider === "docusign")?.configured));
+    const sign = apps.apps.find((app) => app.provider === "dropbox_sign");
+    setSignReady(Boolean(sign?.configured));
+    setSignSecretMask(sign?.secretMask || "");
+    setSignApiKeyMask(sign?.apiKeyMask || "");
+  }
 
   async function unlockWith(next: string, quiet = false) {
     if (!quiet) setError("");
@@ -213,13 +239,8 @@ function Admin() {
       if (defaults?.ok) setDefaultRules(defaults.rules);
       const operating = await loadOperatingInstructions({ data: { code: password } }).catch(() => null);
       if (operating?.ok) setOperatingText(operating.text);
-      const apps = await loadLinkApps({ data: { code: password } }).catch(() => null);
-      if (apps?.ok) {
-        const sign = apps.apps.find((app) => app.provider === "dropbox_sign");
-        setSignReady(Boolean(sign?.configured));
-        setSignSecretMask(sign?.secretMask || "");
-        setSignApiKeyMask(sign?.apiKeyMask || "");
-      }
+      const apps = await loadLinkApps({ data: { code: password } }).catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : "Connection app status could not be read." }));
+      showLinkApps(apps);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Sign-in could not finish. Try again.");
     }
@@ -243,21 +264,8 @@ function Admin() {
     if (tags.ok) setPlatformTags(tags.tags);
     const promos = await listPromotions({ data: { code } });
     if (promos.ok) setPromos(promos.promotions);
-    const apps = await loadLinkApps({ data: { code } });
-    if (apps.ok) {
-      const zoom = apps.apps.find((app) => app.provider === "zoom");
-      setZoomReady(Boolean(zoom?.clientId));
-      setZoomSavedId(zoom?.clientId || "");
-      setZoomSecretMask(zoom?.secretMask || "");
-      setBoxReady(Boolean(apps.apps.find((app) => app.provider === "box")?.configured));
-      setDriveReady(Boolean(apps.apps.find((app) => app.provider === "google_drive")?.configured));
-      setDropboxReady(Boolean(apps.apps.find((app) => app.provider === "dropbox")?.configured));
-      setDocuReady(Boolean(apps.apps.find((app) => app.provider === "docusign")?.configured));
-      const sign = apps.apps.find((app) => app.provider === "dropbox_sign");
-      setSignReady(Boolean(sign?.configured));
-      setSignSecretMask(sign?.secretMask || "");
-      setSignApiKeyMask(sign?.apiKeyMask || "");
-    }
+    const apps = await loadLinkApps({ data: { code } }).catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : "Connection app status could not be read." }));
+    showLinkApps(apps);
     const tickets = await loadSupportDesk({ data: { code } });
     if (tickets.ok) setOpenTickets(tickets.open);
   }
@@ -1702,6 +1710,11 @@ function Admin() {
             <form
               onSubmit={(event) => {
                 event.preventDefault();
+                const invalid = zoomClientIdError(zoomClientId);
+                if (invalid) {
+                  setError(invalid);
+                  return;
+                }
                 void saveConnectionApp({ data: { code, provider: "zoom", clientId: zoomClientId, clientSecret: zoomSecret } }).then((result) => {
                   if (!result.ok) {
                     setError(result.error);
@@ -1709,28 +1722,33 @@ function Admin() {
                   }
                   setZoomSecret("");
                   setZoomClientId("");
-                  setZoomReady(true);
-                  setZoomSavedId(zoomClientId.trim());
-                  setZoomSecretMask(`••••••••${zoomSecret.trim().slice(-4)}`);
-                  setNotice("Zoom app saved. Advisors can press Sign in with Zoom.");
+                  showLinkApps(result);
+                  setNotice(zoomSecret.trim() ? "Zoom app saved. Advisors can press Sign in with Zoom." : "Zoom Client ID saved. The secret already on file was kept.");
                 });
               }}
               style={{ background: "#fff", padding: 28, borderRadius: 12, maxWidth: 560, marginBottom: 20 }}
+              autoComplete="off"
             >
               <h3 style={{ marginBottom: 8 }}>Zoom app</h3>
-              <p style={{ color: "#5a6a7a", marginBottom: 12 }}>One app for Unique Advisor. Each advisor then presses Sign in with Zoom on their own desk.</p>
-              {zoomReady && zoomSavedId ? (
-                <p style={{ marginBottom: 12, fontWeight: 700, color: "#0d7a4f" }}>
-                  Zoom app saved.<br />
+              <p style={{ color: "#5a6a7a", marginBottom: 12 }}>One app for Unique Advisor. Each advisor then presses Sign in with Zoom on their own desk. Paste the Client ID from the Zoom app, not an email address.</p>
+              {appsError ? (
+                <p role="alert" style={{ marginBottom: 12, fontWeight: 700, color: "#b42318" }}>{appsError}</p>
+              ) : zoomReady && zoomSavedId ? (
+                <p style={{ marginBottom: 12, fontWeight: 700, color: zoomClientIdError(zoomSavedId) ? "#b42318" : "#0d7a4f" }}>
+                  {zoomClientIdError(zoomSavedId) ? "A Zoom value is saved, but it is not a Client ID." : "Zoom app saved."}<br />
                   Client ID: {zoomSavedId}<br />
-                  Client Secret: {zoomSecretMask || "••••••••"}
+                  Client Secret: {zoomSecretMask || "saved"}
+                  {zoomClientIdError(zoomSavedId) ? <><br />{zoomClientIdError(zoomSavedId)} The saved secret was not changed.</> : null}
                 </p>
               ) : (
                 <p style={{ color: "#5a6a7a", marginBottom: 12 }}>No Zoom app is saved yet.</p>
               )}
-              <p style={{ marginBottom: 12 }}>Redirect URL: {zoomRedirectUri() || "Set PUBLIC_APP_URL to this site before Zoom sign-in."}</p>
-              <input value={zoomClientId} onChange={(event) => setZoomClientId(event.target.value)} placeholder="Client ID" style={{ marginBottom: 8 }} autoComplete="off" />
-              <input type="password" value={zoomSecret} onChange={(event) => setZoomSecret(event.target.value)} placeholder="Client Secret" style={{ marginBottom: 12 }} autoComplete="off" />
+              <p style={{ marginBottom: 12 }}>Redirect URL: {zoomRedirect || (publicOrigin ? `${publicOrigin}/api/zoom/callback` : "The server has not reported PUBLIC_APP_URL yet.")}</p>
+              {!publicOrigin && !appsError ? <p style={{ marginBottom: 12, color: "#b42318" }}>PUBLIC_APP_URL is missing on the server. Zoom sign-in cannot start until it is set.</p> : null}
+              <label htmlFor="zoom-client-id" style={{ display: "block", marginBottom: 4, fontWeight: 700 }}>Zoom Client ID</label>
+              <input id="zoom-client-id" name="zoom-oauth-client-id" type="text" value={zoomClientId} onChange={(event) => setZoomClientId(event.target.value)} placeholder="From the Zoom app, not an email" style={{ marginBottom: 8 }} autoComplete="off" autoCorrect="off" autoCapitalize="off" spellCheck={false} readOnly onFocus={(event) => { event.currentTarget.readOnly = false; }} data-1p-ignore="true" data-lpignore="true" data-form-type="other" inputMode="text" />
+              <label htmlFor="zoom-client-secret" style={{ display: "block", marginBottom: 4, fontWeight: 700 }}>Zoom Client Secret</label>
+              <input id="zoom-client-secret" name="zoom-oauth-client-secret" type="password" value={zoomSecret} onChange={(event) => setZoomSecret(event.target.value)} placeholder="Leave blank to keep the saved secret" style={{ marginBottom: 12 }} autoComplete="new-password" autoCorrect="off" autoCapitalize="off" spellCheck={false} readOnly onFocus={(event) => { event.currentTarget.readOnly = false; }} data-1p-ignore="true" data-lpignore="true" data-form-type="other" />
               <button type="submit" className="btn-sm btn-primary">Save Zoom app</button>
             </form>
             <form
@@ -1752,7 +1770,7 @@ function Admin() {
               style={{ background: "#fff", padding: 28, borderRadius: 12, maxWidth: 560, marginBottom: 20 }}
             >
               <h3 style={{ marginBottom: 8 }}>Dropbox app</h3>
-              <p style={{ color: "#5a6a7a", marginBottom: 12 }}>Paste the Dropbox app key and secret. This is file storage, not Dropbox Sign. Advisors then press Sign in with Dropbox. Saving the app does not mark an advisor connected. {dropboxReady ? "A Dropbox app is already saved." : "No Dropbox app is saved yet."}</p>
+              <p style={{ color: "#5a6a7a", marginBottom: 12 }}>Paste the Dropbox app key and secret. This is file storage, not Dropbox Sign. Advisors then press Sign in with Dropbox. Saving the app does not mark an advisor connected. {appsError ? appsError : dropboxReady ? "A Dropbox app is already saved." : "No Dropbox app is saved yet."}</p>
               <p style={{ marginBottom: 12, fontWeight: 700 }}>Redirect URL: {browserPublicUrl("/api/link/callback")}</p>
               <input value={dropboxClientId} onChange={(event) => setDropboxClientId(event.target.value)} placeholder="Client ID / App key" style={{ marginBottom: 8 }} autoComplete="off" />
               <input type="password" value={dropboxSecret} onChange={(event) => setDropboxSecret(event.target.value)} placeholder="Client Secret" style={{ marginBottom: 12 }} autoComplete="off" />

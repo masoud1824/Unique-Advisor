@@ -3,7 +3,7 @@ import { getSql } from "@/lib/db";
 import { ensureLinkTables, saveAdvisorLink } from "@/lib/advisor-links";
 import { openSecret, signingKey } from "@/lib/microsoft-mail";
 import { connectionSetupBlocked, ISOLATED_EXTERNAL_BLOCK } from "@/lib/isolated-test-desk";
-import { configuredPublicOrigin, zoomRedirectUri } from "@/lib/public-origin";
+import { configuredPublicOrigin, zoomClientIdError, zoomRedirectUri } from "@/lib/public-origin";
 
 async function zoomApp() {
   await ensureLinkTables();
@@ -25,6 +25,7 @@ export async function beginZoomSignIn(advisorId: number, slug: string) {
   if (!redirectUri) return { ok: false as const, error: "Set PUBLIC_APP_URL to this site's https address before Zoom sign-in. Nothing was started." };
   const app = await zoomApp();
   if (!app) return { ok: false as const, error: "Add the Zoom app in Superadmin first." };
+  if (zoomClientIdError(app.clientId)) return { ok: false as const, error: "The saved Zoom Client ID is not a Zoom app ID. Open Superadmin and paste the Client ID. Nothing was started." };
   const nonce = randomBytes(18).toString("base64url");
   const payload = Buffer.from(JSON.stringify({ id: advisorId, n: nonce, e: Date.now() + 20 * 60 * 1000 })).toString("base64url");
   const state = `${payload}.${signState(payload, await signingKey())}`;
@@ -95,6 +96,7 @@ export async function completeZoomSignIn(request: Request) {
   try {
     const app = await zoomApp();
     if (!app) return redirectDesk(saved.slug, "error", "Add the Zoom app in Superadmin first.");
+    if (zoomClientIdError(app.clientId)) return redirectDesk(saved.slug, "error", "The saved Zoom Client ID is not a Zoom app ID. Nothing was connected.");
     if (connectionSetupBlocked()) return redirectDesk(saved.slug, "error", ISOLATED_EXTERNAL_BLOCK);
     const body = new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri });
     const response = await fetch("https://zoom.us/oauth/token", {
