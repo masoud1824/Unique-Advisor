@@ -10,8 +10,6 @@ import { accessToken, listAdvisorLinkRows, readCalendars } from "../advisor-link
 import { connectionSetupBlocked, ISOLATED_EXTERNAL_BLOCK } from "../isolated-test-desk.ts";
 import { findMessagesBySubject } from "../mailbox-read.ts";
 import { accessTokenForAdvisor } from "../microsoft-mail.ts";
-import { outboundBlocked } from "../outbound-guard.ts";
-import { previewWritesBlocked } from "../preview-readonly.ts";
 import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
 import { unpackEletter } from "../eletter.ts";
@@ -19,7 +17,7 @@ import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpa
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
 import { sqlMeetingDesk } from "./meeting-store.ts";
-import { createApprovedOutlook, createApprovedZoom, meetingCapabilities, storedMicrosoftCalendarWrite, storedZoomMeetingWrite } from "./meeting-booking.ts";
+import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities } from "./meeting-booking.ts";
 
 function previewText(draft: WrittenDraft) {
   return draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
@@ -411,23 +409,19 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async readCalendarWindow(input) {
       const calendar = await readCalendars(advisorId, { start: input.startUtc, end: input.endUtc });
-      const events = (calendar.events || []).map((item) => ({
+      const events = (calendar.events || []).filter((item) => String(item.source || "") === "Outlook").map((item) => ({
         title: item.title || "Busy",
         start: item.start || "",
         end: item.end || "",
         source: item.source || "",
       }));
-      const truncated = Boolean(calendar.truncated);
+      const truncated = Boolean(calendar.outlookTruncated);
       const error = calendar.error || "";
-      const connected = Boolean(calendar.connected);
+      const connected = Boolean(calendar.outlookConnected);
       return { connected, covered: connected && !error && !truncated, truncated, error, events };
     },
     async readCapabilities() {
-      const [microsoft, zoom] = await Promise.all([
-        storedMicrosoftCalendarWrite(advisorId).catch(() => "not-visible" as const),
-        storedZoomMeetingWrite(advisorId).catch(() => "not-visible" as const),
-      ]);
-      return { microsoft, zoom, writesBlocked: outboundBlocked() || previewWritesBlocked() };
+      return currentMeetingGrants(advisorId);
     },
     async brand() {
       try {

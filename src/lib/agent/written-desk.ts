@@ -1071,6 +1071,12 @@ async function calendarConflictTurn(ports: WrittenPorts, userText: string): Prom
       pending = null;
     }
   }
+  const namedId = String(userText || "").match(/\bpending meeting #(\d+)\b/i);
+  const namedVersion = String(userText || "").match(/\bversion\s+(\d+)\b/i);
+  let mismatch = "";
+  if (namedId && pending && (pending.id !== Number(namedId[1]) || (namedVersion && pending.version !== Number(namedVersion[1])))) {
+    mismatch = `Pending meeting #${namedId[1]}${namedVersion ? ` version ${namedVersion[1]}` : ""} is not the saved proposal (#${pending.id} version ${pending.version}). It was not executed. The saved proposal was not changed.`;
+  }
   let status: StoredCapabilityStatus = { microsoft: "not-visible", zoom: "not-visible" };
   if (ports.readCapabilities) {
     try {
@@ -1080,7 +1086,7 @@ async function calendarConflictTurn(ports: WrittenPorts, userText: string): Prom
     }
   }
   const report = calendarConflictReport({ interval, window, pending });
-  return { text: `${report}\n${capabilityStatusText(status)}`, arguments: { kind: "calendar" } };
+  return { text: [report, mismatch, capabilityStatusText(status)].filter(Boolean).join("\n"), arguments: { kind: "calendar" } };
 }
 
 export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview; arguments?: Record<string, unknown> }> {
@@ -1823,6 +1829,23 @@ export async function runWrittenDesk(input: {
     const message = json.choices?.[0]?.message || {};
     const calls = Array.isArray(message.tool_calls) ? message.tool_calls as Array<{ id?: string; function?: { name?: string; arguments?: string } }> : [];
     if (!calls.length) {
+      if (calendarReadRequested(input.text) && statedInterval(input.text)) {
+        const checked = await calendarConflictTurn(input.ports, input.text);
+        tools.push({ name: "read_service", arguments: { kind: "calendar" }, result: clip(checked.text, 1200) });
+        return {
+          ok: true,
+          keywordFallback: false,
+          reply: checked.text,
+          actions: previews,
+          calledModel: true,
+          requestedModel,
+          returnedModel,
+          requestId: requestIds.join(","),
+          tools,
+          inputTokens,
+          outputTokens,
+        };
+      }
       if (tools.some((item) => item.name === "preview_card" || item.name === "list_cards")) {
         previews.push(...await missingCardPreviews(input.ports, input.text, previews));
       }
@@ -1907,6 +1930,11 @@ export async function runWrittenDesk(input: {
       if ((traceName === "propose_meeting" && /Pending meeting #\d+/.test(done.text)) || (traceName === "approve_pending" && input.ports.meetingDesk && (done.text.startsWith("Meeting result:") || /This message says not to send/i.test(done.text)))) {
         meetingReply = done.text;
       }
+    }
+    if (!calendarReply && calendarReadRequested(input.text) && statedInterval(input.text)) {
+      const checked = await calendarConflictTurn(input.ports, input.text);
+      tools.push({ name: "read_service", arguments: { kind: "calendar" }, result: clip(checked.text, 1200) });
+      calendarReply = checked.text;
     }
     if (calendarReply || meetingReply || dropboxReply || inboxReply) {
       return {

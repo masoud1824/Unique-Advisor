@@ -14,6 +14,7 @@ import {
   type MeetingPayload,
   type OutlookCreateResult,
   type StoredGrant,
+  type StoredCapabilityStatus,
   type ZoomCreateResult,
 } from "./meeting-approval.ts";
 
@@ -127,6 +128,31 @@ export async function createApprovedOutlook(advisorId: number, payload: MeetingP
   } catch {
     return { ok: "uncertain", error: "Outlook did not confirm the event. It was not retried. No separate email was sent." };
   }
+}
+
+/** Stored grant when the token already shows it. Otherwise one refresh, and the token is dropped. */
+export async function currentMeetingGrants(advisorId: number): Promise<StoredCapabilityStatus> {
+  const writesBlocked = providerWritesBlocked();
+  let microsoft: StoredGrant = "not-visible";
+  let zoom: StoredGrant = "not-visible";
+  try { microsoft = await storedMicrosoftCalendarWrite(advisorId); } catch { microsoft = "not-visible"; }
+  try { zoom = await storedZoomMeetingWrite(advisorId); } catch { zoom = "not-visible"; }
+  if (!writesBlocked && microsoft === "not-visible") {
+    try {
+      microsoft = storedGrantFromToken(await accessTokenForAdvisor(advisorId), "microsoft");
+    } catch {
+      microsoft = "not-visible";
+    }
+  }
+  if (!writesBlocked && zoom === "not-visible") {
+    try {
+      const grant = await zoomAccessGrant(advisorId);
+      if (grant?.scope) zoom = zoomMeetingWriteGranted(grant.scope) ? "granted" : "not-granted";
+    } catch {
+      zoom = "not-visible";
+    }
+  }
+  return { microsoft, zoom, writesBlocked };
 }
 
 /** Stored Microsoft token only. It does not refresh and it does not return the token. */

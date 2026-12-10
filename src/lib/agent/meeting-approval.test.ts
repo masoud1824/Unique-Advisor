@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { draftOnlyTurn, calendarReadForbidden, calendarReadRequested, meetingWriteForbidden } from "../advisor-intent.ts";
+import { draftOnlyTurn, calendarReadForbidden, calendarReadRequested, leavesCalendarAlone, meetingWriteForbidden } from "../advisor-intent.ts";
 import { dispatchTypedAdvisor, executeWrittenTool, sendNotAuthorized, type WrittenPorts } from "./written-desk.ts";
 import {
   approvalBinds,
@@ -377,6 +377,192 @@ describe("typed meeting approval", () => {
     assert.ok((store.match(/advisor_id = \$\{advisorId\}/g) || []).length >= 8);
   });
 });
+
+const PREFLIGHT = "Before approval, check Outlook for conflicts on December 11, 2026, from 10:00 to 10:15 a.m. America/Toronto and report whether the current Microsoft and Zoom connections have the write permissions required by pending meeting #8 version 1. This is a read-only check, not approval. Keep that proposal unchanged. Do not create a meeting, send an invitation, or change the calendar.";
+const PREFLIGHT_PARAPHRASE = "Read only, not approval. Check Outlook for a conflict from 10:00 a.m. to 10:15 a.m. on December 11, 2026, Toronto time, for pending meeting #1 version 1. Do not book or send an invitation.";
+const DO_NOT_CHECK = "Revise that reply. Show the full revised draft only. Do not send it, check the calendar, or book anything.";
+
+function openWindow(events: Array<{ title: string; start: string; end: string; source?: string }> = []) {
+  return { connected: true, covered: true, truncated: false, error: "", events };
+}
+
+describe("read-only meeting preflight", () => {
+  it("does not treat a write ban as a ban on an explicit Outlook read", () => {
+    assert.equal(calendarReadForbidden(PREFLIGHT), false);
+    assert.equal(calendarReadRequested(PREFLIGHT), true);
+    assert.equal(leavesCalendarAlone(PREFLIGHT), true);
+    assert.equal(draftOnlyTurn(PREFLIGHT), true);
+    assert.equal(statedInterval(PREFLIGHT)?.startLocal, "2026-12-11T10:00");
+    assert.equal(statedInterval(PREFLIGHT)?.endLocal, "2026-12-11T10:15");
+    assert.equal(zonedLocalToUtc("2026-12-11T10:00", "America/Toronto"), "2026-12-11T15:00:00Z");
+    assert.equal(zonedLocalToUtc("2026-12-11T10:15", "America/Toronto"), "2026-12-11T15:15:00Z");
+    assert.equal(calendarReadForbidden(DO_NOT_CHECK), true);
+    assert.equal(calendarReadRequested(DO_NOT_CHECK), false);
+    assert.equal(calendarReadRequested("Do not check the calendar."), false);
+    assert.equal(statedInterval("Show my calendar. Do not book a meeting."), null);
+  });
+
+  it("checks the exact window, leaves the proposal pending, and still approves later", async () => {
+    const { calls, desk, ports: base } = harness();
+    let seen: { startUtc?: string; endUtc?: string } = {};
+    const reads: string[] = [];
+    const toolPorts = ports(desk, {
+      async readService(kind) {
+        reads.push(kind);
+        return kind === "zoom"
+          ? "Upcoming Zoom meetings:\nZoom did not return any upcoming meetings.\nNothing was booked."
+          : `${kind} read succeeded. This read does not grant write permission.`;
+      },
+      async readCalendarWindow(input) {
+        seen = input;
+        return openWindow([{ title: "Outside", start: "2026-12-11T14:00:00Z", end: "2026-12-11T14:30:00Z", source: "Outlook" }]);
+      },
+      async readCapabilities() {
+        return { microsoft: "granted", zoom: "not-granted" };
+      },
+    });
+    await executeWrittenTool(toolPorts, "propose_meeting", PROPOSAL_ARGS, PROPOSE);
+    const before = await desk.latest();
+    await withModel(async () => {
+      const checked = scriptedModel([
+        { tools: [
+          { name: "read_service", arguments: { kind: "zoom" } },
+          { name: "propose_meeting", arguments: PROPOSAL_ARGS },
+          { name: "approve_pending", arguments: {} },
+          { name: "read_service", arguments: { kind: "calendar" } },
+        ] },
+        { content: "The slot is free and both write permissions are unconfirmed." },
+      ]);
+      const preflight = await dispatchTypedAdvisor({
+        text: PREFLIGHT,
+        history: [{ role: "assistant", content: "Pending meeting #1 version 1." }],
+        ports: toolPorts,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: checked.fetch,
+      });
+      assert.match(preflight.reply, /Calendar check:/);
+      assert.match(preflight.reply, /No overlapping event was returned/);
+      assert.match(preflight.reply, /Microsoft calendar write is granted/);
+      assert.match(preflight.reply, /Zoom meeting write is not granted/);
+      assert.match(preflight.reply, /not the saved proposal|#1 version 1 was not changed/);
+      assert.doesNotMatch(preflight.reply, /This turn is a draft only/);
+      assert.doesNotMatch(preflight.reply, /The slot is free/);
+      assert.doesNotMatch(preflight.reply, /no upcoming meetings/i);
+      assert.doesNotMatch(preflight.reply, /eyJ|Bearer /);
+      assert.equal(preflight.calledModel, false);
+      assert.equal(seen.startUtc, "2026-12-11T15:00:00Z");
+      assert.equal(seen.endUtc, "2026-12-11T15:15:00Z");
+      assert.equal(calls.zoom, 0);
+      assert.equal(calls.outlook, 0);
+      assert.equal(calls.capabilities, 0);
+      const pending = await desk.latest();
+      assert.equal(pending?.id, before?.id);
+      assert.equal(pending?.version, 1);
+      assert.equal(pending?.status, "pending");
+      assert.equal(pending?.payload.recipient, "info@zangenehlaw.ca");
+
+      const paraphrase = scriptedModel([{ content: "You are free. I already created the Zoom meeting." }]);
+      const second = await dispatchTypedAdvisor({
+        text: PREFLIGHT_PARAPHRASE,
+        ports: toolPorts,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: paraphrase.fetch,
+      });
+      assert.match(second.reply, /Calendar check:/);
+      assert.match(second.reply, /Pending meeting #1 version 1 was not changed/);
+      assert.doesNotMatch(second.reply, /You are free|already created/);
+      assert.equal(calls.zoom, 0);
+
+      const approved = scriptedModel([{ tools: [{ name: "approve_pending", arguments: {} }] }, { content: "All steps succeeded." }]);
+      const done = await dispatchTypedAdvisor({
+        text: APPROVAL,
+        ports: toolPorts,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: approved.fetch,
+      });
+      assert.match(done.reply, /Zoom meeting 9001/);
+      assert.match(done.reply, /Outlook event AA11/);
+      assert.equal(calls.zoom, 1);
+      assert.equal(calls.outlook, 1);
+    });
+    assert.equal(base.designs.length, 0);
+  });
+
+  it("does not call a covered window free when the read is incomplete, and still blocks do-not-check", async () => {
+    const { calls, desk } = harness();
+    let windows = 0;
+    const toolPorts = ports(desk, {
+      async readCalendarWindow() {
+        windows += 1;
+        return { connected: true, covered: false, truncated: true, error: "", events: [] };
+      },
+      async readCapabilities() {
+        return { microsoft: "not-visible", zoom: "not-visible" };
+      },
+    });
+    await executeWrittenTool(toolPorts, "propose_meeting", PROPOSAL_ARGS, PROPOSE);
+    const truncated = await executeWrittenTool(toolPorts, "read_service", { kind: "calendar" }, PREFLIGHT);
+    assert.match(truncated.text, /truncated or does not cover/);
+    assert.match(truncated.text, /unconfirmed/);
+    assert.doesNotMatch(truncated.text, /No overlapping event was returned/);
+    const errored = await executeWrittenTool(toolPorts, "list_calendar", {}, PREFLIGHT_PARAPHRASE);
+    assert.equal(windows >= 1, true);
+    const broken = ports(desk, {
+      async readCalendarWindow() {
+        windows += 1;
+        return { connected: true, covered: true, truncated: false, error: "Outlook calendar read failed (503).", events: [] };
+      },
+      async readCapabilities() {
+        return { microsoft: "granted", zoom: "granted" };
+      },
+    });
+    const failed = await executeWrittenTool(broken, "read_service", { kind: "calendar" }, PREFLIGHT_PARAPHRASE);
+    assert.match(failed.text, /503/);
+    assert.match(failed.text, /Availability was not inferred/);
+    assert.doesNotMatch(failed.text, /No overlapping event was returned/);
+    const undated = ports(desk, {
+      async readCalendarWindow() {
+        windows += 1;
+        return openWindow([{ title: "Busy", start: "2026-12-11T15:05:00Z", end: "", source: "Outlook" }]);
+      },
+      async readCapabilities() {
+        return { microsoft: "not-granted", zoom: "granted" };
+      },
+    });
+    const missingEnd = await executeWrittenTool(undated, "read_service", { kind: "calendar" }, PREFLIGHT_PARAPHRASE);
+    assert.match(missingEnd.text, /without a start or an end/);
+    assert.doesNotMatch(missingEnd.text, /No overlapping event was returned/);
+    const clash = ports(desk, {
+      async readCalendarWindow() {
+        return openWindow([{ title: "Board call", start: "2026-12-11T15:00:00Z", end: "2026-12-11T15:10:00Z", source: "Outlook" }]);
+      },
+      async readCapabilities() {
+        return { microsoft: "not-granted", zoom: "not-visible" };
+      },
+    });
+    const overlap = await executeWrittenTool(clash, "read_service", { kind: "calendar" }, PREFLIGHT_PARAPHRASE);
+    assert.match(overlap.text, /Board call/);
+    assert.match(overlap.text, /Microsoft calendar write is not granted/);
+    assert.doesNotMatch(overlap.text, /No overlapping event was returned/);
+    const blocked = await executeWrittenTool(toolPorts, "list_calendar", {}, DO_NOT_CHECK);
+    assert.match(blocked.text, /draft only/);
+    assert.match(blocked.text, /checked on the calendar/);
+    const direct = await executeWrittenTool(toolPorts, "read_service", { kind: "calendar" }, "Do not check the calendar.");
+    assert.match(direct.text, /draft only/);
+    const proposed = await executeWrittenTool(toolPorts, "propose_meeting", PROPOSAL_ARGS, PREFLIGHT);
+    assert.match(proposed.text, /draft only|not changed/);
+    const saved = await desk.latest();
+    assert.equal(saved?.status, "pending");
+    assert.equal(saved?.version, 1);
+    assert.equal(calls.zoom, 0);
+    assert.equal(calls.outlook, 0);
+    assert.equal(errored.text.length > 0, true);
+  });
+});
+
 
 const SAVED_ROW = {
   id: 8,

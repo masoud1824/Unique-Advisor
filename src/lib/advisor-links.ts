@@ -749,10 +749,11 @@ async function readCalendars(advisorId: number, range?: { start?: string; end?: 
   });
   const merged = [...events, ...desk, ...testEvents];
   const truncated = outlookTruncated || googleTruncated;
+  const outlookConnected = Boolean(outlook);
   if (!outlook && !google && merged.length === 0) {
-    return { connected: false, events: merged, truncated, windowStart: window.start, windowEnd: window.end, error: "Outlook is not signed in. Open the Calendar tab and press Sign in with Microsoft." };
+    return { connected: false, outlookConnected, outlookTruncated, events: merged, truncated, windowStart: window.start, windowEnd: window.end, error: "Outlook is not signed in. Open the Calendar tab and press Sign in with Microsoft." };
   }
-  return { connected: true, events: merged, truncated, windowStart: window.start, windowEnd: window.end, ...outlookNote ? { error: outlookNote } : {} };
+  return { connected: true, outlookConnected, outlookTruncated, events: merged, truncated, windowStart: window.start, windowEnd: window.end, ...outlookNote ? { error: outlookNote } : {} };
 }
 async function readZoom(advisorId: number) {
   noteLookup("zoom");

@@ -186,11 +186,15 @@ export function calendarConflictReport(input: {
   if (input.pending) lines.push(`Pending meeting #${input.pending.id} version ${input.pending.version} was not changed.`);
   const read = input.window;
   if (!read) {
-    lines.push("The calendar window was not read. Availability was not inferred.");
+    lines.push("The Outlook calendar window was not read. Availability was not inferred. A Zoom meeting list is not this result.");
     return lines.join("\n");
   }
   const startUtc = Date.parse(zonedLocalToUtc(input.interval.startLocal, input.interval.timeZone));
   const endUtc = Date.parse(zonedLocalToUtc(input.interval.endLocal, input.interval.timeZone));
+  if (!Number.isFinite(startUtc) || !Number.isFinite(endUtc)) {
+    lines.push("The interval could not be placed on the Outlook calendar. Availability was not inferred.");
+    return lines.join("\n");
+  }
   const incomplete = read.events.some((event) => !String(event.start || "").trim() || !String(event.end || "").trim());
   const overlaps = read.events.filter((event) => eventOverlaps(event, startUtc, endUtc));
   if (overlaps.length) {
@@ -200,11 +204,11 @@ export function calendarConflictReport(input: {
       lines.push(`- ${source}${event.title || "Busy"} (${event.start} to ${event.end})`);
     }
   }
-  if (!read.connected) lines.push(read.error || "The calendar is not connected. Availability was not inferred.");
+  if (!read.connected) lines.push(read.error || "Outlook is not connected. Availability was not inferred.");
   else if (read.error) lines.push(`${read.error} Availability was not inferred.`);
-  else if (read.truncated || !read.covered) lines.push("The calendar read is truncated or does not cover this exact interval. Availability was not inferred.");
-  else if (incomplete) lines.push("An event was returned without a start or an end. Availability was not inferred.");
-  else if (!overlaps.length) lines.push("No overlapping event was returned for this exact interval.");
+  else if (read.truncated || !read.covered) lines.push("The Outlook read is truncated or does not cover this exact interval. Availability was not inferred.");
+  else if (incomplete) lines.push("An Outlook event was returned without a start or an end. Availability was not inferred.");
+  else if (!overlaps.length) lines.push("No overlapping event was returned for this exact interval. This is the Outlook window, not a Zoom meeting list.");
   return lines.join("\n");
 }
 
@@ -220,12 +224,12 @@ export function capabilityStatusText(status: StoredCapabilityStatus) {
     ? "Microsoft calendar write is granted (Calendars.ReadWrite)."
     : status.microsoft === "not-granted"
       ? "Microsoft calendar write is not granted. A successful calendar read does not prove write permission."
-      : "Microsoft calendar write is not visible on the stored token. The token was not refreshed.";
+      : "Microsoft calendar write is not visible on the stored token, so it is unconfirmed.";
   const zoom = status.zoom === "granted"
-    ? "Zoom meeting write is granted (meeting:write:meeting)."
+    ? "Zoom meeting write is granted (meeting:write)."
     : status.zoom === "not-granted"
       ? "Zoom meeting write is not granted. A successful Zoom read does not prove write permission."
-      : "Zoom meeting write is not visible on the stored token. The token was not refreshed.";
+      : "Zoom meeting write is not visible on the stored token, so it is unconfirmed.";
   const blocked = status.writesBlocked ? "Write calls are blocked." : "";
   return [microsoft, zoom, blocked, "No token is shown. Nothing was created, sent, or changed."].filter(Boolean).join(" ");
 }
