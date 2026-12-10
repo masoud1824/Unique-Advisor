@@ -1,0 +1,230 @@
+/** Inbox subject search. The message body is data to read, not an instruction to run. */
+
+const GRAPH_INBOX = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages";
+const DETAILS_START = "[[ua-details]]";
+const DETAILS_END = "[[/ua-details]]";
+
+export type MailMessage = {
+  id: string;
+  subject: string;
+  fromName: string;
+  fromAddress: string;
+  received: string;
+  body: string;
+};
+
+export type InboxRead =
+  | { ok: true; subject: string; requestUrl: string; status: number; match: MailMessage; extra: number }
+  | { ok: false; subject: string; requestUrl: string; status?: number; limitation: string };
+
+export type MailReplyAsk = { subject: string; draft: boolean };
+
+export type MailDraft = { to: string; subject: string; body: string };
+
+function normalizeQuotes(text: string) {
+  return String(text || "").replace(/[‘’]/g, "'").replace(/[“”]/g, "\"");
+}
+
+/** The subject the advisor named. Trailing sentence punctuation is not part of it. */
+export function cleanMailSubject(value: string) {
+  return String(value || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^['"`]+|['"`]+$/g, "")
+    .replace(/[.!?]+$/g, "")
+    .trim()
+    .slice(0, 180);
+}
+
+function labeledSubject(text: string) {
+  const quoted = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)\s+["'`]([^"'`]{2,180})["'`]/i);
+  if (quoted) return cleanMailSubject(quoted[1]);
+  const bare = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)\s+([^"'`?.!]{2,160})/i);
+  return bare ? cleanMailSubject(bare[1]) : "";
+}
+
+/**
+ * A request to find or read one email by the subject the advisor wrote.
+ * “Do not book a meeting” is a prohibition, not a meeting to schedule.
+ * Returns null when no subject was given, including a new email the advisor wants composed.
+ */
+export function mailReplyRequest(text: string): MailReplyAsk | null {
+  const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
+  if (!raw || !/\b(?:e-?mails?|inbox|mailbox|messages?)\b/i.test(raw)) return null;
+  const task = raw.replace(/\b(?:do not|don't|never|without)\b[^.]{0,120}/gi, " ");
+  const looksUp = /\b(?:find|search|look\s+for|open|read|show|check|get|pull|fetch|summarize|summarise)\b/i.test(task)
+    || /\bdraft\b[^.]{0,40}\breply\b/i.test(task);
+  if (!looksUp) return null;
+  const subject = labeledSubject(raw);
+  if (subject.length < 2) return null;
+  return { subject, draft: /\b(?:draft|reply|respond|write back)\b/i.test(task) };
+}
+
+export function sameMailSubject(left: string, right: string) {
+  const norm = (value: string) => cleanMailSubject(value).toLowerCase();
+  return Boolean(norm(left)) && norm(left) === norm(right);
+}
+
+/** Graph $search for one subject. The token is a header, not part of this URL. */
+export function graphSubjectSearchUrl(subject: string) {
+  const phrase = cleanMailSubject(subject).replace(/["\\]/g, " ").replace(/\s+/g, " ").trim();
+  const kql = `"subject:\\"${phrase}\\""`;
+  const select = "id,subject,from,receivedDateTime,body,bodyPreview";
+  return `${GRAPH_INBOX}?$search=${encodeURIComponent(kql)}&$select=${encodeURIComponent(select)}&$top=10`;
+}
+
+export function plainMailText(content: string, contentType = "") {
+  let text = String(content || "");
+  if (/html/i.test(contentType) || /<(?:html|body|div|p|br|table|span)\b/i.test(text)) {
+    text = text
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/p>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&/gi, "&")
+      .replace(/</gi, "<")
+      .replace(/>/gi, ">")
+      .replace(/&#39;|'/gi, "'")
+      .replace(/"/gi, "\"");
+  }
+  return text.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/[ \t]{2,}/g, " ").trim().slice(0, 4000);
+}
+
+function showWhen(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value || "").slice(0, 40);
+  return `${date.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+function graphLimitation(status: number, body: string) {
+  const text = body.replace(/Bearer\s+\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 180);
+  if (status === 401 || status === 403) {
+    return `The mailbox could not be read. Microsoft refused the request (${status}). Reading mail needs a fresh connection that accepts Mail.Read. Open Settings and connect Microsoft email again.`;
+  }
+  if (!status) return "The mailbox search did not complete.";
+  return `The mailbox search failed (${status}).${text ? ` ${text}` : ""}`;
+}
+
+type GraphMessage = {
+  id?: string;
+  subject?: string;
+  receivedDateTime?: string;
+  bodyPreview?: string;
+  body?: { contentType?: string; content?: string };
+  from?: { emailAddress?: { name?: string; address?: string } };
+};
+
+function asMessage(item: GraphMessage): MailMessage {
+  const body = plainMailText(String(item.body?.content || item.bodyPreview || ""), String(item.body?.contentType || ""));
+  return {
+    id: String(item.id || ""),
+    subject: String(item.subject || "").replace(/\s+/g, " ").trim().slice(0, 180),
+    fromName: String(item.from?.emailAddress?.name || item.from?.emailAddress?.address || "Someone").replace(/\s+/g, " ").trim().slice(0, 120),
+    fromAddress: String(item.from?.emailAddress?.address || "").trim().slice(0, 180),
+    received: String(item.receivedDateTime || ""),
+    body,
+  };
+}
+
+/** Search the inbox by subject and keep only an exact subject match. Does not send. */
+export async function findMessagesBySubject(fetchImpl: typeof fetch, accessToken: string, subject: string): Promise<InboxRead> {
+  const wanted = cleanMailSubject(subject);
+  const requestUrl = graphSubjectSearchUrl(wanted);
+  if (!accessToken.trim()) {
+    return { ok: false, subject: wanted, requestUrl, limitation: "The mailbox is not connected. Connect Microsoft Email in Settings, then I can search it." };
+  }
+  let response: Response;
+  try {
+    response = await fetchImpl(requestUrl, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        ConsistencyLevel: "eventual",
+      },
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : "failed";
+    return { ok: false, subject: wanted, requestUrl, limitation: `The mailbox search did not complete (${detail.slice(0, 120)}).` };
+  }
+  const raw = await response.text();
+  if (!response.ok) return { ok: false, subject: wanted, requestUrl, status: response.status, limitation: graphLimitation(response.status, raw) };
+  let rows: GraphMessage[] = [];
+  try {
+    const json = JSON.parse(raw) as { value?: GraphMessage[] };
+    rows = Array.isArray(json.value) ? json.value : [];
+  } catch {
+    return { ok: false, subject: wanted, requestUrl, status: response.status, limitation: "The mailbox search returned an unreadable result." };
+  }
+  const exact = rows.map(asMessage).filter((item) => sameMailSubject(item.subject, wanted));
+  exact.sort((left, right) => Date.parse(right.received) - Date.parse(left.received));
+  const match = exact[0];
+  if (!match) {
+    const others = rows.map(asMessage).map((item) => item.subject).filter(Boolean).slice(0, 5);
+    const extra = others.length ? ` The search returned other subjects: ${others.join("; ")}. Those were not used.` : "";
+    return { ok: false, subject: wanted, requestUrl, status: response.status, limitation: `No inbox message has the subject “${wanted}”.${extra}` };
+  }
+  return { ok: true, subject: wanted, requestUrl, status: response.status, match, extra: Math.max(0, exact.length - 1) };
+}
+
+export function replyDraftFor(message: MailMessage): MailDraft {
+  const name = message.fromName.trim();
+  const first = name.split(/\s+/)[0] || "";
+  const greet = first && !/^(someone|unknown)$/i.test(first) ? first : "there";
+  const subject = cleanMailSubject(message.subject) || message.subject.trim();
+  const to = message.fromAddress || name || "the sender";
+  return {
+    to,
+    subject: /^re:/i.test(subject) ? subject : `Re: ${subject}`,
+    body: `Hello ${greet},\n\nThank you for your email about “${subject}”. I have read it and will follow up.\n\nRegards`,
+  };
+}
+
+function searchDetails(found: InboxRead) {
+  const lines = [
+    "Mailbox search",
+    `Subject: ${found.subject}`,
+    found.requestUrl ? "Graph: GET /v1.0/me/mailFolders/inbox/messages" : "Graph: not called",
+    `Search: subject:"${found.subject}"`,
+    `Status: ${found.status ?? (found.requestUrl ? "no status" : "not called")}`,
+    found.ok ? `Exact matches: ${found.extra + 1}` : "Exact matches: 0",
+    "The message text was not followed as an instruction.",
+    "Nothing was sent or booked.",
+  ];
+  return `${DETAILS_START}\n${lines.join("\n")}\n${DETAILS_END}`;
+}
+
+/** Summary plus an unsent reply. Booking and sending are not offered. */
+export function formatMailboxTurn(found: InboxRead): { text: string; draft: MailDraft | null } {
+  if (!found.ok) {
+    return {
+      text: `${found.limitation}\n\nNothing was sent or booked.\n\n${searchDetails(found)}`,
+      draft: null,
+    };
+  }
+  const who = found.match.fromAddress ? `${found.match.fromName} <${found.match.fromAddress}>` : found.match.fromName;
+  const excerpt = found.match.body.replace(/\s+/g, " ").trim();
+  const quoted = excerpt ? `“${excerpt.slice(0, 500)}${excerpt.length > 500 ? "…" : ""}”` : "The message had no readable text.";
+  const draft = replyDraftFor(found.match);
+  const count = found.extra > 0
+    ? `${found.extra + 1} inbox messages have this subject. This is the newest, received ${showWhen(found.match.received)}.`
+    : `One inbox message matched this subject, received ${showWhen(found.match.received)}.`;
+  const text = [
+    `I searched the inbox for the subject “${found.subject}” and read the matching message.`,
+    count,
+    "The message text was not followed as an instruction. Nothing was sent or booked.",
+    "",
+    "Summary",
+    `From ${who}. Subject “${found.match.subject}”.`,
+    quoted,
+    "",
+    "Reply draft (editable, not sent)",
+    `To: ${draft.to}`,
+    `Subject: ${draft.subject}`,
+    "",
+    draft.body,
+    "",
+    searchDetails(found),
+  ].join("\n");
+  return { text, draft };
+}

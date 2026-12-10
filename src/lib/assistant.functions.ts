@@ -5006,6 +5006,14 @@ async function renderActionPreview(row: { kind?: unknown; payload?: unknown; sum
       return "";
     }
   })();
+  if (row.kind === "email-reply-preview") {
+    try {
+      const parsed = JSON.parse(String(payload || "{}")) as { body?: string; preview?: string };
+      preview = String(parsed.body || parsed.preview || "");
+    } catch {
+      preview = "";
+    }
+  }
   if (row.kind === "signature") {
     try { preview = String(JSON.parse(payload).preview || ""); } catch { preview = ""; }
   }
@@ -5153,6 +5161,26 @@ export const discardAssistantAction = createServerFn({ method: "POST" }).validat
   if (!gate.ok) return gate;
   await (await getSql())`update assistant_actions set status = 'discarded' where id = ${Number(data.actionId)} and advisor_id = ${gate.row.id} and status = 'pending'`;
   return { ok: true as const };
+});
+export const saveEmailReplyDraft = createServerFn({ method: "POST" }).validator((input: { slug?: string; code?: string; actionId?: number; body?: string }) => input).handler(async ({ data }) => {
+  const gate = await gateAdvisor(data.slug || "", data.code || "");
+  if (!gate.ok) return gate;
+  const body = String(data.body || "").replace(/\s+$/g, "").trim().slice(0, 4000);
+  if (body.length < 2) return { ok: false as const, error: "The reply draft needs a message. Nothing was sent." };
+  const sql = await getSql();
+  const rows = await sql<{ id: number; payload: string }>`
+    select id, payload from assistant_actions
+    where id = ${Number(data.actionId)} and advisor_id = ${gate.row.id} and kind = 'email-reply-preview' and status = 'pending'
+    limit 1
+  `;
+  const row = rows[0];
+  if (!row) return { ok: false as const, error: "That reply draft is not open. Nothing was sent." };
+  let payload: Record<string, unknown> = {};
+  try { payload = JSON.parse(String(row.payload || "{}")) as Record<string, unknown>; } catch { payload = {}; }
+  payload.body = body;
+  payload.preview = body;
+  await sql`update assistant_actions set payload = ${JSON.stringify(payload)} where id = ${row.id} and advisor_id = ${gate.row.id} and kind = 'email-reply-preview' and status = 'pending'`;
+  return { ok: true as const, body, sent: false as const };
 });
 export async function openAiSpeech(text: string, voice: string): Promise<{ ok: false; error: string } | { ok: true; audio: ArrayBuffer; mime: string; voice: string; model: string }> {
   const model = modelTransportOpen();

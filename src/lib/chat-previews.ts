@@ -30,6 +30,7 @@ export function previewTitle(kind: string) {
   if (kind === "newsletter" || kind === "newsletter-preview") return "Newsletter preview";
   if (kind === "campaign" || kind === "campaign-preview") return "Campaign preview";
   if (kind === "signature") return "Signature preview";
+  if (kind === "email-reply-preview") return "Reply draft";
   return "Waiting for approval";
 }
 

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { approveAssistantAction, approveAssistantDraft, askAssistant, deleteAssistantChat, discardAssistantAction, discardAssistantDraft, listAssistantActions, listAssistantDrafts, listAssistantMessages, runMorningCheck, saveAssistantRules, speakAssistant, startAssistantChat, transcribeAssistant, warmAssistantVoice } from "@/lib/assistant.functions";
+import { approveAssistantAction, approveAssistantDraft, askAssistant, deleteAssistantChat, discardAssistantAction, discardAssistantDraft, listAssistantActions, listAssistantDrafts, listAssistantMessages, runMorningCheck, saveAssistantRules, saveEmailReplyDraft, speakAssistant, startAssistantChat, transcribeAssistant, warmAssistantVoice } from "@/lib/assistant.functions";
 import { assistantPieces, splitDeskDetails } from "@/lib/assistant-reply";
 import { BROWSER_VOICE_FALLBACK, isEcho, playStoredReply, playableReplyLine, prepareDeskCommand, preferredBrowserVoice, repeatsRequest, shouldBargeIn, shouldCaptureSpeech, spokenBrief, transcriptHold, voiceAudible, type ClipPlay } from "@/lib/voice-desk";
 import { applyChosenName, isHearingCheck, resolveSpokenContact, spokenNameOptions, type SpokenMatch } from "@/lib/contact-match";
@@ -54,14 +54,21 @@ function previewAllowsSend(action: Action) {
   return previewCanSend(action);
 }
 
-function MailPreview({ action, busy, onApprove, onDiscard }: { action: Action; busy: boolean; onApprove: (id: number) => void; onDiscard: (id: number) => void }) {
+function MailPreview({ action, busy, onApprove, onDiscard, onSaveDraft }: { action: Action; busy: boolean; onApprove: (id: number) => void; onDiscard: (id: number) => void; onSaveDraft?: (id: number, body: string) => Promise<{ ok: boolean; error?: string }> }) {
   const sendable = previewAllowsSend(action);
   const historical = Boolean(action.status && action.status !== "pending");
+  const editable = action.kind === "email-reply-preview";
+  const [draftBody, setDraftBody] = useState(action.preview || "");
+  const [draftNote, setDraftNote] = useState("");
+  useEffect(() => {
+    setDraftBody(action.preview || "");
+  }, [action.id, action.preview]);
   return (
-    <article className="ua-mail-preview rounded-lg border p-3" data-preview-id={action.id} data-can-send={sendable ? "yes" : "no"} data-preview-status={action.status || "pending"} style={{ borderColor: sendable ? "#b42318" : "#d5e4f2", background: sendable ? "#fff8f6" : "#f7fbfe" }}>
+    <article className="ua-mail-preview rounded-lg border p-3" data-preview-id={action.id} data-can-send={sendable ? "yes" : "no"} data-preview-status={action.status || "pending"} data-reply-draft={editable ? "yes" : "no"} style={{ borderColor: sendable ? "#b42318" : "#d5e4f2", background: sendable ? "#fff8f6" : "#f7fbfe" }}>
       <p className="text-sm font-extrabold" style={{ color: sendable ? "#b42318" : "#0f4c81" }}>{previewTitle(action.kind)}</p>
       <p className="mt-1 text-sm font-semibold">{action.summary}</p>
       {historical && <p className="mt-2 text-sm" style={{ color: "#5a6a7a" }}>Earlier preview kept with this message. Nothing can be sent from it.</p>}
+      {editable && <p className="mt-2 text-sm" style={{ color: "#5a6a7a" }}>Edit the reply below. Nothing is sent from this draft.</p>}
       {sendable && (
         <div className="mt-3 flex flex-wrap gap-2">
           <button type="button" className="ua-btn" disabled={busy} onClick={() => onApprove(action.id)}>{action.kind === "campaign" ? "Run the campaign" : action.kind === "signature" || action.kind === "card" || action.kind === "eletter" || action.kind === "newsletter" ? "Approve and send" : "Approve"}</button>
@@ -71,7 +78,17 @@ function MailPreview({ action, busy, onApprove, onDiscard }: { action: Action; b
       {action.previewImage && !action.previewHtml && (
         <img src={action.previewImage} alt="" className="mt-3 w-full rounded-lg border bg-white" style={{ borderColor: "#e1e8ef" }} />
       )}
-      {action.previewHtml ? (
+      {editable ? (
+        <div className="mt-3 grid gap-2">
+          <textarea value={draftBody} onChange={(event) => { setDraftBody(event.target.value); setDraftNote(""); }} maxLength={4000} rows={6} className="ua-field font-normal" aria-label="Reply draft" />
+          <button type="button" className="ua-btn-line" style={{ width: "fit-content", padding: "8px 12px" }} disabled={busy} onClick={() => {
+            void (onSaveDraft ? onSaveDraft(action.id, draftBody) : Promise.resolve({ ok: false, error: "This draft could not be saved. Nothing was sent." })).then((saved) => {
+              setDraftNote(saved.ok ? "Draft saved. Nothing was sent." : saved.error || "This draft could not be saved. Nothing was sent.");
+            });
+          }}>Save draft</button>
+          {draftNote && <p className="text-sm font-semibold" style={{ color: draftNote.startsWith("Draft saved") ? "#0d7a4f" : "#b42318" }}>{draftNote}</p>}
+        </div>
+      ) : action.previewHtml ? (
         <iframe
           title={`Mail preview ${action.id}`}
           sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
@@ -2170,6 +2187,12 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     await refresh();
   }
 
+  async function saveReplyDraft(id: number, body: string) {
+    const result = await saveEmailReplyDraft({ data: { slug: desk.slug, code, actionId: id, body } });
+    if (!result.ok) return { ok: false, error: result.error };
+    return { ok: true };
+  }
+
   const linkedPreviewIds = new Set(turns.flatMap((turn) => (turn.previews || []).map((item) => item.id)));
   const trayActions = actions.filter((item) => trayOffers(item, linkedPreviewIds));
   const liveState = playingReply || voicePhase === "speaking"
@@ -2353,7 +2376,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
                   {turn.previews && turn.previews.length > 0 && (
                     <div className="mt-3 grid gap-3">
                       {turn.previews.map((action) => (
-                        <MailPreview key={action.id} action={action} busy={busy} onApprove={(id) => void approveAction(id)} onDiscard={(id) => void discardAction(id)} />
+                        <MailPreview key={action.id} action={action} busy={busy} onApprove={(id) => void approveAction(id)} onDiscard={(id) => void discardAction(id)} onSaveDraft={saveReplyDraft} />
                       ))}
                     </div>
                   )}
@@ -2371,7 +2394,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
             {trayActions.length > 0 && (
               <div className="ua-assist-tray grid gap-3 border-t p-3" style={{ borderColor: "#e1e8ef" }}>
                 {trayActions.map((action) => (
-                  <MailPreview key={action.id} action={action} busy={busy} onApprove={(id) => void approveAction(id)} onDiscard={(id) => void discardAction(id)} />
+                  <MailPreview key={action.id} action={action} busy={busy} onApprove={(id) => void approveAction(id)} onDiscard={(id) => void discardAction(id)} onSaveDraft={saveReplyDraft} />
                 ))}
               </div>
             )}

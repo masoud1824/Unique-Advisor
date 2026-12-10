@@ -7,6 +7,9 @@ import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
 import { collapseSavedFormNotes, declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, libraryKey, preferredSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
 import { accessToken, listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
+import { connectionSetupBlocked, ISOLATED_EXTERNAL_BLOCK } from "../isolated-test-desk.ts";
+import { findMessagesBySubject } from "../mailbox-read.ts";
+import { accessTokenForAdvisor } from "../microsoft-mail.ts";
 import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
 import { unpackEletter } from "../eletter.ts";
@@ -333,6 +336,20 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const sql = await getSql();
       const query = <T = Record<string, unknown>>(text: string, params?: unknown[]) => sql.query<T>(text, params);
       return reportContactBirthdays({ query }, advisorId, when);
+    },
+    async readInboxSubject(subject) {
+      const wanted = String(subject || "").trim();
+      if (connectionSetupBlocked()) return { ok: false as const, subject: wanted, requestUrl: "", limitation: ISOLATED_EXTERNAL_BLOCK };
+      try {
+        const token = await accessTokenForAdvisor(advisorId);
+        return await findMessagesBySubject(fetch, token, wanted);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "The mailbox could not be searched.";
+        const limitation = /connect microsoft/i.test(message)
+          ? "The mailbox is not connected. Connect Microsoft Email in Settings, then I can search it."
+          : message.slice(0, 240);
+        return { ok: false as const, subject: wanted, requestUrl: "", limitation };
+      }
     },
     async readService(kind, request) {
       if (kind === "calendar") {
