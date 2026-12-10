@@ -16,6 +16,8 @@ import { unpackEletter } from "../eletter.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
+import { sqlMeetingDesk } from "./meeting-store.ts";
+import { createApprovedOutlook, createApprovedZoom, meetingCapabilities } from "./meeting-booking.ts";
 
 function previewText(draft: WrittenDraft) {
   return draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
@@ -46,7 +48,13 @@ function unpackRow(row: { id: number; body: string } | undefined): WrittenDraft 
 }
 
 export function createWrittenPorts(advisorId: number, slug: string, code: string, preferredLetterId = 0): WrittenPorts {
+  const meetingDesk = sqlMeetingDesk(advisorId, {
+    capabilities: (payload) => meetingCapabilities(advisorId, payload),
+    createZoom: (payload) => createApprovedZoom(advisorId, payload),
+    createOutlook: (payload, zoom) => createApprovedOutlook(advisorId, payload, zoom),
+  });
   return {
+    meetingDesk,
     designs: NEWSLETTER_DESIGNS.map((item) => ({ id: item.id, name: item.name, detail: item.detail })),
     async getDraft() {
       const sql = await getSql();
@@ -216,10 +224,11 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const draft = await this.getDraft();
       const sql = await getSql();
       const pending = await sql<{ id: number; status: string; summary: string }>`select id, status, summary from assistant_actions where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending' order by id desc limit 1`.catch(() => []);
+      const meeting = await sql<{ id: number; summary: string }>`select id, summary from assistant_actions where advisor_id = ${advisorId} and kind = 'meeting-approval' and status = 'pending' order by id desc limit 1`.catch(() => []);
       const connections = await this.listConnections();
       return {
         task: draft?.letterId ? `newsletter #${draft.letterId}` : "none",
-        pending: pending[0] ? `#${pending[0].id} ${pending[0].summary}` : "none",
+        pending: meeting[0] ? `meeting #${meeting[0].id} ${meeting[0].summary}` : pending[0] ? `#${pending[0].id} ${pending[0].summary}` : "none",
         mailbox: /Mailbox: connected/i.test(connections),
         dropbox: /Dropbox: connected/i.test(connections),
       };
@@ -230,6 +239,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async cancelPending() {
       const sql = await getSql();
+      await sql`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and kind = 'meeting-approval' and status = 'pending'`.catch(() => undefined);
       const rows = await sql<{ id: number }>`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending' returning id`.catch(() => []);
       return rows.length ? `Cancelled approval #${rows[0].id}. It will not run. Nothing was sent.` : "Nothing was waiting. Nothing was sent.";
     },

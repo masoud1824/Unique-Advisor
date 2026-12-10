@@ -615,6 +615,36 @@ async function accessToken(advisorId: number, provider: string) {
     return null;
   }
 }
+
+/** Refreshes this advisor's Zoom grant and returns its scope. The token is not logged. */
+async function zoomAccessGrant(advisorId: number): Promise<{ token: string; scope: string } | null> {
+  await ensureLinkTables();
+  const row = (await (await getSql())<{ refresh_token: string }>`
+    select refresh_token from advisor_links
+    where advisor_id = ${advisorId} and provider = 'zoom'
+  `)[0];
+  if (!row?.refresh_token || row.refresh_token === "s2s") return null;
+  try {
+    const refresh = await openSecret(row.refresh_token);
+    if (!refresh) return null;
+    const next = await tokenPost("zoom", new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh }));
+    const access = String(next.access_token || "");
+    const scope = String(next.scope || "");
+    if (!access) return null;
+    const storedRefresh = next.refresh_token ? await sealSecret(String(next.refresh_token)) : row.refresh_token;
+    await (await getSql())`
+      update advisor_links
+      set access_token = ${await sealSecret(access)},
+          refresh_token = ${storedRefresh},
+          expires_at = ${Date.now() + (Number(next.expires_in) || 3600) * 1e3}
+      where advisor_id = ${advisorId} and provider = 'zoom'
+    `;
+    return { token: access, scope };
+  } catch {
+    return null;
+  }
+}
+
 function graphWhen(value: string) {
   const raw = String(value || "").trim();
   if (!raw) return "";
@@ -1392,5 +1422,6 @@ export {
   storedMailboxLink,
   syncDeskCalendar,
   takeLinkState,
-  testCalendarOn
+  testCalendarOn,
+  zoomAccessGrant
 };

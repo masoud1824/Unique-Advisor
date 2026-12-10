@@ -4,6 +4,7 @@ import { contentHoldKind, deliveryRequested, isNewNewsletterDraft, withoutNegate
 import { asksArchiveSearch, asksContactRecord, asksExplicitWebFormSearch, editsDraftWording, namedPeople, readsCalendarList } from "./delivery-audience.ts";
 import { contactDeliveryBlock } from "./desk-workflows.ts";
 import { isSignatureAsk } from "./signature-request.ts";
+import { stripRetryLimits } from "./agent/send-refusal.ts";
 
 export { isSignatureAsk };
 
@@ -730,7 +731,7 @@ export function assistantQuestions(text: string) {
 export function draftOnlyTurn(text: string) {
   const tidy = String(text || "");
   if (/\b(?:draft only|full revised draft only|show the full revised draft)\b/i.test(tidy)) return true;
-  return /\b(?:do not|don't|never)\b[^.]{0,120}\b(?:send|book|calendar|schedul)\b/i.test(tidy);
+  return /\b(?:do not|don't|never)\b[^.]{0,120}\b(?:send|book|calendar|schedul)\b/i.test(stripRetryLimits(tidy));
 }
 
 export function leavesCalendarAlone(text: string) {
