@@ -31,6 +31,7 @@ import { ELETTER_DESIGNS, eletterDesignName, letterOnTemplate, plainEletter, ren
 import { emptySocial } from "../newsletter.ts";
 import { websiteButtonHtml } from "../advisor-website.ts";
 import { explicitSendRefusal } from "./send-refusal.ts";
+import { pilotDestinationLine } from "../pilot-env.ts";
 import { duplicateMeeting, meetingPayloadFromTool, pendingMeetingText, runMeetingApproval, statedInterval, calendarConflictReport, capabilityStatusText, zonedLocalToUtc, type CalendarWindowRead, type MeetingDesk, type StoredCapabilityStatus } from "./meeting-approval.ts";
 
 export type AdvisorBrand = {
@@ -1063,10 +1064,14 @@ async function calendarConflictTurn(ports: WrittenPorts, userText: string): Prom
     }
   }
   let pending: { id: number; version: number } | null = null;
+  let recipient = "";
   if (ports.meetingDesk) {
     try {
       const row = await ports.meetingDesk.latest();
-      if (row && row.status !== "withdrawn") pending = { id: row.id, version: row.version };
+      if (row && row.status !== "withdrawn") {
+        pending = { id: row.id, version: row.version };
+        recipient = row.payload.recipient;
+      }
     } catch {
       pending = null;
     }
@@ -1086,7 +1091,8 @@ async function calendarConflictTurn(ports: WrittenPorts, userText: string): Prom
     }
   }
   const report = calendarConflictReport({ interval, window, pending });
-  return { text: [report, mismatch, capabilityStatusText(status)].filter(Boolean).join("\n"), arguments: { kind: "calendar" } };
+  const destination = pilotDestinationLine(recipient);
+  return { text: [report, mismatch, capabilityStatusText(status), destination].filter(Boolean).join("\n"), arguments: { kind: "calendar" } };
 }
 
 export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview; arguments?: Record<string, unknown> }> {

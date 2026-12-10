@@ -35,6 +35,17 @@ async function mailboxScope(advisorId: number) {
 export async function meetingCapabilities(advisorId: number, payload: MeetingPayload): Promise<MeetingCapabilities> {
   const writesBlocked = providerWritesBlocked();
   const recipient = pilotRecipientAllowed(payload.recipient);
+  if (!recipient.ok) {
+    return {
+      writesBlocked,
+      recipientAllowed: false,
+      recipientReason: recipient.error,
+      calendarWrite: false,
+      zoomWrite: false,
+      calendarScope: "",
+      zoomScope: "",
+    };
+  }
   if (writesBlocked) {
     return {
       writesBlocked: true,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { isPilot, pilotDropboxAllowed, pilotJobsArmed, pilotMailRefusal, pilotRecipientAllowed, pilotTestRecipients } from "./pilot-env.ts";
+import { isPilot, pilotDestinationLine, pilotDropboxAllowed, pilotJobsArmed, pilotMailRefusal, pilotRecipientAllowed, pilotTestRecipients } from "./pilot-env.ts";
 
 const pilot = { UA_HOST_ENV: "pilot", UA_RELEASE_ENV: "pilot", UA_PILOT_TEST_RECIPIENTS: "Owner@Example.com, other@example.com" };
 
@@ -28,5 +28,9 @@ describe("private pilot", () => {
     assert.match(pilotMailRefusal("owner@example.com", { ...pilot, UA_OUTBOUND_BLOCK: "1" }), /Outbound mail is blocked/);
     assert.match(pilotMailRefusal("owner@example.com", { ...pilot, UA_BUDGET_HALT_OPENAI: "1" }), /^$/);
     assert.match(pilotMailRefusal("owner@example.com", { ...pilot, UA_BUDGET_HALT_MAIL: "1" }), /mail budget/);
+    assert.equal(pilotDestinationLine(" Info@Zangenehlaw.ca ", pilot), "Pilot test destination: info@zangenehlaw.ca is not allowed. Approval would not create the meeting or send an invitation. Nothing was changed.");
+    assert.equal(pilotDestinationLine("info@zangenehlaw.ca", { ...pilot, UA_PILOT_TEST_RECIPIENTS: "info@zangenehlaw.ca" }), "Pilot test destination: info@zangenehlaw.ca is allowed.");
+    assert.equal(pilotDestinationLine("info@zangenehlaw.ca", { UA_HOST_ENV: "staging", UA_RELEASE_ENV: "staging" }), "");
+    assert.doesNotMatch(pilotDestinationLine("info@zangenehlaw.ca", pilot), /owner@example.com|other@example.com/);
   });
 });

@@ -20,6 +20,15 @@ export function pilotRecipientAllowed(address: string, env: NodeJS.ProcessEnv = 
   return { ok: true };
 }
 
+/** Names only the address being checked. It does not list the rest of the allowlist. */
+export function pilotDestinationLine(address: string, env: NodeJS.ProcessEnv = process.env) {
+  if (!isPilot(env)) return "";
+  const email = String(address || "").trim().toLowerCase();
+  if (!email.includes("@")) return "Pilot test destination: no recipient is saved, so approval would not create or send. Nothing was changed.";
+  if (pilotRecipientAllowed(email, env).ok) return `Pilot test destination: ${email} is allowed.`;
+  return `Pilot test destination: ${email} is not allowed. Approval would not create the meeting or send an invitation. Nothing was changed.`;
+}
+
 export function pilotDropboxAllowed(folder: string, env: NodeJS.ProcessEnv = process.env): { ok: true } | { ok: false; error: string } {
   if (!isPilot(env)) return { ok: true };
   const prefix = (String(env.UA_PILOT_DROPBOX_PREFIX || "/Pilot Tests").trim() || "/Pilot Tests").replace(/\/$/, "");

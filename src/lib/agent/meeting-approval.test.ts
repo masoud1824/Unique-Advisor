@@ -836,6 +836,55 @@ describe("read-only calendar check", () => {
     assert.equal(mine.calls.outlook, 0);
     assert.equal((await mine.desk.latest())?.status, "pending");
   });
+
+  it("says during the read-only check when the saved recipient is not a pilot destination", async () => {
+    const previous = {
+      host: process.env.UA_HOST_ENV,
+      release: process.env.UA_RELEASE_ENV,
+      recipients: process.env.UA_PILOT_TEST_RECIPIENTS,
+    };
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    process.env.UA_PILOT_TEST_RECIPIENTS = "owner@example.com";
+    try {
+      const { calls, desk } = harness();
+      const toolPorts = ports(desk, {
+        async readCalendarWindow() { return windowRead(); },
+        async readCapabilities() { return { microsoft: "granted", zoom: "granted" }; },
+      });
+      await executeWrittenTool(toolPorts, "propose_meeting", PROPOSAL_ARGS, PROPOSE);
+      const checked = await dispatchTypedAdvisor({
+        text: READ_ONLY,
+        ports: toolPorts,
+        fetchImpl: async () => { throw new Error("the model must not run a read-only check"); },
+      });
+      assert.match(checked.reply, /Pilot test destination: info@zangenehlaw\.ca is not allowed/);
+      assert.match(checked.reply, /would not create the meeting/);
+      assert.doesNotMatch(checked.reply, /owner@example.com/);
+      assert.equal((await desk.latest())?.status, "pending");
+      assert.equal(calls.zoom, 0);
+      assert.equal(calls.outlook, 0);
+      process.env.UA_PILOT_TEST_RECIPIENTS = "Info@Zangenehlaw.ca";
+      const allowed = await dispatchTypedAdvisor({
+        text: READ_PARAPHRASE,
+        ports: toolPorts,
+        fetchImpl: async () => { throw new Error("the model must not run a read-only check"); },
+      });
+      assert.match(allowed.reply, /Pilot test destination: info@zangenehlaw\.ca is allowed/);
+      assert.equal(calls.zoom, 0);
+      const booking = readFileSync(new URL("./meeting-booking.ts", import.meta.url), "utf8");
+      const caps = booking.slice(booking.indexOf("export async function meetingCapabilities"), booking.indexOf("export async function createApprovedZoom"));
+      const refuse = caps.indexOf("if (!recipient.ok)");
+      assert.ok(refuse > 0 && refuse < caps.indexOf("mailboxScope(") && refuse < caps.indexOf("zoomAccessGrant("));
+    } finally {
+      if (previous.host === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previous.host;
+      if (previous.release === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previous.release;
+      if (previous.recipients === undefined) delete process.env.UA_PILOT_TEST_RECIPIENTS;
+      else process.env.UA_PILOT_TEST_RECIPIENTS = previous.recipients;
+    }
+  });
 });
 
 function explicitSendStillRefuses() {
