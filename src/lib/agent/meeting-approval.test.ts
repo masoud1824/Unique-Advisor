@@ -1,22 +1,32 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { draftOnlyTurn } from "../advisor-intent.ts";
+import { draftOnlyTurn, calendarReadForbidden, calendarReadRequested, meetingWriteForbidden } from "../advisor-intent.ts";
 import { dispatchTypedAdvisor, executeWrittenTool, sendNotAuthorized, type WrittenPorts } from "./written-desk.ts";
 import {
+  approvalBinds,
+  calendarConflictReport,
   calendarWriteGranted,
+  capabilityStatusText,
   graphCalendarEvent,
   memoryMeetingDesk,
   scopesFromMicrosoftAccessToken,
+  statedInterval,
+  storedGrantFromToken,
+  zonedLocalToUtc,
   zoomMeetingWriteGranted,
+  type CalendarWindowRead,
   type MeetingDesk,
   type OutlookCreateResult,
+  type StoredCapabilityStatus,
   type ZoomCreateResult,
 } from "./meeting-approval.ts";
 
 const APPROVAL = "Approve this exact proposal. Create one Zoom meeting on December 11, 2026, from 10:00–10:15 a.m. Toronto time, add it to my Outlook calendar, and send one invitation only to info@zangenehlaw.ca. Include the Zoom join link. If calendar write permission is missing, stop and explain. Report each action’s actual result, and do not retry an uncertain send or create a duplicate.";
 const PARAPHRASE = "I approve the pending meeting Unique Advisor Pilot Test on December 11, 2026 at 10:00 a.m. Toronto time. Add it to Outlook and send one invitation to info@zangenehlaw.ca.";
 const PROPOSE = "Propose a Zoom meeting titled Unique Advisor Pilot Test on December 11, 2026 from 10:00 a.m. to 10:15 a.m. America/Toronto for info@zangenehlaw.ca and wait for approval.";
+const READ_ONLY = "Before approval, check Outlook for conflicts on December 11, 2026, from 10:00 to 10:15 a.m. America/Toronto and report whether the current Microsoft and Zoom connections have the write permissions required by pending meeting #8 version 1. This is a read-only check, not approval. Keep that proposal unchanged. Do not create a meeting, send an invitation, or change the calendar.";
+const READ_PARAPHRASE = "Look at Outlook for conflicts on December 11, 2026 from 10:00 to 10:15 a.m. America/Toronto. This is not approval. Do not create a meeting or send an invitation. Keep the proposal unchanged.";
 
 const PROPOSAL_ARGS = {
   person: "Unique Advisor Pilot Test",
@@ -367,3 +377,283 @@ describe("typed meeting approval", () => {
     assert.ok((store.match(/advisor_id = \$\{advisorId\}/g) || []).length >= 8);
   });
 });
+
+const SAVED_ROW = {
+  id: 8,
+  advisorId: 1,
+  version: 1,
+  status: "pending" as const,
+  payload: {
+    title: "Unique Advisor Pilot Test",
+    startLocal: "2026-12-11T10:00",
+    endLocal: "2026-12-11T10:15",
+    timeZone: "America/Toronto",
+    recipient: "info@zangenehlaw.ca",
+    minutes: 15,
+    kind: "zoom" as const,
+  },
+  receipts: {},
+};
+
+function scopeToken(scope: string, claim: "scp" | "scope" = "scp") {
+  const body = claim === "scp" ? { scp: scope } : { scope };
+  return `aaa.${Buffer.from(JSON.stringify(body), "utf8").toString("base64url")}.sig`;
+}
+
+function windowRead(partial: Partial<CalendarWindowRead> = {}): CalendarWindowRead {
+  return { connected: true, covered: true, truncated: false, error: "", events: [], ...partial };
+}
+
+describe("read-only calendar check", () => {
+  it("separates a requested calendar read from a write ban and from a forbidden read", () => {
+    assert.equal(calendarReadRequested(READ_ONLY), true);
+    assert.equal(calendarReadForbidden(READ_ONLY), false);
+    assert.equal(meetingWriteForbidden(READ_ONLY), true);
+    assert.equal(calendarReadRequested(APPROVAL), false);
+    assert.equal(meetingWriteForbidden(APPROVAL), false);
+    assert.equal(sendNotAuthorized(APPROVAL), "");
+    assert.equal(approvalBinds(APPROVAL, SAVED_ROW).ok, true);
+    assert.equal(approvalBinds(READ_ONLY, SAVED_ROW).ok, false);
+    assert.equal(calendarReadForbidden("Do not send it, check the calendar, or book anything."), true);
+    assert.equal(calendarReadRequested("Do not send it, check the calendar, or book anything."), false);
+    assert.equal(calendarReadForbidden("Do not check the calendar."), true);
+    assert.equal(calendarReadForbidden("Don't read Outlook."), true);
+    assert.equal(calendarReadForbidden("Never look at the calendar."), true);
+    assert.equal(calendarReadForbidden("Do not check for conflicts."), true);
+    assert.equal(calendarReadRequested("Show my calendar but do not book or send."), true);
+    assert.equal(calendarReadForbidden("Show my calendar but do not book or send."), false);
+    assert.equal(explicitSendStillRefuses(), true);
+    const interval = statedInterval(READ_ONLY);
+    assert.deepEqual(interval, { startLocal: "2026-12-11T10:00", endLocal: "2026-12-11T10:15", timeZone: "America/Toronto" });
+    assert.equal(zonedLocalToUtc("2026-12-11T10:00", "America/Toronto"), "2026-12-11T15:00:00Z");
+    assert.equal(zonedLocalToUtc("2026-12-11T10:15", "America/Toronto"), "2026-12-11T15:15:00Z");
+    assert.equal(storedGrantFromToken(scopeToken("Calendars.Read"), "microsoft"), "not-granted");
+    assert.equal(storedGrantFromToken(scopeToken("Calendars.ReadWrite Mail.Send"), "microsoft"), "granted");
+    assert.equal(storedGrantFromToken("opaque-zoom-token", "zoom"), "not-visible");
+    assert.equal(storedGrantFromToken(scopeToken("meeting:write:meeting", "scope"), "zoom"), "granted");
+    assert.equal(storedGrantFromToken(scopeToken("meeting:read:meeting", "scope"), "zoom"), "not-granted");
+    const status = capabilityStatusText({ microsoft: "not-granted", zoom: "not-visible" });
+    assert.match(status, /not granted/);
+    assert.match(status, /not visible on the stored token/);
+    assert.match(status, /No token is shown/);
+    assert.doesNotMatch(status, /opaque-zoom-token|eyJ/);
+    const booking = readFileSync(new URL("./meeting-booking.ts", import.meta.url), "utf8");
+    const stored = booking.slice(booking.indexOf("export async function storedMicrosoftCalendarWrite"));
+    assert.match(stored, /storedZoomMeetingWrite/);
+    assert.doesNotMatch(stored, /zoomAccessGrant|refreshAccess/);
+    const desk = readFileSync(new URL("./written-desk.ts", import.meta.url), "utf8");
+    const turn = desk.slice(desk.indexOf("async function calendarConflictTurn"), desk.indexOf("export async function executeWrittenTool"));
+    assert.match(turn, /\.latest\(/);
+    assert.doesNotMatch(turn, /createZoom|createOutlook|\.capabilities\(|\.claim\(/);
+  });
+
+  it("checks the exact interval, leaves the pending meeting, then approves it once", async () => {
+    const { calls, desk, ports: base } = harness();
+    let saves = 0;
+    let claims = 0;
+    let reads = 0;
+    const watched: MeetingDesk = {
+      ...desk,
+      async save(payload) { saves += 1; return desk.save(payload); },
+      async claim(id, version) { claims += 1; return desk.claim(id, version); },
+      async capabilities(payload) { return desk.capabilities(payload); },
+    };
+    const caps: StoredCapabilityStatus = { microsoft: "not-granted", zoom: "not-visible", writesBlocked: false };
+    const toolPorts = ports(watched, {
+      async readCalendarWindow(input) {
+        reads += 1;
+        assert.equal(input.startUtc, "2026-12-11T15:00:00Z");
+        assert.equal(input.endUtc, "2026-12-11T15:15:00Z");
+        assert.equal(input.timeZone, "America/Toronto");
+        return windowRead();
+      },
+      async readCapabilities() { return caps; },
+    });
+    await withModel(async () => {
+      const proposed = scriptedModel([{ tools: [{ name: "propose_meeting", arguments: PROPOSAL_ARGS }] }]);
+      const first = await dispatchTypedAdvisor({
+        text: PROPOSE,
+        ports: toolPorts,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: proposed.fetch,
+      });
+      assert.match(first.reply, /Pending meeting #1 version 1/);
+      assert.equal(saves, 1);
+      const before = await desk.latest();
+      const checked = await dispatchTypedAdvisor({
+        text: READ_ONLY,
+        history: [{ role: "assistant", content: first.reply }],
+        ports: toolPorts,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => { throw new Error("the model must not run a read-only check"); },
+      });
+      assert.equal(checked.calledModel, false);
+      assert.equal(checked.tools[0]?.name, "read_service");
+      assert.equal(String(checked.tools[0]?.arguments.kind), "calendar");
+      assert.equal(reads, 1);
+      assert.match(checked.reply, /Calendar check:/);
+      assert.match(checked.reply, /2026-12-11T10:00 to 2026-12-11T10:15 America\/Toronto/);
+      assert.match(checked.reply, /Pending meeting #1 version 1 was not changed/);
+      assert.match(checked.reply, /No overlapping event was returned for this exact interval/);
+      assert.doesNotMatch(checked.reply, /you are free|free all day|is available/i);
+      assert.match(checked.reply, /Microsoft calendar write is not granted/);
+      assert.match(checked.reply, /does not prove write permission/);
+      assert.match(checked.reply, /Zoom meeting write is not visible on the stored token/);
+      assert.match(checked.reply, /No token is shown/);
+      assert.match(checked.reply, /Nothing was created, sent, or changed/);
+      assert.equal(calls.zoom, 0);
+      assert.equal(calls.outlook, 0);
+      assert.equal(calls.capabilities, 0);
+      assert.equal(saves, 1);
+      assert.equal(claims, 0);
+      const after = await desk.latest();
+      assert.equal(after?.version, 1);
+      assert.equal(after?.status, "pending");
+      assert.deepEqual(after?.payload, before?.payload);
+      const approved = scriptedModel([{ tools: [{ name: "approve_pending", arguments: {} }] }]);
+      const second = await dispatchTypedAdvisor({
+        text: APPROVAL,
+        history: [{ role: "assistant", content: checked.reply }],
+        ports: toolPorts,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: approved.fetch,
+      });
+      assert.match(second.reply, /Zoom meeting 9001 was created/);
+      assert.match(second.reply, /Outlook event AA11/);
+      assert.equal(calls.zoom, 1);
+      assert.equal(calls.outlook, 1);
+      assert.equal(claims, 1);
+      assert.equal(saves, 1);
+    });
+  });
+
+  it("treats a paraphrase as the same read and does not execute the proposal", async () => {
+    const { calls, desk, ports: base } = harness();
+    let reads = 0;
+    const toolPorts = ports(desk, {
+      async readCalendarWindow() {
+        reads += 1;
+        return windowRead({
+          events: [{ title: "Existing client", start: "2026-12-11T14:50:00Z", end: "2026-12-11T15:05:00Z", source: "Outlook" }],
+        });
+      },
+      async readCapabilities() { return { microsoft: "granted", zoom: "not-granted", writesBlocked: true }; },
+    });
+    await executeWrittenTool(base, "propose_meeting", PROPOSAL_ARGS, PROPOSE);
+    const checked = await dispatchTypedAdvisor({
+      text: READ_PARAPHRASE,
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not run a read-only check"); },
+    });
+    assert.equal(checked.calledModel, false);
+    assert.equal(reads, 1);
+    assert.match(checked.reply, /Overlapping events returned/);
+    assert.match(checked.reply, /Existing client/);
+    assert.match(checked.reply, /was not changed/);
+    assert.match(checked.reply, /Microsoft calendar write is granted \(Calendars\.ReadWrite\)/);
+    assert.match(checked.reply, /Zoom meeting write is not granted/);
+    assert.match(checked.reply, /Write calls are blocked/);
+    assert.doesNotMatch(checked.reply, /No overlapping event was returned/);
+    assert.equal(calls.zoom, 0);
+    assert.equal(calls.outlook, 0);
+    assert.equal((await desk.latest())?.version, 1);
+    assert.equal((await desk.latest())?.status, "pending");
+  });
+
+  it("does not infer a free slot from an empty-looking incomplete read", async () => {
+    const cases: Array<{ window: CalendarWindowRead; banned: RegExp; required: RegExp }> = [
+      { window: windowRead(), banned: /you are free|free all day|is available/i, required: /No overlapping event was returned for this exact interval/ },
+      { window: windowRead({ events: [{ title: "Busy", start: "2026-12-11T15:00:00Z", end: "" }] }), banned: /No overlapping event was returned|is available|you are free/i, required: /without a start or an end/ },
+      { window: windowRead({ connected: true, covered: false, truncated: true, events: [] }), banned: /No overlapping event was returned|you are free/i, required: /truncated/ },
+      { window: windowRead({ connected: true, covered: false, error: "Microsoft did not return this window." }), banned: /No overlapping event was returned|you are free/i, required: /Microsoft did not return this window/ },
+      { window: windowRead({ connected: false, covered: false, error: "Outlook is not signed in." }), banned: /No overlapping event was returned|you are free/i, required: /Outlook is not signed in/ },
+    ];
+    for (const item of cases) {
+      const { ports: toolPorts } = harness();
+      const result = await dispatchTypedAdvisor({
+        text: READ_ONLY,
+        ports: ports(toolPorts.meetingDesk, {
+          async readCalendarWindow() { return item.window; },
+          async readCapabilities() { return { microsoft: "not-visible", zoom: "not-visible" }; },
+        }),
+        fetchImpl: async () => { throw new Error("the model must not run a read-only check"); },
+      });
+      assert.match(result.reply, item.required);
+      assert.doesNotMatch(result.reply, item.banned);
+      assert.match(result.reply, /No token is shown/);
+    }
+    const missing = calendarConflictReport({
+      interval: { startLocal: "2026-12-11T10:00", endLocal: "2026-12-11T10:15", timeZone: "America/Toronto" },
+      window: null,
+      pending: { id: 8, version: 1 },
+    });
+    assert.match(missing, /Pending meeting #8 version 1 was not changed/);
+    assert.match(missing, /was not read/);
+    assert.doesNotMatch(missing, /No overlapping event was returned/);
+  });
+
+  it("does not read the calendar when the advisor said not to check it", async () => {
+    let reads = 0;
+    const { calls, ports: toolPorts } = harness();
+    const guarded = ports(toolPorts.meetingDesk, {
+      async readCalendarWindow() { reads += 1; return windowRead(); },
+      async listAppointments() { reads += 1; return []; },
+    });
+    const direct = await executeWrittenTool(guarded, "read_service", { kind: "calendar" }, "Do not check the calendar.");
+    assert.match(direct.text, /draft only/i);
+    assert.equal(reads, 0);
+    const revision = await executeWrittenTool(guarded, "list_calendar", {}, "Do not send it, check the calendar, or book anything.");
+    assert.match(revision.text, /draft only/i);
+    assert.equal(reads, 0);
+    await withModel(async () => {
+      const model = scriptedModel([{ tools: [{ name: "read_service", arguments: { kind: "calendar" } }] }]);
+      const result = await dispatchTypedAdvisor({
+        text: "Don't read Outlook. Do not check the calendar.",
+        ports: guarded,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: model.fetch,
+      });
+      assert.equal(reads, 0);
+      assert.match(result.tools.map((item) => item.result).join("\n"), /draft only/i);
+      assert.equal(calls.zoom, 0);
+    });
+  });
+
+  it("does not touch another advisor's pending meeting and does not approve a negated create", async () => {
+    const mine = harness({ advisorId: 42 });
+    const other = harness({ advisorId: 99 });
+    await executeWrittenTool(mine.ports, "propose_meeting", PROPOSAL_ARGS, PROPOSE);
+    let otherReads = 0;
+    const otherPorts = ports(other.desk, {
+      async readCalendarWindow() { otherReads += 1; return windowRead(); },
+      async readCapabilities() { return { microsoft: "not-visible", zoom: "not-visible" }; },
+    });
+    const checked = await dispatchTypedAdvisor({
+      text: READ_ONLY,
+      ports: otherPorts,
+      fetchImpl: async () => { throw new Error("the model must not run a read-only check"); },
+    });
+    assert.equal(otherReads, 1);
+    assert.doesNotMatch(checked.reply, /Pending meeting #/);
+    assert.equal((await mine.desk.latest())?.version, 1);
+    assert.equal((await mine.desk.latest())?.status, "pending");
+    assert.equal(mine.calls.zoom, 0);
+    assert.equal(other.calls.zoom, 0);
+    const negated = "Do not create a Zoom invitation for Unique Advisor Pilot Test on December 11, 2026 at 10:00 a.m. Toronto time to info@zangenehlaw.ca.";
+    const refused = await executeWrittenTool(mine.ports, "approve_pending", {}, negated);
+    assert.match(refused.text, /does not approve|not to send/);
+    assert.equal(mine.calls.zoom, 0);
+    assert.equal(mine.calls.outlook, 0);
+    assert.equal((await mine.desk.latest())?.status, "pending");
+  });
+});
+
+function explicitSendStillRefuses() {
+  return sendNotAuthorized("Do not create a meeting, send an invitation.") === "This message says not to send. Nothing was sent."
+    && sendNotAuthorized("do not retry an uncertain send or create a duplicate") === ""
+    && sendNotAuthorized("add it to my Outlook calendar, and send one invitation") === "";
+}

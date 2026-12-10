@@ -1,4 +1,5 @@
-import { explicitSendRefusal } from "./send-refusal.ts";
+import { explicitSendRefusal, stripRetryLimits } from "./send-refusal.ts";
+import { zonedInstant } from "../meeting-time.ts";
 
 export type MeetingPayload = {
   title: string;
@@ -85,6 +86,148 @@ export function scopesFromMicrosoftAccessToken(token: string) {
   } catch {
     return "";
   }
+}
+
+export type StoredGrant = "granted" | "not-granted" | "not-visible";
+
+/** Scope text already taken off a stored token. The token is not returned. */
+export function scopeFromStoredToken(token: string) {
+  const scp = scopesFromMicrosoftAccessToken(token);
+  if (scp) return scp;
+  const part = String(token || "").split(".")[1] || "";
+  if (!part) return "";
+  try {
+    const json = JSON.parse(Buffer.from(part, "base64url").toString("utf8")) as { scope?: unknown };
+    return typeof json.scope === "string" ? json.scope : "";
+  } catch {
+    return "";
+  }
+}
+
+export function storedGrantFromToken(token: string, kind: "microsoft" | "zoom"): StoredGrant {
+  const scope = scopeFromStoredToken(token);
+  if (!scope) return "not-visible";
+  if (kind === "microsoft") return calendarWriteGranted(scope) ? "granted" : "not-granted";
+  return zoomMeetingWriteGranted(scope) ? "granted" : "not-granted";
+}
+
+export type StatedInterval = { startLocal: string; endLocal: string; timeZone: string };
+
+/** A date, a from–to clock, and Toronto. A trailing a.m. or p.m. covers the other side. */
+export function statedInterval(text: string): StatedInterval | null {
+  const source = String(text || "");
+  const date = parseDate(source);
+  if (!date || !/\b(?:America\/Toronto|Toronto)\b/i.test(source)) return null;
+  const range = source.match(/\b(?:from\s+)?(\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?)\s*(?:to|–|-)\s*(\d{1,2}(?::\d{2})?(?:\s*[ap]\.?m\.?)?)/i);
+  if (!range) return null;
+  const startMeridiem = /[ap]\.?m/i.exec(range[1])?.[0] || "";
+  const endMeridiem = /[ap]\.?m/i.exec(range[2])?.[0] || "";
+  const inherited = startMeridiem || endMeridiem;
+  if (!inherited) return null;
+  const start = clock(startMeridiem ? range[1] : `${range[1]} ${inherited}`);
+  const end = clock(endMeridiem ? range[2] : `${range[2]} ${inherited}`);
+  if (!start || !end) return null;
+  if (end.hour * 60 + end.minute <= start.hour * 60 + start.minute) return null;
+  return {
+    startLocal: `${date}T${pad(start.hour)}:${pad(start.minute)}`,
+    endLocal: `${date}T${pad(end.hour)}:${pad(end.minute)}`,
+    timeZone: "America/Toronto",
+  };
+}
+
+/** Local wall time in a named zone, as UTC. Hour 24 rolls to the next day. */
+export function zonedLocalToUtc(local: string, timeZone: string) {
+  const match = String(local || "").match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
+  if (!match) return "";
+  let year = Number(match[1]);
+  let month = Number(match[2]);
+  let day = Number(match[3]);
+  let hour = Number(match[4]);
+  const minute = Number(match[5]);
+  if (hour === 24 && minute === 0) {
+    hour = 0;
+    const next = new Date(Date.UTC(year, month - 1, day + 1));
+    year = next.getUTCFullYear();
+    month = next.getUTCMonth() + 1;
+    day = next.getUTCDate();
+  }
+  if (hour > 23 || minute > 59) return "";
+  const instant = zonedInstant(year, month, day, hour, minute, timeZone);
+  return instant ? instant.toISOString().replace(".000Z", "Z") : "";
+}
+
+export type CalendarWindowEvent = { title: string; start: string; end: string; source?: string };
+
+export type CalendarWindowRead = {
+  connected: boolean;
+  covered: boolean;
+  truncated: boolean;
+  error: string;
+  events: CalendarWindowEvent[];
+};
+
+function eventOverlaps(event: CalendarWindowEvent, startUtc: number, endUtc: number) {
+  const start = Date.parse(event.start);
+  const end = Date.parse(event.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
+  return start < endUtc && end > startUtc;
+}
+
+/** Interval coverage only. A missing end, an error, or a truncated page is not a free slot. */
+export function calendarConflictReport(input: {
+  interval: StatedInterval;
+  window: CalendarWindowRead | null;
+  pending?: { id: number; version: number } | null;
+}) {
+  const lines = [
+    "Calendar check:",
+    `Interval: ${input.interval.startLocal} to ${input.interval.endLocal} ${input.interval.timeZone}.`,
+  ];
+  if (input.pending) lines.push(`Pending meeting #${input.pending.id} version ${input.pending.version} was not changed.`);
+  const read = input.window;
+  if (!read) {
+    lines.push("The calendar window was not read. Availability was not inferred.");
+    return lines.join("\n");
+  }
+  const startUtc = Date.parse(zonedLocalToUtc(input.interval.startLocal, input.interval.timeZone));
+  const endUtc = Date.parse(zonedLocalToUtc(input.interval.endLocal, input.interval.timeZone));
+  const incomplete = read.events.some((event) => !String(event.start || "").trim() || !String(event.end || "").trim());
+  const overlaps = read.events.filter((event) => eventOverlaps(event, startUtc, endUtc));
+  if (overlaps.length) {
+    lines.push("Overlapping events returned for this exact interval:");
+    for (const event of overlaps) {
+      const source = event.source ? `${event.source}: ` : "";
+      lines.push(`- ${source}${event.title || "Busy"} (${event.start} to ${event.end})`);
+    }
+  }
+  if (!read.connected) lines.push(read.error || "The calendar is not connected. Availability was not inferred.");
+  else if (read.error) lines.push(`${read.error} Availability was not inferred.`);
+  else if (read.truncated || !read.covered) lines.push("The calendar read is truncated or does not cover this exact interval. Availability was not inferred.");
+  else if (incomplete) lines.push("An event was returned without a start or an end. Availability was not inferred.");
+  else if (!overlaps.length) lines.push("No overlapping event was returned for this exact interval.");
+  return lines.join("\n");
+}
+
+export type StoredCapabilityStatus = {
+  microsoft: StoredGrant;
+  zoom: StoredGrant;
+  writesBlocked?: boolean;
+};
+
+/** Granted, not granted, or not visible. No token is included. */
+export function capabilityStatusText(status: StoredCapabilityStatus) {
+  const microsoft = status.microsoft === "granted"
+    ? "Microsoft calendar write is granted (Calendars.ReadWrite)."
+    : status.microsoft === "not-granted"
+      ? "Microsoft calendar write is not granted. A successful calendar read does not prove write permission."
+      : "Microsoft calendar write is not visible on the stored token. The token was not refreshed.";
+  const zoom = status.zoom === "granted"
+    ? "Zoom meeting write is granted (meeting:write:meeting)."
+    : status.zoom === "not-granted"
+      ? "Zoom meeting write is not granted. A successful Zoom read does not prove write permission."
+      : "Zoom meeting write is not visible on the stored token. The token was not refreshed.";
+  const blocked = status.writesBlocked ? "Write calls are blocked." : "";
+  return [microsoft, zoom, blocked, "No token is shown. Nothing was created, sent, or changed."].filter(Boolean).join(" ");
 }
 
 export function graphCalendarEvent(payload: MeetingPayload, join: string) {
@@ -250,6 +393,15 @@ function mentionsWhen(text: string, payload: MeetingPayload) {
   return hasDate && hasTime;
 }
 
+function refusesMeetingWrite(text: string) {
+  const stripped = stripRetryLimits(text);
+  if (/\bread-only\b/i.test(text)) return true;
+  if (/\bnot\s+approval\b/i.test(text)) return true;
+  if (/\b(?:do not|don't|never)\s+approve\b/i.test(stripped)) return true;
+  if (/\b(?:do not|don't|never)\s+(?:create|book|add)\b/i.test(stripped)) return true;
+  return false;
+}
+
 export function approvalBinds(userText: string, row: StoredMeeting): { ok: true } | { ok: false; text: string } {
   const quoted = String(userText || "");
   const text = unquote(quoted);
@@ -264,6 +416,9 @@ export function approvalBinds(userText: string, row: StoredMeeting): { ok: true 
   const namedId = text.match(/\b(?:meeting|proposal)\s+#(\d+)\b/i);
   if (namedId && Number(namedId[1]) !== row.id) {
     return { ok: false, text: "Meeting result: That approval is for a different proposal. Nothing was created, added to Outlook, or sent." };
+  }
+  if (refusesMeetingWrite(quoted)) {
+    return { ok: false, text: `Meeting result: That does not approve pending meeting #${row.id} version ${row.version} (${row.payload.title}, ${row.payload.startLocal} ${row.payload.timeZone}, ${row.payload.recipient}). Nothing was created, added to Outlook, or sent.` };
   }
   const explicit = /\b(?:approve|approved)\b/i.test(text) || (/\b(?:create|book|add)\b/i.test(text) && /\b(?:zoom|outlook|invitation)\b/i.test(text));
   if (!explicit || !text.toLowerCase().includes(row.payload.recipient.toLowerCase()) || !mentionsWhen(text, row.payload)) {

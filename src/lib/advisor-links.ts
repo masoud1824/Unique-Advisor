@@ -679,6 +679,8 @@ async function readCalendars(advisorId: number, range?: { start?: string; end?: 
   noteLookup("calendar");
   const window = whenRange(range);
   const events: Array<{ source?: string; id?: string; title: string; start: string; end?: string; join?: string; location?: string }> = [];
+  let outlookTruncated = false;
+  let googleTruncated = false;
   const outlookLink = await accessToken(advisorId, "outlook_calendar");
   let outlook = outlookLink;
   if (!outlook) {
@@ -699,7 +701,9 @@ async function readCalendars(advisorId: number, range?: { start?: string; end?: 
     if (!response.ok) outlookNote = "Microsoft is still signed in, but the calendar permission needs one more Sign in with Microsoft on the Calendar tab.";
     else {
       const json = await response.json();
-      for (const item of json.value ?? []) {
+      const outlookEvents = json.value ?? [];
+      if (json["@odata.nextLink"] || outlookEvents.length >= 50) outlookTruncated = true;
+      for (const item of outlookEvents) {
         const place = String(item.location?.displayName || "").trim();
         const meeting = String(item.onlineMeeting?.joinUrl || "").trim();
         const placeIsLink = /^https?:\/\//i.test(place);
@@ -718,7 +722,9 @@ async function readCalendars(advisorId: number, range?: { start?: string; end?: 
     const response = await fetch(url, { headers: { Authorization: `Bearer ${google}` } });
     if (response.ok) {
       const json = await response.json();
-      for (const item of json.items ?? []) {
+      const items = json.items ?? [];
+      if (json.nextPageToken || items.length >= 12) googleTruncated = true;
+      for (const item of items) {
         events.push({ source: "Google", id: item.id || "", title: item.summary || "Busy", start: item.start?.dateTime || "", end: item.end?.dateTime || "", join: item.hangoutLink || "", location: item.location || "" });
       }
     }
@@ -742,10 +748,11 @@ async function readCalendars(advisorId: number, range?: { start?: string; end?: 
     return Number.isFinite(time) && time >= Date.parse(window.start) && time < Date.parse(window.end);
   });
   const merged = [...events, ...desk, ...testEvents];
+  const truncated = outlookTruncated || googleTruncated;
   if (!outlook && !google && merged.length === 0) {
-    return { connected: false, events: merged, error: "Outlook is not signed in. Open the Calendar tab and press Sign in with Microsoft." };
+    return { connected: false, events: merged, truncated, windowStart: window.start, windowEnd: window.end, error: "Outlook is not signed in. Open the Calendar tab and press Sign in with Microsoft." };
   }
-  return { connected: true, events: merged, ...outlookNote ? { error: outlookNote } : {} };
+  return { connected: true, events: merged, truncated, windowStart: window.start, windowEnd: window.end, ...outlookNote ? { error: outlookNote } : {} };
 }
 async function readZoom(advisorId: number) {
   noteLookup("zoom");

@@ -738,6 +738,39 @@ export function leavesCalendarAlone(text: string) {
   return /\b(?:do not|don't|never)\b[^.]{0,80}\bcalendar\b/i.test(String(text || ""));
 }
 
+const CALENDAR_READ_VERB = "(?:check|read|show|list|look|review|scan)";
+const CALENDAR_READ_TARGET = "(?:calendars?|outlook|conflicts?|availability|schedules?)";
+
+/** “Do not check the calendar” forbids the read. “Do not change the calendar” does not. */
+export function calendarReadForbidden(text: string) {
+  const tidy = String(text || "");
+  if (new RegExp(`\\b(?:do not|don't|never|without)\\b[^.]{0,80}\\b${CALENDAR_READ_VERB}\\b[^.]{0,40}\\b${CALENDAR_READ_TARGET}\\b`, "i").test(tidy)) return true;
+  if (/\bwithout\s+(?:checking|reading)\s+(?:the\s+)?calendars?\b/i.test(tidy)) return true;
+  if (/\bleave\s+the\s+calendar\s+alone\b/i.test(tidy)) return true;
+  if (/\b(?:do not|don't|never)\s+contact\s+(?:outlook|calendar|the\s+calendar)\b/i.test(tidy)) return true;
+  return false;
+}
+
+/** An explicit conflict or calendar read. A ban on that read is not a request. */
+export function calendarReadRequested(text: string) {
+  if (calendarReadForbidden(text)) return false;
+  const tidy = String(text || "");
+  if (new RegExp(`\\b${CALENDAR_READ_VERB}\\b[^.]{0,80}\\b${CALENDAR_READ_TARGET}\\b`, "i").test(tidy)) return true;
+  if (/\b(?:conflicts?|availability)\b[^.]{0,40}\b(?:calendars?|outlook)\b/i.test(tidy)) return true;
+  if (/\b(?:calendars?|outlook)\b[^.]{0,40}\b(?:conflicts?|availability)\b/i.test(tidy)) return true;
+  if (/\bwhat(?:'s| is)\s+on\s+(?:my\s+|the\s+)?(?:outlook\s+)?calendars?\b/i.test(tidy)) return true;
+  return false;
+}
+
+/** Creating, booking, or sending is forbidden. A limit on retrying is not. */
+export function meetingWriteForbidden(text: string) {
+  const tidy = stripRetryLimits(String(text || ""));
+  if (/\b(?:do not|don't|never)\s+(?:create|book|add|schedule|send)\b/i.test(tidy)) return true;
+  if (/\b(?:keep|leave)\b[^.]{0,40}\bproposal\s+unchanged\b/i.test(tidy)) return true;
+  if (/\bnot\s+approval\b/i.test(tidy)) return true;
+  return false;
+}
+
 /** A follow-up that edits the reply already on screen, not a new inbox search. */
 export function revisesOpenReply(text: string) {
   const tidy = String(text || "");

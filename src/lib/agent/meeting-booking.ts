@@ -1,16 +1,19 @@
 import { zoomAccessGrant } from "../advisor-links.ts";
+import { getSql } from "../db.ts";
 import { outboundBlocked } from "../outbound-guard.ts";
 import { previewWritesBlocked } from "../preview-readonly.ts";
 import { pilotRecipientAllowed } from "../pilot-env.ts";
-import { accessTokenForAdvisor } from "../microsoft-mail.ts";
+import { accessTokenForAdvisor, openSecret } from "../microsoft-mail.ts";
 import {
   calendarWriteGranted,
   graphCalendarEvent,
   scopesFromMicrosoftAccessToken,
+  storedGrantFromToken,
   zoomMeetingWriteGranted,
   type MeetingCapabilities,
   type MeetingPayload,
   type OutlookCreateResult,
+  type StoredGrant,
   type ZoomCreateResult,
 } from "./meeting-approval.ts";
 
@@ -123,5 +126,40 @@ export async function createApprovedOutlook(advisorId: number, payload: MeetingP
     return { ok: true, outlookId, invitation: "graph-invite" };
   } catch {
     return { ok: "uncertain", error: "Outlook did not confirm the event. It was not retried. No separate email was sent." };
+  }
+}
+
+/** Stored Microsoft token only. It does not refresh and it does not return the token. */
+export async function storedMicrosoftCalendarWrite(advisorId: number): Promise<StoredGrant> {
+  try {
+    const sql = await getSql();
+    const rows = await sql<{ ms_access: string; ms_expires: number | string }>`
+      select ms_access, ms_expires from advisors where id = ${advisorId}
+    `;
+    const row = rows[0];
+    const expires = Number(row?.ms_expires) || 0;
+    if (!row?.ms_access || expires <= Date.now() + 60_000) return "not-visible";
+    const token = await openSecret(row.ms_access);
+    return storedGrantFromToken(token, "microsoft");
+  } catch {
+    return "not-visible";
+  }
+}
+
+/** Stored Zoom token only. An opaque or expired token is not refreshed. */
+export async function storedZoomMeetingWrite(advisorId: number): Promise<StoredGrant> {
+  try {
+    const sql = await getSql();
+    const rows = await sql<{ access_token: string; expires_at: number | string }>`
+      select access_token, expires_at from advisor_links
+      where advisor_id = ${advisorId} and provider = 'zoom'
+    `;
+    const row = rows[0];
+    const expires = Number(row?.expires_at) || 0;
+    if (!row?.access_token || expires <= Date.now() + 60_000) return "not-visible";
+    const token = await openSecret(row.access_token);
+    return storedGrantFromToken(token, "zoom");
+  } catch {
+    return "not-visible";
   }
 }

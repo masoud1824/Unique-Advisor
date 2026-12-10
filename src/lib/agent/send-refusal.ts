@@ -13,5 +13,7 @@ export function explicitSendRefusal(userText: string) {
   if (/\bnot\s+send\b/i.test(text)) return true;
   if (/\bwithout\s+sending\b/i.test(text)) return true;
   if (/\b(?:do not|don't|never)\s+(?:e-?mail|email)\b/i.test(text)) return true;
+  if (/\b(?:do not|don't|never)\b[^.]{0,120},\s*send\b/i.test(text)) return true;
+  if (/\b(?:do not|don't|never)\b[^.]{0,80}\bor\s+send\b/i.test(text)) return true;
   return false;
 }
