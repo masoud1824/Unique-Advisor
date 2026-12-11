@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { describe, it } from "node:test";
-import { answerDropboxRead, answersFromOpenedFile, docxPlainText, downloadDropboxText, dropboxReadCompletesRequest, dropboxReadLocation, findDropboxFolder, listDropboxPath, parseDropboxLocation } from "./dropbox-read.ts";
+import { answerDropboxRead, docxPlainText, downloadDropboxText, dropboxReadCompletesRequest, dropboxReadLocation, findDropboxFolder, listDropboxPath, parseDropboxLocation } from "./dropbox-read.ts";
 import { splitDeskDetails } from "./assistant-reply.ts";
 import { dispatchTypedAdvisor, executeWrittenTool, runWrittenDesk } from "./agent/written-desk.ts";
 import { spokenBrief } from "./voice-desk.ts";
@@ -807,9 +807,10 @@ describe("folder names without file contents", () => {
   });
 });
 
-describe("a named docx read also answers the questions in the same request", () => {
-  const CHECK = "Unique Advisor connection test.";
-  const STATED = "Unique Advisor connection test. Review date: 4 March 2026. Policy number: POL-4400.";
+describe("a named document question uses only that file", () => {
+  const NOTE = "Fictional connection note for a desk check. The stated fee is forty units. One review date is 2 January 2026. Another review date is 9 June 2026.";
+  const PATH = "/Pilot Tests/Desk Check.docx";
+  const QUESTION = "Read /Pilot Tests/Desk Check.docx. Summarize it in one sentence. Which fee does it state? Which review dates does it state, and do they conflict? Does it state a policy number?";
   const previous = {
     host: process.env.UA_HOST_ENV,
     release: process.env.UA_RELEASE_ENV,
@@ -831,7 +832,7 @@ describe("a named docx read also answers the questions in the same request", () 
     else process.env.UA_AI_ENABLED = previous.ai;
   }
 
-  function fileFetch(path: string, body: string) {
+  function fileFetch(body: string, mode: "found" | "missing" = "found") {
     const requested: string[] = [];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
       const address = String(url);
@@ -842,13 +843,14 @@ describe("a named docx read also answers the questions in the same request", () 
       if (address.endsWith("/files/get_metadata")) {
         const parsed = JSON.parse(String(init?.body || "{}"));
         requested.push(`metadata:${parsed.path}`);
-        assert.equal(parsed.path, path);
+        assert.equal(parsed.path, PATH);
+        if (mode === "missing") return new Response(JSON.stringify({ error_summary: "path/not_found/" }), { status: 409 });
         return new Response(JSON.stringify({ ".tag": "file", path_display: parsed.path }));
       }
       if (address.endsWith("/files/download")) {
         const arg = JSON.parse(String((init?.headers as Record<string, string>)["Dropbox-API-Arg"]));
         requested.push(`download:${arg.path}`);
-        assert.equal(arg.path, path);
+        assert.equal(arg.path, PATH);
         return new Response(docx(body));
       }
       throw new Error(`unexpected Dropbox call ${address}`);
@@ -856,65 +858,182 @@ describe("a named docx read also answers the questions in the same request", () 
     return { fetchImpl, requested };
   }
 
-  const paraphrases = [
-    "Read /Pilot Tests/Connection Check.docx, quote its sentence, and answer whether it states a review date and a policy number.",
-    "Open Connection Check.docx from the Pilot Tests folder. Quote its sentence. Answer whether it states a review date and a policy number.",
-    "Please look only inside `/Pilot Tests` for `Connection Check.docx`. Quote the sentence in that file and say whether a review date or a policy number is stated.",
-  ];
+  function answerFromEvidence(payload: string) {
+    const extracted = payload.split("Extracted text:\n")[1]?.split("\n\nProvenance, not document text:")[0] || "";
+    const dates = ["2 January 2026", "9 June 2026"].filter((date) => extracted.includes(date));
+    const fee = extracted.includes("forty units");
+    return [
+      "Summary: Fictional connection note for a desk check.",
+      fee ? "Stated fee: forty units." : "A fee is not stated.",
+      dates.length ? `Stated review dates: ${dates.join("; ")}.` : "A review date is not stated.",
+      dates.length > 1 ? "Those dates conflict." : "The dates do not conflict.",
+      /policy/i.test(extracted) ? "A policy number is stated." : "A policy number is not stated.",
+    ].join(" ");
+  }
 
-  it("keeps a pure read complete and leaves an unrelated question open", () => {
+  it("keeps a verbatim read on the file and sends every other question to the model", () => {
     assert.equal(dropboxReadCompletesRequest("Open /Pilot Tests/Pilot Test Text.docx and read it."), true);
-    assert.equal(dropboxReadCompletesRequest("Read /Pilot Tests/Connection Check.docx and calculate the premium."), false);
-    assert.equal(dropboxReadCompletesRequest(paraphrases[0]), true);
-    assert.equal(dropboxReadCompletesRequest(paraphrases[1]), true);
+    assert.equal(dropboxReadCompletesRequest("Read /Pilot Tests/Desk Check.docx"), true);
+    assert.equal(dropboxReadCompletesRequest(QUESTION), false);
+    assert.equal(dropboxReadCompletesRequest("Read /Pilot Tests/Desk Check.docx and calculate the premium."), false);
+    assert.equal(dropboxReadCompletesRequest("Summarize /Pilot Tests/Desk Check.docx"), false);
   });
 
-  it("quotes the connection-test sentence and does not invent a review date or policy number", async () => {
-    usePilot();
-    const path = "/Pilot Tests/Connection Check.docx";
-    try {
-      for (const text of paraphrases) {
-        const { fetchImpl, requested } = fileFetch(path, CHECK);
-        const result = await runWrittenDesk({
-          text,
-          history: [],
-          ports: {
-            readService: async (kind: string, request?: string) => {
-              assert.equal(kind, "dropbox");
-              assert.equal(String(request || "").split("\n")[0], `path:${path}`);
-              return answerDropboxRead("token", request || "", fetchImpl);
-            },
-          } as never,
-          apiKey: "test-key",
+  async function ask(text: string, history: Array<{ role?: string; content?: string }>, mode: "found" | "missing" = "found") {
+    const { fetchImpl, requested } = fileFetch(NOTE, mode);
+    let searches = 0;
+    let writes = 0;
+    const result = await runWrittenDesk({
+      text,
+      history,
+      ports: {
+        readService: async (kind: string, request?: string) => {
+          assert.equal(kind, "dropbox");
+          assert.equal(String(request || "").split("\n")[0], `path:${PATH}`);
+          return answerDropboxRead("token", request || "", fetchImpl);
+        },
+        searchWeb: async () => { searches += 1; throw new Error("web search is not evidence"); },
+        saveDraft: async () => { writes += 1; throw new Error("a document question must not write"); },
+        handoffCard: async () => { writes += 1; throw new Error("a document question must not send"); },
+      } as never,
+      apiKey: "test-key",
+      model: "grok-4.7",
+      fetchImpl: (async (url: string, init?: RequestInit) => {
+        assert.match(String(url), /\/chat\/completions$/);
+        const payload = String(init?.body || "");
+        const body = JSON.parse(payload) as { tools?: unknown; messages?: Array<{ content?: string }> };
+        assert.equal(body.tools, undefined);
+        const joined = (body.messages || []).map((item) => String(item.content || "")).join("\n");
+        assert.doesNotMatch(joined, /99999|Other Notes/);
+        assert.match(joined, /Opened file path: \/Pilot Tests\/Desk Check\.docx/);
+        assert.match(joined, /only the extracted text/i);
+        return new Response(JSON.stringify({
+          id: "req-file",
           model: "grok-4.7",
-          fetchImpl: async () => { throw new Error("the model must not invent a review date or policy number"); },
-        });
-        assert.equal(result.calledModel, false, text);
-        assert.deepEqual(requested, [`metadata:${path}`, `download:${path}`], text);
-        assert.match(result.reply, /Unique Advisor connection test\./, text);
-        assert.match(result.reply, /Quoted sentence: Unique Advisor connection test\./, text);
-        assert.match(result.reply, /does not state a review date/, text);
-        assert.match(result.reply, /does not state a policy number/, text);
-        assert.match(result.reply, /Source: \/Pilot Tests\/Connection Check\.docx/, text);
-        assert.match(result.reply, /No other file was opened/, text);
-        assert.doesNotMatch(result.reply, /POL-|March|Avery|1999|invent/i, text);
-        assert.match(result.reply, /Metadata: 200/, text);
-        assert.match(result.reply, /Download: 200/, text);
-      }
+          choices: [{ message: { content: answerFromEvidence(joined) } }],
+          usage: { prompt_tokens: 20, completion_tokens: 30 },
+        }));
+      }) as typeof fetch,
+    });
+    return { result, requested, searches, writes };
+  }
+
+  it("answers a fresh combined question from the opened file and does not write or search", async () => {
+    usePilot();
+    try {
+      const { result, requested, searches, writes } = await ask(QUESTION, []);
+      assert.equal(result.calledModel, true);
+      assert.deepEqual(requested, [`metadata:${PATH}`, `download:${PATH}`]);
+      assert.equal(searches, 0);
+      assert.equal(writes, 0);
+      assert.equal(result.tools.some((item) => /search|save|send|handoff/i.test(item.name)), false);
+      assert.match(result.reply, /Summary: Fictional connection note for a desk check\./);
+      assert.match(result.reply, /Stated fee: forty units\./);
+      assert.match(result.reply, /2 January 2026/);
+      assert.match(result.reply, /9 June 2026/);
+      assert.match(result.reply, /Those dates conflict/);
+      assert.match(result.reply, /A policy number is not stated/);
+      assert.match(result.reply, /Metadata: 200/);
     } finally {
       restorePilot();
     }
   });
 
-  it("reports a review date and policy number only when that file states them", () => {
-    const path = "/Pilot Tests/Connection Check.docx";
-    const missing = answersFromOpenedFile(paraphrases[0], CHECK, path);
-    assert.match(missing, /does not state a review date/);
-    assert.match(missing, /does not state a policy number/);
-    const stated = answersFromOpenedFile("Quote the file and say whether it states a review date and a policy number.", STATED, path);
-    assert.match(stated, /Quoted text: Unique Advisor connection test\. Review date: 4 March 2026\. Policy number: POL-4400\./);
-    assert.match(stated, /the opened text states “4 March 2026”/);
-    assert.match(stated, /the opened text states “POL-4400”/);
-    assert.doesNotMatch(stated, /does not state/);
+  it("keeps a mixed chat from supplying another document", async () => {
+    usePilot();
+    try {
+      const mixed = await ask("Using /Pilot Tests/Desk Check.docx only, summarize the note, name the stated fee, and say whether the two review dates conflict. Does it state a policy number?", [
+        { role: "user", content: "Open /Pilot Tests/Other Notes.docx" },
+        { role: "assistant", content: "Other Notes.docx says the unrelated premium is 99999." },
+      ]);
+      assert.equal(mixed.result.calledModel, true);
+      assert.deepEqual(mixed.requested, [`metadata:${PATH}`, `download:${PATH}`]);
+      assert.equal(mixed.searches, 0);
+      assert.equal(mixed.writes, 0);
+      assert.doesNotMatch(mixed.result.reply, /99999/);
+      assert.match(mixed.result.reply, /Stated fee: forty units\./);
+      assert.match(mixed.result.reply, /Those dates conflict/);
+      assert.match(mixed.result.reply, /A policy number is not stated/);
+    } finally {
+      restorePilot();
+    }
+  });
+
+  it("returns a missing file as an extraction failure and does not invent the fee", async () => {
+    usePilot();
+    try {
+      const { fetchImpl, requested } = fileFetch(NOTE, "missing");
+      const result = await runWrittenDesk({
+        text: QUESTION,
+        history: [],
+        ports: {
+          readService: async (_kind: string, request?: string) => answerDropboxRead("token", request || "", fetchImpl),
+          searchWeb: async () => { throw new Error("a missing file must not be searched"); },
+        } as never,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => { throw new Error("a missing file must not be answered by the model"); },
+      });
+      assert.equal(result.calledModel, false);
+      assert.deepEqual(requested, [`metadata:${PATH}`]);
+      assert.match(result.reply, /did not return this file/);
+      assert.match(result.reply, /Metadata: 409/);
+      assert.doesNotMatch(result.reply, /forty units|2 January 2026|9 June 2026/);
+    } finally {
+      restorePilot();
+    }
+  });
+
+  it("does not execute a write or search tool the model requests", async () => {
+    usePilot();
+    try {
+      const { fetchImpl, requested } = fileFetch(NOTE);
+      let searches = 0;
+      const result = await runWrittenDesk({
+        text: QUESTION,
+        history: [],
+        ports: {
+          readService: async (_kind: string, request?: string) => answerDropboxRead("token", request || "", fetchImpl),
+          searchWeb: async () => { searches += 1; return "invented policy ABC-1"; },
+          saveDraft: async () => { throw new Error("save was called"); },
+        } as never,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: (async () => new Response(JSON.stringify({
+          id: "req-tool",
+          model: "grok-4.7",
+          choices: [{ message: { content: "Stated fee: forty units. A policy number is not stated.", tool_calls: [{ id: "call-w", type: "function", function: { name: "search_web", arguments: "{\"query\":\"policy number\"}" } }] } }],
+        }))) as typeof fetch,
+      });
+      assert.equal(searches, 0);
+      assert.deepEqual(requested, [`metadata:${PATH}`, `download:${PATH}`]);
+      assert.match(result.reply, /Stated fee: forty units/);
+      assert.match(result.reply, /A policy number is not stated/);
+      assert.match(result.reply, /No other tool was used \(search_web\)/);
+      assert.doesNotMatch(result.reply, /ABC-1/);
+    } finally {
+      restorePilot();
+    }
+  });
+
+  it("returns the exact text of a verbatim read without calling the model", async () => {
+    usePilot();
+    try {
+      const { fetchImpl, requested } = fileFetch(NOTE);
+      const result = await runWrittenDesk({
+        text: "Read /Pilot Tests/Desk Check.docx",
+        history: [],
+        ports: { readService: async (_kind: string, request?: string) => answerDropboxRead("token", request || "", fetchImpl) } as never,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => { throw new Error("a verbatim read must not call the model"); },
+      });
+      assert.equal(result.calledModel, false);
+      assert.deepEqual(requested, [`metadata:${PATH}`, `download:${PATH}`]);
+      assert.match(result.reply, /Fictional connection note for a desk check/);
+      assert.doesNotMatch(result.reply, /Those dates conflict|A policy number is not stated/);
+    } finally {
+      restorePilot();
+    }
   });
 });

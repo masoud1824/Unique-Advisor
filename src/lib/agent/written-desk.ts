@@ -1,6 +1,6 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, formWebAlreadyAuthorized, inspectCitedForm, pendingFormRequest, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
-import { dropboxReadCompletesRequest, dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
+import { dropboxFetchEndsTurn, dropboxReadCompletesRequest, dropboxReadLocation, dropboxToolRequest, openedFileReady, resolveDropboxToolArgs } from "../dropbox-read.ts";
 import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, emailSentenceRevision, applySentenceReplacement, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, savedDraftBySubject, forbidsReplyDraft, type InboxRead } from "../mailbox-read.ts";
 import { mailStatusRequest } from "../mail-evidence.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
@@ -2541,6 +2541,84 @@ async function mailboxSubjectReply(input: {
   };
 }
 
+const OPENED_FILE_ONLY = "Answer using only the extracted text of the one opened file. Prior messages are not evidence. If the extracted text does not state a fact, say it is not stated. If it states conflicting facts, report each one and say they conflict. Do not invent facts, amounts, dates, or names. Do not use another file, the web, mail, or saved records. Do not call tools or change anything.";
+
+function fileReadTrace(reply: string, named: { folder: string; file: string; path: string }, requestedModel: string, calledModel = false): WrittenResult {
+  return {
+    ok: true,
+    keywordFallback: false,
+    reply,
+    actions: [],
+    calledModel,
+    requestedModel,
+    returnedModel: "",
+    requestId: "",
+    tools: [{ name: "read_service", arguments: { kind: "dropbox", folder: named.folder, file: named.file, path: named.path }, result: clip(reply, 1200) }],
+    inputTokens: null,
+    outputTokens: null,
+  };
+}
+
+/** The model may explain the opened file. It is not given another source or a write tool. */
+async function answerFromOpenedFile(input: {
+  text: string;
+  apiKey?: string;
+  fetchImpl?: typeof fetch;
+}, evidence: string, named: { folder: string; file: string; path: string }, requestedModel: string): Promise<WrittenResult> {
+  const unread = (reply: string, calledModel: boolean) => fileReadTrace(reply, named, requestedModel, calledModel);
+  const transport = modelTransportOpen();
+  if (!transport.ok) return unread(`${evidence}\n\nThe question was not answered because the model is unavailable. Nothing else was opened.`, false);
+  const apiKey = String(input.apiKey || grokEnvKey()).trim();
+  if (!apiKey) return unread(`${evidence}\n\n${MODEL_OFF} The Grok key is not configured. The question was not answered. Nothing else was opened.`, false);
+  const marker = "[[ua-details]]";
+  const splitAt = evidence.indexOf(marker);
+  const extracted = (splitAt >= 0 ? evidence.slice(0, splitAt) : evidence).trim();
+  const provenance = splitAt >= 0 ? evidence.slice(splitAt).trim() : "";
+  const messages = [
+    { role: "system", content: OPENED_FILE_ONLY },
+    { role: "user", content: input.text.slice(0, 2000) },
+    { role: "user", content: `Opened file path: ${named.path}\nExtracted text:\n${extracted}\n\nProvenance, not document text:\n${provenance}` },
+  ];
+  const fetchImpl = input.fetchImpl || fetch;
+  let response: Response;
+  try {
+    response = await fetchImpl(`${XAI_BASE}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({ model: requestedModel, max_tokens: 1800, messages }),
+      signal: AbortSignal.timeout(45000),
+    });
+  } catch {
+    return unread(`${evidence}\n\nThe model could not be reached. The question was not answered. Nothing else was opened.`, true);
+  }
+  if (!response.ok) return unread(`${evidence}\n\nThe model did not answer (${response.status}). The question was not answered. Nothing else was opened.`, true);
+  let json: Completion;
+  try {
+    json = await response.json() as Completion;
+  } catch {
+    return unread(`${evidence}\n\nThe model returned an unreadable reply. The question was not answered. Nothing else was opened.`, true);
+  }
+  const returnedModel = String(json.model || "");
+  const wrong = rejectedModelReason(requestedModel, returnedModel);
+  if (wrong) return { ...unread(`${evidence}\n\n${wrong} The question was not answered. Nothing else was opened.`, true), returnedModel, requestId: String(json.id || "") };
+  const message = json.choices?.[0]?.message || {};
+  const calls = Array.isArray(message.tool_calls) ? message.tool_calls as Array<{ function?: { name?: string } }> : [];
+  const spoken = String(message.content || "").trim();
+  const refused = calls.map((call) => String(call.function?.name || "")).filter(Boolean);
+  const note = refused.length ? `No other tool was used (${refused.join(", ")}). The opened file stays the only evidence.` : "";
+  const shown = [spoken, note].filter(Boolean).join("\n\n") || "The model returned no answer. Nothing was added. Nothing else was opened.";
+  const reply = provenance && !shown.includes(marker) ? `${shown}\n\n${provenance}` : shown;
+  const result = unread(reply, true);
+  return {
+    ...result,
+    returnedModel,
+    requestId: String(json.id || ""),
+    inputTokens: Number(json.usage?.prompt_tokens || 0),
+    outputTokens: Number(json.usage?.completion_tokens || 0),
+    tools: refused.length ? [...result.tools, { name: "refused_tool", arguments: { names: refused.join(",") }, result: note }] : result.tools,
+  };
+}
+
 export async function runWrittenDesk(input: {
   text: string;
   history?: Array<{ role?: string; content?: string }>;
@@ -3102,21 +3180,12 @@ export async function runWrittenDesk(input: {
   let prefetchedDropbox = "";
   if (namedDropbox?.path && input.ports.readService) {
     const text = await input.ports.readService("dropbox", dropboxToolRequest(namedDropbox.path, input.text));
-    if (dropboxReadCompletesRequest(input.text)) {
-      return {
-        ok: true,
-        keywordFallback: false,
-        reply: text,
-        actions: [],
-        calledModel: false,
-        requestedModel,
-        returnedModel: "",
-        requestId: "",
-        tools: [{ name: "read_service", arguments: { kind: "dropbox", folder: namedDropbox.folder, file: namedDropbox.file, path: namedDropbox.path }, result: clip(text, 1200) }],
-        inputTokens: null,
-        outputTokens: null,
-      };
+    const verbatim = dropboxReadCompletesRequest(input.text);
+    if (namedDropbox.file) {
+      if (verbatim || !openedFileReady(text)) return fileReadTrace(text, namedDropbox, requestedModel);
+      return answerFromOpenedFile(input, text, namedDropbox, requestedModel);
     }
+    if (verbatim) return fileReadTrace(text, namedDropbox, requestedModel);
     prefetchedDropbox = text;
   }
   const heldSeasonal = await resolveCardProposalAnswer(input);
@@ -3579,7 +3648,7 @@ export async function runWrittenDesk(input: {
         outputTokens,
       };
     }
-    if (calendarReply || meetingReply || inboxReply || (dropboxReply && dropboxReadCompletesRequest(input.text))) {
+    if (calendarReply || meetingReply || inboxReply || (dropboxReply && dropboxFetchEndsTurn(input.text))) {
       return {
         ok: true,
         keywordFallback: false,
