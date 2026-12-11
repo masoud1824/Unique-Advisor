@@ -58,6 +58,29 @@ export function composedEmailDraft(text: string): ComposedEmail | null {
   return { to, subject, body, keepPrevious: /\b(?:do not|don't|never)\b[^.]{0,80}\breplace\b/i.test(raw) };
 }
 
+export type EmailBodyRevision = { id: number | null; body: string };
+
+/**
+ * A replacement body for an email draft that already exists.
+ * Creating a new email, or asking the model to write a reply, is not this.
+ */
+export function emailBodyRevision(text: string): EmailBodyRevision | null {
+  const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
+  if (!raw || /\b(?:e-?letters?|newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(raw)) return null;
+  if (!/\b(?:e-?mail|draft)\b/i.test(raw)) return null;
+  const allowed = raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+  if (!/\b(?:revis\w*|rewrit\w*|reword|edit\w*|chang\w*|updat\w*|shorten\w*)\b/i.test(allowed)) return null;
+  if (/\b(?:create|compose|prepare)\b/i.test(allowed) && /\bnew\b/i.test(allowed) && !/\b(?:draft|e-?mail)\s+#\d+\b/i.test(allowed)) return null;
+  const markers = [...raw.matchAll(/\b(?:to\s+exactly|exact(?:ly)?(?:\s+body)?|new\s+body|set\s+(?:it|the\s+body)\s+to|so\s+it\s+reads|body)\s*:\s*/gi)];
+  const marker = markers.at(-1);
+  if (!marker || marker.index == null) return null;
+  const rest = raw.slice(marker.index + marker[0].length);
+  const body = (rest.split(/\s+(?:keep|leave|show|do not|don't|the recipient|the subject|recipient and|nothing)\b/i)[0] || "").trim();
+  if (body.length < 2 || /^(?:only|of|the|unchanged)\b/i.test(body)) return null;
+  const id = Number(raw.match(/\b(?:draft|e-?mail)\s+#(\d+)\b/i)?.[1] || 0) || null;
+  return { id, body: body.slice(0, 4000) };
+}
+
 /**
  * A request to find or read one email by the subject the advisor wrote.
  * “Do not book a meeting” is a prohibition, not a meeting to schedule.
@@ -66,7 +89,7 @@ export function composedEmailDraft(text: string): ComposedEmail | null {
 export function mailReplyRequest(text: string): MailReplyAsk | null {
   const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
   if (!raw || !/\b(?:e-?mails?|inbox|mailbox|messages?)\b/i.test(raw)) return null;
-  if (composedEmailDraft(raw)) return null;
+  if (composedEmailDraft(raw) || emailBodyRevision(raw)) return null;
   if (!/\b(?:inbox|mailbox)\b/i.test(raw) && /\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(raw)) return null;
   const task = raw.replace(/\b(?:do not|don't|never|without)\b[^.]{0,120}/gi, " ");
   const looksUp = /\b(?:find|search|look\s+for|open|read|show|check|get|pull|fetch|summarize|summarise)\b/i.test(task)

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { draftOnlyTurn, calendarReadForbidden, calendarReadRequested, leavesCalendarAlone, meetingWriteForbidden } from "../advisor-intent.ts";
-import { dispatchTypedAdvisor, executeWrittenTool, sendNotAuthorized, type WrittenPorts } from "./written-desk.ts";
+import { dispatchTypedAdvisor, executeWrittenTool, meetingCancelOnly, sendNotAuthorized, type WrittenPorts } from "./written-desk.ts";
 import {
   approvalBinds,
   asksForProviderReceipt,
@@ -916,6 +916,9 @@ describe("saved meeting reads ignore stale history and verify receipts", () => {
     assert.equal(asksForSavedMeetingRecord(APPROVAL), false);
     assert.equal(asksForSavedMeetingRecord("Do not send it, check the calendar, or book anything."), false);
     assert.equal(asksForProviderReceipt("Do not check the calendar."), false);
+    assert.equal(meetingCancelOnly(SAVED_READ), false);
+    assert.equal(meetingCancelOnly(VERIFY), false);
+    assert.equal(meetingCancelOnly(VERIFY_PARAPHRASE), false);
   });
 
   it("uses the saved interval and the current allowlist instead of an older refusal", async () => {

@@ -776,7 +776,7 @@ export function revisesOpenReply(text: string) {
   const tidy = String(text || "").replace(/\b(?:do not|don't|never|without)\b[^.]{0,80}/gi, " ");
   if (!/\b(?:reply|e-?mail|draft)\b/i.test(tidy)) return false;
   if (/\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(tidy) && !/\brepl(?:y|ies)\b/i.test(tidy)) return false;
-  return /\b(?:revis|rewrit|reword|edit|change|update|shorten|sign)\b/i.test(tidy);
+  return /\b(?:revis(?:e|es|ed|ing|ion)?|rewrit(?:e|es|ing|ten)|reword|edit(?:ed|ing)?|change|update[ds]?|shorten(?:ed)?|sign(?:ed)?)\b/i.test(tidy);
 }
 
 /** Yes or No after a draft is not approval, unless the desk itself asked for a decision. */

@@ -8,7 +8,7 @@ import { orchestrationControl } from "../orchestration.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import { emptySocial, renderNewsletter } from "../newsletter.ts";
 import { previewCanSend } from "../chat-previews.ts";
-import { findMessagesBySubject } from "../mailbox-read.ts";
+import { composedEmailDraft, emailBodyRevision, findMessagesBySubject } from "../mailbox-read.ts";
 import {
   calendarListing,
   cardTemplateHtml,
@@ -22,6 +22,8 @@ import {
   proposeMeetingCheck,
   restylesOpenNewsletter,
   requestedCardShows,
+  letterRevisionRequest,
+  meetingCancelOnly,
   runWrittenDesk,
   narrowedFormQuery,
   sendNotAuthorized,
@@ -1759,6 +1761,271 @@ describe("acceptance routing", () => {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
     }
+  });
+
+  const BODY_EDIT = "Revise only the body of draft #17 to exactly: This revised fictional test needs no action. Keep its recipient and subject unchanged. Show the updated draft. Do not send.";
+  const BODY_EDIT_AGAIN = "Change just the wording of email draft #17. New body: This revised fictional test needs no action. Leave the recipient and subject alone. Do not send.";
+  const LETTER_EDIT = "Revise that saved e-letter, Pilot Acceptance Letter C, keeping Casey, Azure Ribbon and the title. Add this sentence before the signature: Please let me know a convenient time for a conversation. Do not book a meeting or send anything.";
+  const LETTER_EDIT_AGAIN = "Update the saved e-letter titled Pilot Acceptance Letter C and add this sentence before the signature: Please let me know a convenient time for a conversation. Keep Casey on Azure Ribbon. Do not book a meeting or send anything.";
+  const LETTER_C_BODY = [
+    "Dear Casey Sample,",
+    "",
+    "I am writing to invite you to a friendly financial goals review.",
+    "",
+    "Masoud Zangeneh",
+  ].join("\n");
+
+  function draftStore() {
+    const drafts = [
+      { id: 4, to: "masoudzangeneh@hotmail.com", subject: "Re: Unique Advisor Pilot Test 2", body: "Old reply stays put." },
+      { id: 17, to: "masoudz@outlook.com", subject: "UA Pilot Cancellation Test 1210-B", body: "This is a fictional acceptance test. No action is required." },
+    ];
+    const counts = { inserted: 0, revised: 0, approved: 0, withdrawn: 0, cancelled: 0 };
+    return {
+      drafts,
+      counts,
+      ports: {
+        ...ports(),
+        async getReplyDraft() {
+          const latest = drafts[drafts.length - 1];
+          return latest ? { ...latest } : null;
+        },
+        async insertReplyDraft() {
+          counts.inserted += 1;
+          return { id: 0, to: "", subject: "", body: "" };
+        },
+        async reviseReplyDraft(next: { id?: number; to: string; subject: string; body: string }) {
+          counts.revised += 1;
+          const row = next.id ? drafts.find((item) => item.id === next.id) : drafts[drafts.length - 1];
+          if (!row) return { id: 0, to: next.to, subject: next.subject, body: next.body };
+          if (next.to) row.to = next.to;
+          if (next.subject) row.subject = next.subject;
+          if (next.body) row.body = next.body;
+          return { ...row };
+        },
+        async approvePending() {
+          counts.approved += 1;
+          return "approved";
+        },
+        async cancelPending() {
+          counts.cancelled += 1;
+          return "cancelled the email approval";
+        },
+        meetingDesk: {
+          async withdraw() {
+            counts.withdrawn += 1;
+            return 1;
+          },
+        },
+      } as WrittenPorts,
+    };
+  }
+
+  it("updates only the named email draft and does not approve or replace the older reply", async () => {
+    const store = draftStore();
+    const result = await dispatchTypedAdvisor({
+      text: BODY_EDIT,
+      ports: store.ports,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(store.counts.inserted, 0);
+    assert.equal(store.counts.revised, 1);
+    assert.equal(store.counts.approved, 0);
+    assert.equal(store.counts.withdrawn, 0);
+    assert.equal(store.counts.cancelled, 0);
+    assert.equal(store.drafts[1].body, "This revised fictional test needs no action.");
+    assert.equal(store.drafts[1].to, "masoudz@outlook.com");
+    assert.equal(store.drafts[1].subject, "UA Pilot Cancellation Test 1210-B");
+    assert.equal(store.drafts[0].body, "Old reply stays put.");
+    assert.equal(store.drafts[0].subject, "Re: Unique Advisor Pilot Test 2");
+    assert.match(result.reply, /Updated draft #17/);
+    assert.match(result.reply, /recipient and subject were not changed/i);
+    assert.match(result.reply, /Nothing was sent/);
+    assert.doesNotMatch(result.reply, /I could not complete that|Revised reply draft|Unique Advisor Pilot Test 2/);
+    const again = await dispatchTypedAdvisor({
+      text: BODY_EDIT_AGAIN,
+      ports: store.ports,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(again.calledModel, false);
+    assert.equal(store.drafts[1].to, "masoudz@outlook.com");
+    assert.equal(store.drafts[1].subject, "UA Pilot Cancellation Test 1210-B");
+    assert.equal(store.drafts[0].body, "Old reply stays put.");
+    const missing = await dispatchTypedAdvisor({
+      text: "Revise only the body of draft #99 to exactly: This revised fictional test needs no action. Do not send.",
+      ports: store.ports,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.match(missing.reply, /Draft #99 was not found/);
+    assert.equal(store.drafts[1].subject, "UA Pilot Cancellation Test 1210-B");
+    assert.equal(store.drafts[0].body, "Old reply stays put.");
+    const yes = await dispatchTypedAdvisor({
+      text: "Yes",
+      history: [{ role: "assistant", content: result.reply }],
+      ports: store.ports,
+      fetchImpl: async () => { throw new Error("yes after a draft must not call the model"); },
+    });
+    assert.equal(yes.calledModel, false);
+    assert.equal(store.counts.approved, 0);
+    assert.equal(store.counts.withdrawn, 0);
+    assert.match(yes.reply, /not an approval/);
+    assert.equal(meetingCancelOnly(BODY_EDIT), false);
+    assert.equal(emailBodyRevision(EMAIL), null);
+    assert.equal(composedEmailDraft(EMAIL)?.keepPrevious, true);
+  });
+
+  it("cancels a pending meeting without changing the email draft", async () => {
+    const store = draftStore();
+    const before = store.drafts.map((row) => ({ ...row }));
+    const result = await dispatchTypedAdvisor({
+      text: "Cancel the pending meeting. Do not change the email draft.",
+      ports: store.ports,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(store.counts.withdrawn, 1);
+    assert.equal(store.counts.revised, 0);
+    assert.equal(store.counts.cancelled, 0);
+    assert.equal(store.counts.approved, 0);
+    assert.deepEqual(store.drafts, before);
+    assert.match(result.reply, /Cancelled the pending meeting/);
+    assert.match(result.reply, /email draft was not changed/i);
+    assert.doesNotMatch(result.reply, /Revised reply draft|I could not complete that/);
+    const bare = draftStore();
+    const previous = process.env.UA_AI_ENABLED;
+    delete process.env.UA_AI_ENABLED;
+    try {
+      const ignored = await dispatchTypedAdvisor({
+        text: "Cancel that.",
+        ports: bare.ports,
+        fetchImpl: async () => { throw new Error("a bare cancel is not a meeting withdrawal"); },
+      });
+      assert.equal(bare.counts.withdrawn, 0);
+      assert.equal(meetingCancelOnly("Cancel that."), false);
+      assert.equal(meetingCancelOnly("Do not cancel the pending meeting."), false);
+      assert.match(ignored.reply, /No keyword reply/i);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("updates one saved e-letter in place and copies only when asked", async () => {
+    const exact = letterRevisionRequest(LETTER_EDIT);
+    assert.equal(exact?.id, null);
+    assert.equal(exact?.title, "Pilot Acceptance Letter C");
+    assert.equal(exact?.makeCopy, false);
+    assert.equal(exact?.sentence, "Please let me know a convenient time for a conversation.");
+    const paraphrased = letterRevisionRequest(LETTER_EDIT_AGAIN);
+    assert.equal(paraphrased?.title, "Pilot Acceptance Letter C");
+    assert.equal(paraphrased?.makeCopy, false);
+    assert.equal(letterRevisionRequest(LETTER), null);
+    const rows = [
+      { id: 12, title: "Pilot Acceptance — Editor Letter 1210", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe editor letter stays.\n\nMasoud Zangeneh" },
+      { id: 8, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+    ];
+    let updates: Array<{ id?: number; title: string; body: string }> = [];
+    let inserts = 0;
+    const letterPorts = () => ({
+      ...ports(),
+      async listSavedLetters() { return rows.map((row) => ({ ...row })); },
+      async updateLetter(letter: { id?: number; title: string; recipient: string; design: string; body: string }) {
+        updates.push({ id: letter.id, title: letter.title, body: letter.body });
+        const row = rows.find((item) => item.id === letter.id);
+        if (!row) return { id: 0, letterId: 0, kind: "eletter-preview", summary: "not saved", preview: letter.body, previewHtml: "" };
+        row.body = letter.body;
+        row.title = letter.title;
+        return { id: row.id, letterId: row.id, kind: "eletter-preview", summary: `Updated e-letter #${row.id}`, preview: letter.body, previewHtml: "" };
+      },
+      async saveLetter(letter: { id?: number; title: string; body: string }) {
+        inserts += 1;
+        return { id: 56, letterId: 56, kind: "eletter-preview", summary: "Saved e-letter #56", preview: letter.body, previewHtml: "" };
+      },
+      meetingDesk: { async withdraw() { throw new Error("a letter edit must not withdraw a meeting"); } },
+      async approvePending() { throw new Error("a letter edit must not approve"); },
+    });
+    const result = await dispatchTypedAdvisor({
+      text: LETTER_EDIT,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(inserts, 0);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].id, 8);
+    assert.equal(updates[0].title, "Pilot Acceptance Letter C");
+    assert.match(updates[0].body, /Please let me know a convenient time for a conversation\.\n\nMasoud Zangeneh/);
+    assert.match(updates[0].body, /^Dear Casey Sample,/);
+    assert.equal(rows[0].body.includes("editor letter stays"), true);
+    assert.match(result.reply, /Updated e-letter #8/);
+    assert.match(result.reply, /No new letter was saved/);
+    assert.match(result.reply, /Azure Ribbon/);
+    assert.match(result.reply, /Casey Sample/);
+    assert.equal(result.actions[0]?.kind, "eletter-preview");
+    assert.equal(result.actions[0]?.letterId, 8);
+    assert.doesNotMatch(result.reply, /Revised reply draft|booked a meeting|Saved e-letter #9/);
+    updates = [];
+    const second = await dispatchTypedAdvisor({
+      text: LETTER_EDIT_AGAIN,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(second.calledModel, false);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].id, 8);
+    assert.equal(inserts, 0);
+    const twins = [
+      ...rows,
+      { id: 9, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+    ];
+    let twinUpdates = 0;
+    let twinInserts = 0;
+    const asked = await dispatchTypedAdvisor({
+      text: LETTER_EDIT,
+      ports: {
+        ...letterPorts(),
+        async listSavedLetters() { return twins.map((row) => ({ ...row })); },
+        async updateLetter() { twinUpdates += 1; return { id: 0, letterId: 0, kind: "eletter-preview", summary: "", preview: "", previewHtml: "" }; },
+        async saveLetter() { twinInserts += 1; return { id: 0, letterId: 0, kind: "eletter-preview", summary: "", preview: "", previewHtml: "" }; },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(twinUpdates, 0);
+    assert.equal(twinInserts, 0);
+    assert.match(asked.reply, /#8/);
+    assert.match(asked.reply, /#9/);
+    assert.match(asked.reply, /Nothing was changed or created/);
+    let copiedFrom = 0;
+    let originalTouched = 0;
+    const copied = await dispatchTypedAdvisor({
+      text: "Save a copy of that e-letter, Pilot Acceptance Letter C, keeping Casey, Azure Ribbon and the title. Add this sentence before the signature: A copy for the file. Do not send it.",
+      ports: {
+        ...letterPorts(),
+        async updateLetter() { originalTouched += 1; return { id: 8, letterId: 8, kind: "eletter-preview", summary: "", preview: "", previewHtml: "" }; },
+        async saveLetter(letter) {
+          copiedFrom = Number(letter.id || 0);
+          return { id: 10, letterId: 10, kind: "eletter-preview", summary: "Saved e-letter #10", preview: letter.body, previewHtml: "" };
+        },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(originalTouched, 0);
+    assert.equal(copiedFrom, 8);
+    assert.match(copied.reply, /new copy as e-letter #10/);
+    assert.match(copied.reply, /#8 was not changed/);
+    updates = [];
+    inserts = 0;
+    const created = await dispatchTypedAdvisor({
+      text: LETTER,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(updates.length, 0);
+    assert.equal(inserts, 1);
+    assert.match(created.reply, /Saved e-letter #56/);
+    assert.match(created.reply, /Pilot Acceptance Letter B/);
+    assert.doesNotMatch(created.reply, /Editor Letter 1210/);
   });
 });
 

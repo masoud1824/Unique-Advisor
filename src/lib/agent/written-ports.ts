@@ -296,7 +296,20 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async reviseReplyDraft(next) {
       const sql = await getSql();
-      const current = await this.getReplyDraft();
+      let current: { id: number; to: string; subject: string; body: string } | null = null;
+      if (next.id) {
+        const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where id = ${Number(next.id)} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' limit 1`.catch(() => []);
+        const row = rows[0];
+        if (!row) return { id: 0, to: String(next.to || ""), subject: String(next.subject || ""), body: String(next.body || "") };
+        try {
+          const parsed = JSON.parse(String(row.payload || "{}")) as { to?: string; subject?: string; body?: string; preview?: string };
+          current = { id: Number(row.id), to: String(parsed.to || ""), subject: String(parsed.subject || ""), body: String(parsed.body || parsed.preview || "") };
+        } catch {
+          return { id: 0, to: String(next.to || ""), subject: String(next.subject || ""), body: String(next.body || "") };
+        }
+      } else {
+        current = await this.getReplyDraft();
+      }
       const to = String(next.to || current?.to || "").slice(0, 240);
       const subject = String(next.subject || current?.subject || "Reply").slice(0, 180);
       const body = String(next.body || current?.body || "").slice(0, 4000);
@@ -306,6 +319,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         await sql`update assistant_actions set summary = ${summary}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending'`;
         return { id: current.id, to, subject, body };
       }
+      if (next.id) return { id: 0, to, subject, body };
       const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'email-reply-preview', ${summary}, ${payload}, 'pending') returning id`.catch(() => []);
       return { id: Number(inserted[0]?.id || 0), to, subject, body };
     },
@@ -342,6 +356,31 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       if (!id) return { id: 0, letterId: 0, kind: "eletter-preview", summary: "not saved", preview: letter.body, previewHtml: "" };
       await sql`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'eletter-preview', ${`Saved e-letter #${id}`}, ${JSON.stringify({ ...letter, letterId: id, design })}, 'pending')`.catch(() => undefined);
       return { id, letterId: id, kind: "eletter-preview", summary: `Saved e-letter #${id}`, preview: packed.body, previewHtml: "" };
+    },
+    async listSavedLetters() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; title: string; body: string }>`select id, title, body from saved_letters where advisor_id = ${advisorId} order by id asc limit 80`.catch(() => []);
+      return rows.flatMap((row) => {
+        const letter = unpackEletter(String(row.body || ""));
+        if (!letter) return [];
+        const recipient = String(letter.body || "").match(/^dear\s+([^,\n]+)/i)?.[1]?.trim() || "";
+        return [{ id: Number(row.id), title: letter.title || String(row.title || ""), recipient, design: letter.design, body: letter.body }];
+      });
+    },
+    async updateLetter(letter) {
+      const sql = await getSql();
+      const id = Number(letter.id || 0);
+      if (!id) return { id: 0, letterId: 0, kind: "eletter-preview", summary: "not saved", preview: letter.body, previewHtml: "" };
+      const rows = await sql<{ body: string }>`select body from saved_letters where id = ${id} and advisor_id = ${advisorId} limit 1`.catch(() => []);
+      const current = unpackEletter(String(rows[0]?.body || ""));
+      if (!current) return { id: 0, letterId: 0, kind: "eletter-preview", summary: "not saved", preview: letter.body, previewHtml: "" };
+      const design = (ELETTER_DESIGNS.some((item) => item.id === (letter.design || current.design)) ? (letter.design || current.design) : current.design) as EletterDesign;
+      const title = String(letter.title || current.title).slice(0, 120);
+      const next = { ...current, design, title, subject: title, body: String(letter.body || current.body).slice(0, 8000), social: emptySocial() };
+      const packed = packEletter(next);
+      const updated = await sql<{ id: number }>`update saved_letters set title = ${title}, subject = ${title}, body = ${packed} where id = ${id} and advisor_id = ${advisorId} returning id`.catch(() => []);
+      if (!updated[0]) return { id: 0, letterId: 0, kind: "eletter-preview", summary: "not saved", preview: next.body, previewHtml: "" };
+      return { id, letterId: id, kind: "eletter-preview", summary: `Updated e-letter #${id}`, preview: next.body, previewHtml: "" };
     },
     async listLetterTemplates() {
       const sql = await getSql();

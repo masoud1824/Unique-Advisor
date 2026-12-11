@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   cleanMailSubject,
   composedEmailDraft,
+  emailBodyRevision,
   findMessagesBySubject,
   formatMailboxTurn,
   graphSubjectSearchUrl,
@@ -39,6 +40,12 @@ describe("mailbox subject search", () => {
     assert.equal(composedEmailDraft(fresh)?.subject, "UA Pilot Cancellation Test 1210");
     assert.equal(composedEmailDraft(fresh)?.body, "This is a fictional acceptance test. No action is required.");
     assert.equal(composedEmailDraft(fresh)?.keepPrevious, true);
+    assert.equal(emailBodyRevision(fresh), null);
+    const bodyEdit = "Revise only the body of draft #17 to exactly: This revised fictional test needs no action. Keep its recipient and subject unchanged. Show the updated draft. Do not send.";
+    assert.deepEqual(emailBodyRevision(bodyEdit), { id: 17, body: "This revised fictional test needs no action." });
+    const paraphrased = "Change just the wording of email draft #17. New body: This revised fictional test needs no action. Leave the recipient and subject alone. Do not send.";
+    assert.deepEqual(emailBodyRevision(paraphrased), { id: 17, body: "This revised fictional test needs no action." });
+    assert.equal(emailBodyRevision("Revise that reply to ask whether Tuesday at 10:00 a.m. Toronto time works for Masoud. Sign it Masoud Zangeneh. Show the full revised draft only. Do not send it, check the calendar, or book anything."), null);
     assert.equal(cleanMailSubject("  Unique Advisor Pilot Test. "), "Unique Advisor Pilot Test");
     assert.equal(sameMailSubject("Unique Advisor Pilot Test.", "unique advisor pilot test"), true);
   });
