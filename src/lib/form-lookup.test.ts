@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   FORM_WEB_ASK,
@@ -623,6 +624,47 @@ describe("official provider search", () => {
     assert.match(opened, /Title: Change of Beneficiary/i);
     assert.match(opened, /Product scope: Life policies except Synergy/i);
     assert.doesNotMatch(opened, /not in the file|not identified in the extracted text/);
+  });
+
+  it("reads the downloaded Manulife beneficiary PDF and reports an extraction failure without a scope contradiction", async () => {
+    const href = "https://www.manulife.com/content/dam/consumer-portal/documents/en/forms/retail/NN0283.pdf";
+    const bytes = readFileSync(new URL("../../fixtures/forms/manulife-nn0283.pdf", import.meta.url));
+    const opened = await inspectCitedForm(href, (async () => new Response(bytes, { status: 200, headers: { "content-type": "application/pdf" } })) as typeof fetch);
+    assert.match(opened, /HTTP status: 200/);
+    assert.match(opened, /application\/pdf/);
+    assert.match(opened, /Form number: NN0283E \(09\/2025\)/);
+    assert.match(opened, /Title: Beneficiary designation/);
+    assert.match(opened, /Product scope: Life policies \(except Synergy\)/);
+    assert.doesNotMatch(opened, /not read|not in the file|does not state the product scope|Title: beneficiary change/i);
+    const corrupt = "%PDF-1.4\n1 0 obj << /Filter /FlateDecode /Length 8 >> stream\nnotflate\nendstream\nendobj\n%%EOF";
+    const failed = await inspectCitedForm(href, (async () => new Response(corrupt, { status: 200, headers: { "content-type": "application/pdf" } })) as typeof fetch);
+    assert.match(failed, /not read/);
+    assert.match(failed, /not proof it is absent/);
+    assert.doesNotMatch(failed, /does not state the product scope|not in the file/);
+    if (/PDF text extraction failed:/.test(failed)) assert.match(failed, /PDF text extraction failed: \S.{5,}/);
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const request = "Manulife Canada individual life insurance beneficiary designation form";
+    const source = "https://www.manulife.com/ca/en/personal/support/faq/how-to-change-a-beneficiary";
+    try {
+      const searched = await searchOpenWeb(request, (async (url: string | URL) => {
+        const target = String(url);
+        if (target.includes("api.x.ai")) {
+          return new Response(JSON.stringify({
+            output: [{ content: [{ annotations: [source, href].map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (target === source) return new Response(`<html><p>Individual life insurance. Retail beneficiary options.</p><a href="${href}">Life form</a></html>`, { status: 200, headers: { "content-type": "text/html" } });
+        if (target === href) return new Response(corrupt, { status: 200, headers: { "content-type": "application/pdf" } });
+        return new Response("no", { status: 404 });
+      }) as typeof fetch);
+      assert.match(searched, /not extracted|extraction failed|not proof it is absent/i);
+      assert.doesNotMatch(searched, /does not state the product scope|not in the file/);
+      assert.doesNotMatch(searched, /Form file:/);
+    } finally {
+      if (previous === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previous;
+    }
   });
 });
 

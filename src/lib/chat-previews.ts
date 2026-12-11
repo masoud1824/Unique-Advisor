@@ -19,7 +19,7 @@ type Sql = {
 export function previewCanSend(action: { status?: string; kind?: string; canSend?: boolean }) {
   if (action.canSend === false) return false;
   const kind = String(action.kind || "");
-  if (kind === "email-draft" || kind.endsWith("-preview")) return false;
+  if (kind === "email-draft" || kind === "card-proposal" || kind === "card-approval" || kind.endsWith("-preview")) return false;
   const status = String(action.status || "pending");
   return status === "pending";
 }

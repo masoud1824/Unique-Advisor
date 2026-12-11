@@ -5110,7 +5110,7 @@ export const listAssistantActions = createServerFn({ method: "POST" }).validator
   await ensureLinkTables();
   const rows = await (await getSql())<{ id: number; kind: string; summary: string; payload: string }>`
     select id, kind, summary, payload from assistant_actions
-    where advisor_id = ${gate.row.id} and status = 'pending' and coalesce(message_id, 0) = 0 and kind not like '%-preview' and kind <> 'email-draft' order by created_at desc limit 10
+    where advisor_id = ${gate.row.id} and status = 'pending' and coalesce(message_id, 0) = 0 and kind not like '%-preview' and kind <> 'email-draft' and kind <> 'card-proposal' and kind <> 'card-approval' order by created_at desc limit 10
   `;
   const actions: Array<{ id: number; kind: string; summary: string; status: string; preview: string; previewHtml: string; previewImage: string }> = [];
   for (const row of rows) {
@@ -5131,7 +5131,7 @@ export const approveAssistantAction = createServerFn({ method: "POST" }).validat
     select id, advisor_id, kind, payload, status from assistant_actions
     where id = ${Number(data.actionId)} and advisor_id = ${gate.row.id} limit 1
   `)[0];
-  if (typeof action?.kind === "string" && (action.kind.endsWith("-preview") || action.kind === "email-draft")) return { ok: false as const, error: "This is a draft, not a send approval. Nothing was sent." };
+  if (typeof action?.kind === "string" && (action.kind.endsWith("-preview") || action.kind === "email-draft" || action.kind === "card-proposal" || action.kind === "card-approval")) return { ok: false as const, error: "This is a draft, not a send approval. Nothing was sent." };
   const kind = action?.kind === "zoom" || action?.kind === "dropbox" || action?.kind === "calendar" || action?.kind === "newsletter" || action?.kind === "card" || action?.kind === "eletter" || action?.kind === "campaign" || action?.kind === "signature" ? action.kind : "calendar";
   const decision = decideAction({ status: gate.row.status, plan: gate.site.plan, settings, actorId: gate.row.id, actionAdvisorId: action ? Number(action.advisor_id) : -1, actionStatus: action?.status ?? "missing", kind });
   if (!decision.ok) return decision;

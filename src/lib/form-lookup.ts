@@ -1,5 +1,6 @@
 import { setDefaultResultOrder } from "node:dns";
 import { lookup } from "node:dns/promises";
+import { createRequire } from "node:module";
 import { FORM_SPEAK_FOUND, FORM_SPEAK_MISS, FORM_WEB_ASK, formSpeechLine } from "./form-speech.ts";
 import { uploadToDropbox } from "./dropbox-sign.ts";
 import { findDropboxFolder } from "./dropbox-read.ts";
@@ -412,13 +413,37 @@ function preparedFormText(text: string) {
   return collapseSpacedGlyphs(String(text || "").replace(/\u00ad/g, "")).replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
 }
 
-async function documentText(bytes: Uint8Array) {
+const pdfRequire = createRequire(import.meta.url);
+
+function pdfStandardFontUrl() {
+  try {
+    const sample = pdfRequire.resolve("pdfjs-dist/standard_fonts/LiberationSans-Regular.ttf");
+    return sample.slice(0, sample.lastIndexOf("/") + 1);
+  } catch {
+    return "";
+  }
+}
+
+/** Load pdf.js on this thread. A bundled server file cannot resolve ./pdf.worker.mjs beside itself. */
+async function openPdfDocument(bytes: Uint8Array) {
+  const worker = await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
+  (globalThis as typeof globalThis & { pdfjsWorker?: { WorkerMessageHandler: unknown } }).pdfjsWorker = worker;
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const standardFontDataUrl = pdfStandardFontUrl();
+  return getDocument({
+    data: bytes.slice(0),
+    disableWorker: true,
+    isEvalSupported: false,
+    standardFontDataUrl: standardFontDataUrl || undefined,
+  } as never).promise;
+}
+
+async function documentText(bytes: Uint8Array): Promise<{ text: string; error: string }> {
   const latin = new TextDecoder("latin1").decode(bytes.slice(0, Math.min(bytes.length, 250_000)));
   const structured = /\/Filter\b|\bstream\b/.test(latin);
-  if (!structured) return latin.replace(/https?:\/\/\S+/gi, " ").replace(/[^\x09\x0a\x0d\x20-\x7e]/g, " ").replace(/\s+/g, " ").trim().slice(0, 16000);
+  if (!structured) return { text: latin.replace(/https?:\/\/\S+/gi, " ").replace(/[^\x09\x0a\x0d\x20-\x7e]/g, " ").replace(/\s+/g, " ").trim().slice(0, 16000), error: "" };
   try {
-    const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
-    const doc = await getDocument({ data: bytes.slice(0), disableWorker: true, isEvalSupported: false } as never).promise;
+    const doc = await openPdfDocument(bytes);
     const pages: string[] = [];
     const meta = await doc.getMetadata().catch(() => null);
     const info = meta && typeof meta === "object" && "info" in meta ? (meta as { info?: { Title?: string } }).info : undefined;
@@ -430,14 +455,15 @@ async function documentText(bytes: Uint8Array) {
       pages.push(joinPdfItems(content.items as PdfTextItem[]));
     }
     await doc.destroy();
-    return preparedFormText(pages.join("\n")).replace(/\s+/g, " ").trim().slice(0, 16000);
-  } catch {
-    return "";
+    return { text: preparedFormText(pages.join("\n")).replace(/\s+/g, " ").trim().slice(0, 16000), error: "" };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "PDF text extraction failed";
+    return { text: "", error: message.replace(/\s+/g, " ").trim().slice(0, 240) };
   }
 }
 
 /** Download one approved public PDF. Mail, uploads, and other hosts stay closed. */
-export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string; status: number; contentType: string; text: string } | { ok: false; access: string; kind: "access" | "not-pdf"; sample?: string; status?: number; contentType?: string }> {
+export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string; status: number; contentType: string; text: string; extractionError: string } | { ok: false; access: string; kind: "access" | "not-pdf"; sample?: string; status?: number; contentType?: string }> {
   let current = publicHttpsTarget(value);
   if (!current.ok) return { ok: false, access: current.reason, kind: "access" };
   for (let hop = 0; hop < 3; hop += 1) {
@@ -485,7 +511,8 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
       const blocked = /access denied|just a moment|akamai|captcha|reference #/.test(sample.slice(0, 300).toLowerCase());
       return { ok: false, access: moved ? "The page has moved. It was not shown as the form." : "The address opened, but it is not a PDF. It was not shown as the form.", kind: moved || !blocked ? "not-pdf" : "access", sample, status: response.status, contentType: type };
     }
-    return { ok: true, bytes, finalUrl: current.href, status: response.status, contentType: type || "application/pdf", text: await documentText(bytes) };
+    const extracted = await documentText(bytes);
+    return { ok: true, bytes, finalUrl: current.href, status: response.status, contentType: type || "application/pdf", text: extracted.text, extractionError: extracted.error };
   }
   return { ok: false, access: "The form file redirected too many times. That is an access failure, not a missing form.", kind: "access" };
 }
@@ -1432,6 +1459,7 @@ function needsProductScope(query: string) {
 function scopeStatements(text: string) {
   const sample = preparedFormText(text).replace(/https?:\/\/\S+/gi, " ");
   const patterns = [
+    /life policies\s*\(\s*except synergy\s*\)/i,
     /life policies except synergy/i,
     /except synergy/i,
     /individual life(?: insurance)?(?: polic(?:y|ies))?/i,
@@ -1477,20 +1505,27 @@ function formNumberFromText(text: string) {
 
 function titleFromText(text: string) {
   const sample = preparedFormText(text).replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
-  const designation = sample.match(/\b([A-Za-z][A-Za-z/&,-]{1,40}(?:\s+[A-Za-z][A-Za-z/&,-]{1,40}){1,12}\s+Designation)\b/);
-  if (designation && designation[1].length <= 120) return designation[1].replace(/\s+/g, " ").trim();
   const patterns = [
+    /\b([A-Za-z][A-Za-z/&,-]{1,40}(?:\s+[A-Za-z][A-Za-z/&,-]{1,40}){1,12}\s+Designation)\b/,
     /change of beneficiar(?:y|ies)(?: designation)?/i,
-    /beneficiar(?:y|ies) change(?: request)?(?: form)?/i,
     /beneficiar(?:y|ies) designation/i,
+    /beneficiar(?:y|ies) change(?: request)?(?: form)?/i,
     /transfer of ownership/i,
     /change of (?:policy )?ownership/i,
   ];
+  let best = "";
+  let bestAt = Number.POSITIVE_INFINITY;
   for (const pattern of patterns) {
-    const match = sample.match(pattern);
-    if (match) return match[0].replace(/\s+/g, " ").trim();
+    const found = new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`).exec(sample);
+    if (!found || found.index == null) continue;
+    const phrase = String(found[1] || found[0]).replace(/\s+/g, " ").trim();
+    if (!phrase || phrase.length > 120) continue;
+    if (found.index < bestAt || (found.index === bestAt && phrase.length > best.length)) {
+      best = phrase;
+      bestAt = found.index;
+    }
   }
-  return "";
+  return best;
 }
 
 function portalOrGroupFile(href: string, title = "") {
@@ -1516,9 +1551,12 @@ export function formFactsFromText(text: string) {
   return productLines(text);
 }
 
-function factGap(label: string, text: string) {
+function factGap(label: string, text: string, error = "") {
   const readable = preparedFormText(text).replace(/\s+/g, " ").trim();
-  if (readable.length < 40) return `${label}: not read. The PDF text was not extracted, so this is not proof it is absent.`;
+  if (error || readable.length < 40) {
+    const why = error ? `PDF text extraction failed (${error}). ` : "The PDF text was not extracted. ";
+    return `${label}: not read. ${why}This is not proof it is absent.`;
+  }
   return `${label}: not identified in the extracted text.`;
 }
 
@@ -1537,12 +1575,17 @@ export async function inspectCitedForm(href: string, fetchImpl: typeof fetch = f
   }
   const lines = productLines(read.text);
   const readable = preparedFormText(read.text).replace(/\s+/g, " ").trim();
-  const gaps = [
-    lines.some((line) => line.startsWith("Form number:")) ? "" : factGap("Form number", read.text),
-    lines.some((line) => line.startsWith("Title:")) ? "" : factGap("Title", read.text),
-    lines.some((line) => line.startsWith("Product scope:")) ? "" : factGap("Product scope", read.text),
-  ].filter(Boolean);
-  const excerpt = gaps.length && readable.length >= 40 ? `Extracted text excerpt: ${readable.slice(0, 500)}` : "";
+  const failed = Boolean(read.extractionError) || readable.length < 40;
+  const gaps = failed
+    ? [read.extractionError
+      ? `PDF text extraction failed: ${read.extractionError}. This was not read. This is not proof it is absent.`
+      : "The PDF text was not extracted. This was not read. This is not proof it is absent."]
+    : [
+      lines.some((line) => line.startsWith("Form number:")) ? "" : factGap("Form number", read.text),
+      lines.some((line) => line.startsWith("Title:")) ? "" : factGap("Title", read.text),
+      lines.some((line) => line.startsWith("Product scope:")) ? "" : factGap("Product scope", read.text),
+    ].filter(Boolean);
+  const excerpt = !failed && gaps.length && readable.length >= 40 ? `Extracted text excerpt: ${readable.slice(0, 500)}` : "";
   return [
     "The cited file was opened.",
     `URL: ${read.finalUrl}`,
@@ -1585,7 +1628,7 @@ async function noteForFoundFile(query: string, links: Array<{ title: string; hre
     if (confirmsOpenForm(query, file.href, read.sample || "")) return reportedSearchNote(query, links, "form");
     return accessCandidateNote(read.access, file.href);
   }
-  if (needsProductScope(query) && !scopeAcceptsFile(query, file.href, file.title, read.text)) return openedWithoutScopeNote(query, { href: read.finalUrl, status: read.status, contentType: read.contentType, text: read.text, title: file.title });
+  if (needsProductScope(query) && !scopeAcceptsFile(query, file.href, file.title, read.text)) return openedWithoutScopeNote(query, { href: read.finalUrl, status: read.status, contentType: read.contentType, text: read.text, title: file.title, extractionError: read.extractionError });
   const shown = links.map((link) => link.href === file.href ? { ...link, href: read.finalUrl } : link);
   const note = reportedSearchNote(query, shown, "form", true);
   const extra = productLines(read.text);
@@ -1605,18 +1648,21 @@ function scopeAcceptsFile(query: string, href: string, title: string, text: stri
   return own.length > 0;
 }
 
-function openedWithoutScopeNote(query: string, file: { href: string; status: number; contentType: string; text: string; title: string }) {
+function openedWithoutScopeNote(query: string, file: { href: string; status: number; contentType: string; text: string; title: string; extractionError?: string }) {
   const portal = portalOrGroupFile(file.href, file.title) || /\badvisor portal\b/i.test(file.text);
   const conflict = otherProduct(file.text);
   const readable = preparedFormText(file.text).replace(/\s+/g, " ").trim();
-  const scopeNote = readable.length < 40
-    ? "The PDF text was not extracted, so the product scope was not read. That is not proof it is absent."
+  const failed = Boolean(file.extractionError) || readable.length < 40;
+  const scopeNote = failed
+    ? `The PDF text was not extracted${file.extractionError ? ` (${file.extractionError})` : ""}. That is not proof it is absent.`
     : "The product scope was not in the file.";
-  const reason = conflict
-    ? `This file's own text is for ${conflict}. It was not called the individual life form.`
-    : portal
-      ? "This is an advisor-portal or group file. The opened text does not state an individual life-policy scope."
-      : "The opened text does not state the product scope, so it was not called the match.";
+  const reason = failed
+    ? ""
+    : conflict
+      ? `This file's own text is for ${conflict}. It was not called the individual life form.`
+      : portal
+        ? "This is an advisor-portal or group file. The opened text does not state an individual life-policy scope."
+        : "The opened text does not state the product scope, so it was not called the match.";
   return [
     `Provenance: public web search just now for “${query}”. A file opened, but it was not marked as the match.${conflict ? "" : ` ${scopeNote}`}`,
     `Opened file: ${file.href}`,

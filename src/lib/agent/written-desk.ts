@@ -32,7 +32,7 @@ import { ELETTER_DESIGNS, eletterDesignName, letterClosingName, letterOnTemplate
 import { emptySocial, NEWSLETTER_DESIGNS, renderNewsletter, type NewsletterDesign } from "../newsletter.ts";
 import { websiteButtonHtml } from "../advisor-website.ts";
 import { explicitSendRefusal } from "./send-refusal.ts";
-import { pilotDestinationLine } from "../pilot-env.ts";
+import { pilotDestinationLine, pilotMailRefusal } from "../pilot-env.ts";
 import { textOutsideNegation } from "../workspace-policy.ts";
 import { duplicateMeeting, meetingPayloadFromTool, pendingMeetingText, runMeetingApproval, statedInterval, calendarConflictReport, capabilityStatusText, zonedLocalToUtc, asksForExactProviderRecord, asksForProviderReceipt, asksForSavedMeetingRecord, namedZoomMeetingId, providerReadReport, type CalendarWindowRead, type MeetingDesk, type OutlookEventRead, type StoredCapabilityStatus, type ZoomMeetingRead } from "./meeting-approval.ts";
 
@@ -134,6 +134,10 @@ export type WrittenPorts = {
   getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
   recordPreview?(preview: WrittenPreview, payload: Record<string, unknown>): Promise<number>;
   recordExactCardApproval?(input: { title: string; recipient: string; email: string }): Promise<{ id: number; already: boolean }>;
+  listCardProposals?(): Promise<CardProposal[]>;
+  saveCardProposal?(input: { title: string; recipient: string; email: string; version: string }): Promise<{ id: number }>;
+  settleCardProposal?(id: number, patch: { status: CardProposal["status"]; outcome: CardProposal["outcome"]; detail: string }): Promise<CardProposal | null>;
+  handoffCard?(input: { title: string; recipient: string; email: string; version: string }): Promise<{ outcome: CardProposal["outcome"]; detail: string }>;
   meetingDesk?: MeetingDesk;
 };
 
@@ -676,40 +680,168 @@ export function shownCardTemplates(lastAssistant: string) {
   return found;
 }
 
-/** A bare yes after one saved seasonal card was shown for one recipient. Anything else stays on the refusal. */
-export async function approveShownSeasonalCard(input: {
-  text: string;
-  history?: Array<{ role?: string; content?: string }>;
+export type CardProposal = {
+  id: number;
+  title: string;
+  recipient: string;
+  email: string;
+  version: string;
+  status: "pending" | "withdrawn" | "handed-off";
+  outcome: "" | "accepted" | "uncertain" | "failed" | "not-released" | "blocked";
+  detail: string;
+};
+
+export function cardContentVersion(message: string) {
+  const text = String(message || "").replace(/\s+/g, " ").trim();
+  let hash = 2166136261;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+/** One saved card and one recipient. Unsaved cards stay on the older preview path. */
+export function cardSendProposalAsk(text: string): { cardTitle: string; recipient: string } | null {
+  const raw = String(text || "");
+  if (/\b(?:do not|don't|never)\b[^.]{0,80}\bsend\b/i.test(raw)) return null;
+  const allowed = textOutsideNegation(raw);
+  if (!/\bsend\b/i.test(allowed) || !/\bcards?\b/i.test(allowed)) return null;
+  if (/\b(?:newsletters?|e-?letters?|drips?|campaigns?|inbox|mailbox)\b/i.test(allowed)) return null;
+  const match = allowed.match(/\bsend\b(?:\s+(?:me|the|a|an|saved|existing|exact))*\s+(.+?)\s+cards?\s+to\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/iu);
+  if (!match) return null;
+  const cardTitle = match[1].replace(/^(?:the|a|an|saved|existing|exact)\s+/i, "").trim();
+  let recipient = match[2].replace(/[.,;:]+$/g, "").trim();
+  if (/\b(?:and|or)\b/i.test(recipient)) return null;
+  if (cardTitle.length < 2 || recipient.length < 2 || /\band\b/i.test(cardTitle)) return null;
+  const rest = allowed.slice((match.index || 0) + match[0].length);
+  if (/\b(?:and|,)\s+[A-Z]/u.test(rest) || /\bcards?\b/i.test(rest)) return null;
+  return { cardTitle, recipient };
+}
+
+function finishedCardProposal(proposal: CardProposal) {
+  const bound = `Proposal #${proposal.id} binds the saved ${proposal.title} card, version ${proposal.version}, for ${proposal.recipient} <${proposal.email}> only.`;
+  return `${bound} That proposal was already ${proposal.outcome}. ${proposal.detail || "The stored result was kept."} It was not handed off again. Nothing was retried.`;
+}
+
+export async function proposeExactCardSend(input: {
   ports: WrittenPorts;
-}): Promise<string> {
-  const last = [...(input.history || [])].reverse().find((turn) => turn.role === "assistant")?.content || "";
-  if (cardSendChoice(input.text, last) !== "yes") return "";
-  const shown = shownCardTemplates(last).filter((item) => seasonalCardTitle(item.title));
-  if (shown.length !== 1) return "";
-  const pair = shown[0];
-  let cards: Array<{ title: string; saved?: boolean }> = [];
-  try { cards = await input.ports.listCards(); } catch { cards = []; }
-  const titled = cards.filter((item) => item.title.trim().toLowerCase() === pair.title.trim().toLowerCase());
+}, ask: { cardTitle: string; recipient: string }): Promise<string> {
+  if (!input.ports.saveCardProposal) return "";
+  let cards: Array<{ title: string; message: string; image?: string; saved?: boolean }> = [];
+  try { cards = mergeWrittenCards(await input.ports.listCards()); } catch { return ""; }
+  const picked = matchWrittenCard(cards, ask.cardTitle);
+  if (!picked.ok) return "";
+  const titled = cards.filter((item) => item.title.trim().toLowerCase() === picked.title.trim().toLowerCase());
   const card = titled.find((item) => item.saved) || titled[0];
   if (!card?.saved) return "";
   let people: Array<{ name: string; email: string; tags: string }> = [];
-  try { people = await input.ports.listContacts(pair.recipient); } catch { people = []; }
-  const person = matchWrittenContact(people, pair.recipient);
+  try { people = await input.ports.listContacts(ask.recipient); } catch { people = []; }
+  const person = matchWrittenContact(people, ask.recipient);
   if (!person.ok) return `That card is not approved to send from this desk. ${person.error}`;
   const row = people.find((item) => item.name === person.name);
   const blocked = recipientLimit(row);
   if (blocked) return `That card is not approved to send from this desk. ${blocked}`;
   const email = String(row?.email || "").trim();
-  if (!input.ports.recordExactCardApproval) return "That card is not approved to send from this desk. Nothing was sent.";
-  let record: { id: number; already: boolean };
+  const refusal = pilotMailRefusal(email);
+  if (refusal) return `That card is not approved to send from this desk. ${refusal} No provider was called.`;
+  const version = cardContentVersion(String(card.message || ""));
+  let saved: { id: number };
   try {
-    record = await input.ports.recordExactCardApproval({ title: card.title, recipient: person.name, email });
+    saved = await input.ports.saveCardProposal({ title: card.title, recipient: person.name, email, version });
   } catch {
-    return "That card is not approved to send from this desk. The approval was not recorded. Nothing was sent.";
+    return "That card proposal was not stored. Nothing was sent. No provider was called.";
   }
-  if (!record?.id) return "That card is not approved to send from this desk. The approval was not recorded. Nothing was sent.";
-  const again = record.already ? " It was already approved. It was not approved again." : "";
-  return `Approved the saved ${card.title} card for ${person.name} <${email}> only. Approval #${record.id}.${again} This approval is that exact card and that exact recipient. Nothing was sent. It was not retried. An older archive row was not used.`;
+  if (!saved?.id) return "That card proposal was not stored. Nothing was sent. No provider was called.";
+  return [
+    `Shown on the ${card.title} card template for ${person.name}.`,
+    `Proposal #${saved.id} binds the saved ${card.title} card, version ${version}, for ${person.name} <${email}> only. Earlier chat wording is not the approval.`,
+    "Send now?",
+    "Nothing was sent.",
+  ].join("\n\n");
+}
+
+const CARD_HANDOFF_DONE = new Set(["accepted", "uncertain", "failed", "not-released", "blocked"]);
+
+/** Yes approves only the stored proposal named in the last reply. Chat prose is not the card, recipient, or version. */
+export async function resolveCardProposalAnswer(input: {
+  text: string;
+  history?: Array<{ role?: string; content?: string }>;
+  ports: WrittenPorts;
+}): Promise<string> {
+  const last = [...(input.history || [])].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  const choice = cardSendChoice(input.text, last);
+  if (!choice || choice === "schedule" || !input.ports.listCardProposals) return "";
+  const id = Number(String(last).match(/Proposal #(\d+)/)?.[1] || 0);
+  if (!id) return "";
+  let rows: CardProposal[] = [];
+  try { rows = await input.ports.listCardProposals(); } catch {
+    return `Proposal #${id} could not be read. Nothing was sent. It was not retried.`;
+  }
+  const proposal = rows.find((item) => item.id === id);
+  if (!proposal) return `Proposal #${id} is not stored. Nothing was sent. Earlier wording was not used as approval.`;
+  if (choice === "no") {
+    if (proposal.status === "pending") {
+      await input.ports.settleCardProposal?.(id, { status: "withdrawn", outcome: "", detail: "The advisor said no." });
+    }
+    return `I will not send that card. Proposal #${id} is withdrawn. Nothing was sent. No provider was called.`;
+  }
+  if (proposal.outcome && CARD_HANDOFF_DONE.has(proposal.outcome)) return finishedCardProposal(proposal);
+  if (proposal.status !== "pending") return `Proposal #${id} is not pending. Nothing was sent. It was not retried.`;
+  let cards: Array<{ title: string; message: string; saved?: boolean }> = [];
+  try { cards = mergeWrittenCards(await input.ports.listCards()); } catch { cards = []; }
+  const titled = cards.filter((item) => item.title.trim().toLowerCase() === proposal.title.trim().toLowerCase());
+  const card = titled.find((item) => item.saved) || titled[0];
+  const version = card?.saved ? cardContentVersion(String(card.message || "")) : "";
+  let people: Array<{ name: string; email: string; tags: string }> = [];
+  try { people = await input.ports.listContacts(proposal.recipient); } catch { people = []; }
+  const person = matchWrittenContact(people, proposal.recipient);
+  const row = person.ok ? people.find((item) => item.name === person.name) : undefined;
+  const limit = person.ok ? recipientLimit(row) : "";
+  const email = String(row?.email || "").trim().toLowerCase();
+  const detail = !card?.saved
+    ? "The saved card is no longer on file."
+    : version !== proposal.version
+      ? "The saved card changed after the proposal was stored."
+      : !person.ok
+        ? person.error
+        : limit
+          ? limit
+          : email !== proposal.email.trim().toLowerCase()
+            ? "The stored recipient email no longer matches."
+            : "";
+  if (detail) {
+    await input.ports.settleCardProposal?.(id, { status: "withdrawn", outcome: "blocked", detail });
+    return `Proposal #${id} is withdrawn. ${detail} Nothing was sent. No provider was called. It was not retried.`;
+  }
+  const refusal = pilotMailRefusal(proposal.email);
+  if (refusal) {
+    await input.ports.settleCardProposal?.(id, { status: "withdrawn", outcome: "blocked", detail: refusal });
+    return `Proposal #${id} is withdrawn. ${refusal} No provider was called. It was not retried.`;
+  }
+  if (!input.ports.handoffCard) {
+    await input.ports.settleCardProposal?.(id, { status: "handed-off", outcome: "not-released", detail: "No card provider is connected. Nothing was sent." });
+    return `Proposal #${id} binds the saved ${proposal.title} card, version ${proposal.version}, for ${proposal.recipient} <${proposal.email}> only. No card provider is connected. Nothing was sent. It was not retried.`;
+  }
+  let handoff: { outcome: CardProposal["outcome"]; detail: string };
+  try {
+    handoff = await input.ports.handoffCard({ title: proposal.title, recipient: proposal.recipient, email: proposal.email, version: proposal.version });
+  } catch {
+    handoff = { outcome: "uncertain", detail: "The provider result is uncertain. Delivery is not confirmed." };
+  }
+  if (!CARD_HANDOFF_DONE.has(handoff.outcome)) handoff = { outcome: "uncertain", detail: handoff.detail || "The provider result is uncertain. Delivery is not confirmed." };
+  const settled = await input.ports.settleCardProposal?.(id, { status: "handed-off", outcome: handoff.outcome, detail: handoff.detail });
+  const stored = settled || { ...proposal, status: "handed-off" as const, outcome: handoff.outcome, detail: handoff.detail };
+  if (handoff.outcome === "accepted") {
+    return `Proposal #${stored.id} is approved. It binds the saved ${stored.title} card, version ${stored.version}, for ${stored.recipient} <${stored.email}> only. Provider result: accepted. ${stored.detail} Delivery is not confirmed. Nothing was retried. An older archive was not used.`;
+  }
+  if (handoff.outcome === "uncertain") {
+    return `Proposal #${stored.id} was handed to the provider once. The result is uncertain. ${stored.detail} Delivery is not confirmed. It was not retried. Nothing else was sent.`;
+  }
+  if (handoff.outcome === "not-released") {
+    return `Proposal #${stored.id} is approved for the saved ${stored.title} card, version ${stored.version}, for ${stored.recipient} <${stored.email}> only. ${stored.detail || "Provider handoff is not released."} Nothing was sent. It was not retried.`;
+  }
+  return `Proposal #${stored.id} was not sent. Provider result: ${handoff.outcome}. ${stored.detail} Nothing was retried. An older archive was not used.`;
 }
 
 /** Answers the send question before the model can claim the card or newsletter went out. */
@@ -718,6 +850,12 @@ export function writtenCardSendReply(text: string, history: Array<{ role?: strin
   const choice = cardSendChoice(text, last);
   const piece = shownPiece(last);
   if (choice) return cardSendChoiceReply(choice, piece);
+  if (/send now\?/i.test(String(last || ""))) {
+    const bare = bareDeskChoice(text);
+    const refused = sendNotAuthorized(text);
+    if (/^(?:yes|yeah|yep)\b/i.test(bare)) return refused || "Please is not approval to send. Nothing was sent.";
+    if (refused && (explicitSendRefusal(text) || (/\byes\b/i.test(text) && !/\byes\b/i.test(text.replace(/[“"][^”"]*[”"]/g, " "))))) return refused;
+  }
   if (!/when should i send it\?/i.test(last)) return "";
   const tidy = bareDeskChoice(text);
   if (/^(?:no|nope|nah|cancel|stop)$/i.test(tidy)) return `I will not send that ${piece}. Nothing was sent.`;
@@ -2415,25 +2553,22 @@ export async function runWrittenDesk(input: {
   const composed = composedEmailDraft(input.text);
   if (composed) {
     let id = 0;
-    if (composed.keepPrevious) {
-      if (input.ports.insertReplyDraft) {
-        const saved = await input.ports.insertReplyDraft({ to: composed.to, subject: composed.subject, body: composed.body });
-        id = Number(saved.id || 0);
-      }
-    } else if (input.ports.reviseReplyDraft) {
-      const saved = await input.ports.reviseReplyDraft({ to: composed.to, subject: composed.subject, body: composed.body });
+    if (input.ports.insertReplyDraft) {
+      const saved = await input.ports.insertReplyDraft({ to: composed.to, subject: composed.subject, body: composed.body });
       id = Number(saved.id || 0);
     }
-    const reply = [
-      composed.keepPrevious ? "New unsent email draft. The previous draft was not replaced." : "Unsent email draft.",
-      `To: ${composed.to}`,
-      `Subject: ${composed.subject}`,
-      "",
-      composed.body,
-      "",
-      id ? `Draft record #${id}.` : "This draft is shown here. A previous draft was not replaced.",
-      "Nothing was sent. The inbox was not searched.",
-    ].join("\n");
+    const reply = id
+      ? [
+        "New unsent email draft. The previous draft was not replaced.",
+        `To: ${composed.to}`,
+        `Subject: ${composed.subject}`,
+        "",
+        composed.body,
+        "",
+        `Draft record #${id}.`,
+        "Nothing was sent. The inbox was not searched. No existing draft was changed.",
+      ].join("\n")
+      : "The new email draft was not stored. No existing draft was changed. Nothing was sent. The inbox was not searched.";
     return {
       ok: true,
       keywordFallback: false,
@@ -2917,6 +3052,25 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
+  const sendAsk = cardSendProposalAsk(input.text);
+  if (sendAsk) {
+    const proposed = await proposeExactCardSend(input, sendAsk);
+    if (proposed) {
+      return {
+        ok: true,
+        keywordFallback: false,
+        reply: proposed,
+        actions: [],
+        calledModel: false,
+        requestedModel,
+        returnedModel: "",
+        requestId: "",
+        tools: [{ name: "record_card_proposal", arguments: { cardTitle: sendAsk.cardTitle, recipient: sendAsk.recipient }, result: clip(proposed, 1200) }],
+        inputTokens: null,
+        outputTokens: null,
+      };
+    }
+  }
   const mailAsk = mailReplyRequest(input.text);
   const subjectAsk = savedDraftBySubject(input.text);
   if (subjectAsk) {
@@ -2965,7 +3119,7 @@ export async function runWrittenDesk(input: {
     }
     prefetchedDropbox = text;
   }
-  const heldSeasonal = await approveShownSeasonalCard(input);
+  const heldSeasonal = await resolveCardProposalAnswer(input);
   if (heldSeasonal) {
     return {
       ok: true,

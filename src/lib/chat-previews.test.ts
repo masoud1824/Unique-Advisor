@@ -33,6 +33,8 @@ describe("each chat preview stays with its message", () => {
     assert.equal(previewCanSend({ status: "pending", kind: "newsletter-preview" }), false);
     assert.equal(previewCanSend({ status: "pending", kind: "newsletter" }), true);
     assert.equal(previewCanSend({ kind: "card" }), true);
+    assert.equal(previewCanSend({ status: "pending", kind: "card-proposal" }), false);
+    assert.equal(previewCanSend({ status: "approved", kind: "card-approval" }), false);
     assert.equal(previewCanSend({ status: "pending", kind: "card", canSend: false }), false);
     assert.equal(previewCanSend({ status: "withdrawn", kind: "card", canSend: true }), false);
   });

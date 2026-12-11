@@ -34,6 +34,9 @@ import {
   editorStationeryName,
   stationeryMismatchNote,
   cardPreviewAsk,
+  cardContentVersion,
+  cardSendProposalAsk,
+  proposeExactCardSend,
   runWrittenDesk,
   narrowedFormQuery,
   sendNotAuthorized,
@@ -638,55 +641,194 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.match(later.reply, /Nothing was sent/);
       assert.doesNotMatch(later.reply, /\bI sent\b/);
       const seasonHistory = [{ role: "assistant", content: "Shown on the Season's Greetings card template for Casey Sample.\n\nDear Casey Sample,\n\nWishing you a peaceful season.\n\nSend now?" }];
-      const approvals: Array<{ title: string; recipient: string; email: string }> = [];
       const seasonPorts = ports(null);
       seasonPorts.listCards = async () => [{ title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: true }];
       seasonPorts.listContacts = async () => [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Life Insurance Client" }];
-      seasonPorts.recordExactCardApproval = async (row) => {
-        approvals.push(row);
-        return { id: 44, already: approvals.length > 1 };
-      };
+      seasonPorts.handoffCard = async () => { throw new Error("chat wording is not a card approval"); };
+      seasonPorts.recordExactCardApproval = async () => { throw new Error("chat wording is not a card approval"); };
       const approved = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: seasonPorts, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
       assert.equal(approved.calledModel, false);
-      assert.match(approved.reply, /Approved the saved Season's Greetings card for Casey Sample <casey.sample@example.invalid> only/);
-      assert.match(approved.reply, /exact card and that exact recipient/);
+      assert.equal(approved.reply, cardSendChoiceReply("yes"));
       assert.match(approved.reply, /Nothing was sent/);
-      assert.match(approved.reply, /not retried/);
-      assert.match(approved.reply, /archive row was not used/);
-      assert.equal(approvals.length, 1);
-      const again = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: seasonPorts, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
-      assert.match(again.reply, /already approved/);
-      assert.match(again.reply, /Nothing was sent/);
-      assert.equal(approvals.length, 2);
-      assert.equal(approvals[1]?.email, "casey.sample@example.invalid");
-      const layered = ports(null);
-      layered.listCards = async () => [
-        { title: "Season's Greetings", message: "Stock line.", image: "/cards/holiday.jpg", saved: false },
-        { title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: true },
-      ];
-      layered.listContacts = async () => [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Life Insurance Client" }];
-      layered.recordExactCardApproval = async () => ({ id: 45, already: false });
-      const preferred = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: layered, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
-      assert.match(preferred.reply, /Approval #45/);
-      assert.match(preferred.reply, /Nothing was sent/);
-      assert.doesNotMatch(preferred.reply, /not approved to send/);
-      const unsaved = ports(null);
-      unsaved.listCards = async () => [{ title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: false }];
-      unsaved.recordExactCardApproval = async () => { throw new Error("an unsaved card must not be approved"); };
-      const refused = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: unsaved, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
-      assert.equal(refused.reply, cardSendChoiceReply("yes"));
-      const blockedContact = ports(null);
-      blockedContact.listCards = async () => [{ title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: true }];
-      blockedContact.listContacts = async () => [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Unsubscribed" }];
-      blockedContact.recordExactCardApproval = async () => { throw new Error("an unsubscribed recipient must not be approved"); };
-      const ineligible = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: blockedContact, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
-      assert.match(ineligible.reply, /not approved to send from this desk/);
-      assert.match(ineligible.reply, /unsubscribed/i);
-      assert.doesNotMatch(ineligible.reply, /Approved the saved/);
+      assert.doesNotMatch(approved.reply, /Approved the saved/);
+      const polite = await runWrittenDesk({ text: "Yes please", history: seasonHistory, ports: seasonPorts, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.match(polite.reply, /Nothing was sent/);
+      assert.doesNotMatch(polite.reply, /Approved the saved|Provider result/);
+      const quoted = await runWrittenDesk({ text: 'The note says "yes".', history: seasonHistory, ports: seasonPorts, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.match(quoted.reply, /quoted yes/);
+      const banned = await runWrittenDesk({ text: "do not send", history: seasonHistory, ports: seasonPorts, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.match(banned.reply, /Nothing was sent/);
+      assert.doesNotMatch(banned.reply, /Approved the saved|Provider result/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
     }
+  });
+
+  it("hands one saved card to a fake provider once, bound to the stored proposal", async () => {
+    const savedMessage = "Dear [Contact Name],\n\nWishing you a peaceful season.";
+    const version = cardContentVersion(savedMessage);
+    assert.equal(cardSendProposalAsk("Send the weekly newsletter to Casey Sample"), null);
+    assert.equal(cardSendProposalAsk("Send the welcome drip to Casey Sample"), null);
+    assert.equal(cardSendProposalAsk("Send the Season's Greetings card and the Birthday Wishes card to Casey Sample"), null);
+    assert.equal(cardSendProposalAsk("Send the Season's Greetings card to Casey Sample and Avery Sample"), null);
+    const blockedModel = async () => { throw new Error("the model must not run"); };
+    type Proposal = { id: number; title: string; recipient: string; email: string; version: string; status: "pending" | "withdrawn" | "handed-off"; outcome: "" | "accepted" | "uncertain" | "failed" | "not-released" | "blocked"; detail: string };
+    function desk(options: { outcome?: Proposal["outcome"]; detail?: string; people?: Array<{ name: string; email: string; tags: string }>; cards?: Array<{ title: string; message: string; image: string; saved: boolean }> } = {}) {
+      const proposals: Proposal[] = [];
+      const calls: Array<{ title: string; recipient: string; email: string; version: string }> = [];
+      const cards = options.cards || [
+        { title: "Season's Greetings", message: "Stock line.", image: "/cards/holiday.jpg", saved: false },
+        { title: "Season's Greetings", message: savedMessage, image: "/cards/holiday.jpg", saved: true },
+      ];
+      const people = options.people || [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Life Insurance Client" }];
+      const portsFor = {
+        ...ports(null),
+        async listCards() { return cards.map((card) => ({ ...card })); },
+        async listContacts() { return people.map((person) => ({ ...person })); },
+        async saveCardProposal(input: { title: string; recipient: string; email: string; version: string }) {
+          const row: Proposal = { id: 70 + proposals.length, status: "pending", outcome: "", detail: "", ...input };
+          proposals.push(row);
+          return { id: row.id };
+        },
+        async listCardProposals() { return proposals.map((row) => ({ ...row })); },
+        async settleCardProposal(id: number, patch: { status: Proposal["status"]; outcome: Proposal["outcome"]; detail: string }) {
+          const row = proposals.find((item) => item.id === id);
+          if (!row) return null;
+          row.status = patch.status;
+          row.outcome = patch.outcome;
+          row.detail = patch.detail;
+          return { ...row };
+        },
+        async handoffCard(input: { title: string; recipient: string; email: string; version: string }) {
+          calls.push(input);
+          return { outcome: options.outcome || "accepted", detail: options.detail || "Provider accepted the handoff. Delivery is not confirmed." };
+        },
+        async recordExactCardApproval() { throw new Error("prose approval must not be recorded"); },
+      } as WrittenPorts & { proposals: Proposal[]; calls: typeof calls };
+      return Object.assign(portsFor, { proposals, calls });
+    }
+    const sent = desk();
+    const proposed = await runWrittenDesk({
+      text: "Send the Season's Greetings card to Casey Sample",
+      ports: sent,
+      apiKey: "test-key",
+      model: "grok-4.7",
+      fetchImpl: blockedModel,
+    });
+    assert.equal(proposed.calledModel, false);
+    assert.equal(sent.proposals.length, 1);
+    assert.equal(sent.calls.length, 0);
+    assert.match(proposed.reply, /Proposal #70/);
+    assert.match(proposed.reply, new RegExp(`version ${version}`));
+    assert.match(proposed.reply, /casey\.sample@example\.invalid/);
+    assert.match(proposed.reply, /Earlier chat wording is not the approval/);
+    assert.match(proposed.reply, /Send now\?/);
+    assert.match(proposed.reply, /Nothing was sent/);
+    assert.doesNotMatch(proposed.reply, /Stock line/);
+    const yes = await runWrittenDesk({
+      text: "Yes",
+      history: [{ role: "assistant", content: proposed.reply }],
+      ports: sent,
+      apiKey: "test-key",
+      model: "grok-4.7",
+      fetchImpl: blockedModel,
+    });
+    assert.equal(sent.calls.length, 1);
+    assert.equal(sent.calls[0]?.version, version);
+    assert.equal(sent.calls[0]?.email, "casey.sample@example.invalid");
+    assert.match(yes.reply, /Provider result: accepted/);
+    assert.match(yes.reply, /Delivery is not confirmed/);
+    assert.match(yes.reply, /archive was not used/);
+    assert.match(yes.reply, /Nothing was retried/);
+    const repeat = await runWrittenDesk({
+      text: "Yes",
+      history: [{ role: "assistant", content: proposed.reply }],
+      ports: sent,
+      apiKey: "test-key",
+      model: "grok-4.7",
+      fetchImpl: blockedModel,
+    });
+    assert.equal(sent.calls.length, 1);
+    assert.match(repeat.reply, /not handed off again/);
+    assert.match(repeat.reply, /Nothing was retried/);
+    const uncertain = desk({ outcome: "uncertain", detail: "The provider result is uncertain. Delivery is not confirmed." });
+    const uncertainAsk = await runWrittenDesk({ text: "Send the saved Season's Greetings card to Casey Sample", ports: uncertain, fetchImpl: blockedModel });
+    await runWrittenDesk({ text: "Yes", history: [{ role: "assistant", content: uncertainAsk.reply }], ports: uncertain, fetchImpl: blockedModel });
+    await runWrittenDesk({ text: "Yes", history: [{ role: "assistant", content: uncertainAsk.reply }], ports: uncertain, fetchImpl: blockedModel });
+    assert.equal(uncertain.calls.length, 1);
+    assert.match(uncertain.proposals[0]?.outcome || "", /uncertain/);
+    const stale = desk();
+    const staleAsk = await runWrittenDesk({ text: "Send the Season's Greetings card to Casey Sample", ports: stale, fetchImpl: blockedModel });
+    stale.proposals[0].version = "stale000";
+    const staleYes = await runWrittenDesk({ text: "Yes", history: [{ role: "assistant", content: staleAsk.reply }], ports: stale, fetchImpl: blockedModel });
+    assert.equal(stale.calls.length, 0);
+    assert.match(staleYes.reply, /withdrawn/);
+    assert.match(staleYes.reply, /changed after the proposal/);
+    assert.match(staleYes.reply, /No provider was called/);
+    const dropped = desk();
+    const droppedAsk = await runWrittenDesk({ text: "Send the Season's Greetings card to Casey Sample", ports: dropped, fetchImpl: blockedModel });
+    const droppedPorts = dropped as WrittenPorts & { proposals: Proposal[]; calls: typeof sent.calls };
+    droppedPorts.listContacts = async () => [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Unsubscribed" }];
+    const droppedYes = await runWrittenDesk({ text: "Yes", history: [{ role: "assistant", content: droppedAsk.reply }], ports: droppedPorts, fetchImpl: blockedModel });
+    assert.equal(dropped.calls.length, 0);
+    assert.match(droppedYes.reply, /unsubscribed/i);
+    assert.match(droppedYes.reply, /No provider was called/);
+    const unsubscribed = desk({ people: [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Unsubscribed" }] });
+    unsubscribed.handoffCard = async () => { throw new Error("an unsubscribed recipient must not be handed off"); };
+    const refused = await runWrittenDesk({ text: "Send the Season's Greetings card to Casey Sample", ports: unsubscribed, fetchImpl: blockedModel });
+    assert.equal(unsubscribed.proposals.length, 0);
+    assert.match(refused.reply, /unsubscribed/i);
+    assert.match(refused.reply, /not approved to send/);
+    const missing = desk({ people: [{ name: "Casey Sample", email: "", tags: "" }] });
+    missing.handoffCard = async () => { throw new Error("a missing email must not be handed off"); };
+    const noEmail = await runWrittenDesk({ text: "Send the Season's Greetings card to Casey Sample", ports: missing, fetchImpl: blockedModel });
+    assert.equal(missing.proposals.length, 0);
+    assert.match(noEmail.reply, /no email/i);
+    const cancelled = desk();
+    const cancelAsk = await runWrittenDesk({ text: "Send the Season's Greetings card to Casey Sample", ports: cancelled, fetchImpl: blockedModel });
+    const no = await runWrittenDesk({ text: "No", history: [{ role: "assistant", content: cancelAsk.reply }], ports: cancelled, fetchImpl: blockedModel });
+    assert.equal(cancelled.calls.length, 0);
+    assert.equal(cancelled.proposals[0]?.status, "withdrawn");
+    assert.match(no.reply, /withdrawn/);
+    assert.match(no.reply, /No provider was called/);
+    const unsavedPorts = desk({ cards: [{ title: "Season's Greetings", message: savedMessage, image: "/cards/holiday.jpg", saved: false }] });
+    let unsavedSaves = 0;
+    const originalSave = unsavedPorts.saveCardProposal.bind(unsavedPorts);
+    unsavedPorts.saveCardProposal = async (input) => { unsavedSaves += 1; return originalSave(input); };
+    assert.equal(await proposeExactCardSend({ ports: unsavedPorts }, { cardTitle: "Season's Greetings", recipient: "Casey Sample" }), "");
+    assert.equal(unsavedSaves, 0);
+    const previous = { host: process.env.UA_HOST_ENV, release: process.env.UA_RELEASE_ENV, recipients: process.env.UA_PILOT_TEST_RECIPIENTS };
+    const allowed = desk();
+    try {
+      const ask = await runWrittenDesk({ text: "Send the Season's Greetings card to Casey Sample", ports: allowed, fetchImpl: blockedModel });
+      process.env.UA_HOST_ENV = "pilot";
+      process.env.UA_RELEASE_ENV = "pilot";
+      process.env.UA_PILOT_TEST_RECIPIENTS = "owner@example.com";
+      allowed.handoffCard = async () => { throw new Error("the pilot allowlist must stop the provider"); };
+      const blocked = await runWrittenDesk({ text: "Yes", history: [{ role: "assistant", content: ask.reply }], ports: allowed, fetchImpl: blockedModel });
+      assert.equal(allowed.calls.length, 0);
+      assert.match(blocked.reply, /not a pilot test destination/);
+      assert.match(blocked.reply, /No provider was called/);
+      assert.equal(allowed.proposals[0]?.outcome, "blocked");
+    } finally {
+      if (previous.host === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previous.host;
+      if (previous.release === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previous.release;
+      if (previous.recipients === undefined) delete process.env.UA_PILOT_TEST_RECIPIENTS;
+      else process.env.UA_PILOT_TEST_RECIPIENTS = previous.recipients;
+    }
+    const handoffSource = readFileSync(new URL("./written-ports.ts", import.meta.url), "utf8");
+    const handoff = handoffSource.slice(handoffSource.indexOf("async handoffCard"), handoffSource.indexOf("async saveEmail"));
+    assert.match(handoff, /pilotMailRefusal/);
+    assert.match(handoff, /outboundBlocked/);
+    assert.match(handoff, /not-released/);
+    assert.match(handoff, /No provider was called/);
+    assert.doesNotMatch(handoff, /graphSend|sendMail|smtp/i);
+    const assistant = readFileSync(new URL("../assistant.functions.ts", import.meta.url), "utf8");
+    assert.match(assistant, /kind <> 'card-proposal'/);
+    assert.match(assistant, /action\.kind === "card-proposal"/);
   });
 
   it("previews a card by title without searching the mailbox", async () => {
@@ -1958,6 +2100,90 @@ describe("acceptance routing", () => {
     assert.match(result.reply, /This is a fictional acceptance test\. No action is required\./);
     assert.match(result.reply, /previous draft was not replaced/i);
     assert.doesNotMatch(result.reply, /Unique Advisor Pilot Test 2/);
+  });
+
+  it("inserts a separate unsent draft in a fresh chat and in mixed history", async () => {
+    const phrase = 'Create a separate unsent email draft to casey.sample@example.invalid with subject "Pilot Separate 1211" and exactly this body "Hello Casey. This draft is new." Show its saved draft ID. Do not send, request approval, or modify an existing draft.';
+    const parsed = composedEmailDraft(phrase);
+    assert.equal(parsed?.keepPrevious, false);
+    assert.equal(parsed?.to, "casey.sample@example.invalid");
+    assert.equal(parsed?.subject, "Pilot Separate 1211");
+    assert.equal(parsed?.body, "Hello Casey. This draft is new.");
+    const drafts = [{ id: 17, to: "masoudz@outlook.com", subject: "Unique Advisor Pilot Test 2", body: "Leave this earlier draft alone." }];
+    let inserted = 0;
+    let revised = 0;
+    const desk = {
+      ...ports(),
+      async getReplyDraft() {
+        const latest = drafts[drafts.length - 1];
+        return latest ? { ...latest } : null;
+      },
+      async readReplyDraft(id: number) {
+        const row = drafts.find((item) => item.id === id);
+        return row ? { ...row } : null;
+      },
+      async insertReplyDraft(next: { to: string; subject: string; body: string }) {
+        inserted += 1;
+        const row = { id: 117 + inserted, to: next.to, subject: next.subject, body: next.body };
+        drafts.push(row);
+        return { ...row };
+      },
+      async reviseReplyDraft(next: { id?: number; to: string; subject: string; body: string }) {
+        revised += 1;
+        const row = drafts.find((item) => item.id === next.id);
+        if (!row) return { id: 0, to: next.to, subject: next.subject, body: next.body };
+        if (next.body) row.body = next.body;
+        return { ...row };
+      },
+      async readInboxSubject() { throw new Error("the inbox must not be searched"); },
+    };
+    const fresh = await dispatchTypedAdvisor({
+      text: phrase,
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(fresh.calledModel, false);
+    assert.equal(inserted, 1);
+    assert.equal(revised, 0);
+    assert.match(fresh.reply, /Draft record #118/);
+    assert.match(fresh.reply, /Pilot Separate 1211/);
+    assert.match(fresh.reply, /Hello Casey\. This draft is new\./);
+    assert.match(fresh.reply, /previous draft was not replaced/i);
+    assert.match(fresh.reply, /No existing draft was changed/);
+    assert.equal(drafts[0].subject, "Unique Advisor Pilot Test 2");
+    assert.equal(drafts[0].body, "Leave this earlier draft alone.");
+    const mixed = await dispatchTypedAdvisor({
+      text: phrase,
+      history: [
+        { role: "user", content: "Read saved email draft #17." },
+        { role: "assistant", content: "Saved email draft #17.\nTo: masoudz@outlook.com\nSubject: Unique Advisor Pilot Test 2\n\nLeave this earlier draft alone." },
+      ],
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(inserted, 2);
+    assert.equal(revised, 0);
+    assert.match(mixed.reply, /Draft record #119/);
+    assert.equal(drafts[0].to, "masoudz@outlook.com");
+    assert.equal(drafts[0].subject, "Unique Advisor Pilot Test 2");
+    assert.equal(drafts[0].body, "Leave this earlier draft alone.");
+    assert.equal(drafts[1].subject, "Pilot Separate 1211");
+    const edited = await dispatchTypedAdvisor({
+      text: "Revise only the body of draft #17 to exactly: This revised fictional test needs no action. Keep its recipient and subject unchanged. Show the updated draft. Do not send.",
+      history: [
+        { role: "assistant", content: mixed.reply },
+      ],
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(revised, 1);
+    assert.equal(inserted, 2);
+    assert.equal(drafts[0].body, "This revised fictional test needs no action.");
+    assert.equal(drafts[0].subject, "Unique Advisor Pilot Test 2");
+    assert.equal(drafts[1].body, "Hello Casey. This draft is new.");
+    assert.equal(drafts[2].body, "Hello Casey. This draft is new.");
+    assert.match(edited.reply, /Updated draft #17/);
+    assert.doesNotMatch(edited.reply, /Pilot Separate 1211/);
   });
 
   it("saves a new e-letter in the library and does not reuse the old reply subject", async () => {

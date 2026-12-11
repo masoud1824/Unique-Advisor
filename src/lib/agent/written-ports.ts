@@ -16,10 +16,33 @@ import { campaignNameKey } from "../drips.ts";
 import { unpackEletter, packEletter, letterOnTemplate, ELETTER_DESIGNS, type EletterDesign } from "../eletter.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
-import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
+import { OUTBOUND_BLOCKED, outboundBlocked } from "../outbound-guard.ts";
+import { pilotMailRefusal } from "../pilot-env.ts";
+import { draftFingerprint, type CardProposal, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
 import { describeMailAttempts, ensureMailEvidenceColumns, type MailAttemptRecord } from "../mail-evidence.ts";
 import { sqlMeetingDesk } from "./meeting-store.ts";
 import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities, readOutlookEventById, readZoomMeetingById } from "./meeting-booking.ts";
+
+function cardProposalFromRow(row: { id: number; payload: string; status?: string } | undefined): CardProposal | null {
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(String(row.payload || "{}")) as Partial<CardProposal>;
+    const status = row.status === "withdrawn" || row.status === "handed-off" ? row.status : "pending";
+    const outcome = parsed.outcome && ["accepted", "uncertain", "failed", "not-released", "blocked"].includes(parsed.outcome) ? parsed.outcome : "";
+    return {
+      id: Number(row.id),
+      title: String(parsed.title || ""),
+      recipient: String(parsed.recipient || ""),
+      email: String(parsed.email || ""),
+      version: String(parsed.version || ""),
+      status,
+      outcome,
+      detail: String(parsed.detail || ""),
+    };
+  } catch {
+    return null;
+  }
+}
 
 function replyDraftFromRow(row: { id: number; payload: string } | undefined) {
   if (!row) return null;
@@ -310,9 +333,44 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'card-approval', ${summary}, ${payload}, 'approved') returning id`.catch(() => []);
       return { id: Number(inserted[0]?.id || 0), already: false };
     },
+    async listCardProposals() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; payload: string; status: string }>`select id, payload, status from assistant_actions where advisor_id = ${advisorId} and kind = 'card-proposal' order by id desc limit 20`.catch(() => []);
+      return rows.flatMap((row) => {
+        const proposal = cardProposalFromRow(row);
+        return proposal ? [proposal] : [];
+      });
+    },
+    async saveCardProposal(input) {
+      const sql = await getSql();
+      const title = String(input.title || "").trim().slice(0, 120);
+      const recipient = String(input.recipient || "").trim().slice(0, 120);
+      const email = String(input.email || "").trim().toLowerCase().slice(0, 180);
+      const version = String(input.version || "").trim().slice(0, 32);
+      const summary = `${title} · ${recipient} · proposal · not sent`.slice(0, 180);
+      const payload = JSON.stringify({ title, recipient, email, version, outcome: "", detail: "", sent: false });
+      const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'card-proposal', ${summary}, ${payload}, 'pending') returning id`.catch(() => []);
+      return { id: Number(inserted[0]?.id || 0) };
+    },
+    async settleCardProposal(id, patch) {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; payload: string; status: string }>`select id, payload, status from assistant_actions where id = ${Number(id)} and advisor_id = ${advisorId} and kind = 'card-proposal' limit 1`.catch(() => []);
+      const current = cardProposalFromRow(rows[0]);
+      if (!current) return null;
+      const next = { ...current, status: patch.status, outcome: patch.outcome, detail: String(patch.detail || "").slice(0, 400) };
+      const payload = JSON.stringify({ title: next.title, recipient: next.recipient, email: next.email, version: next.version, outcome: next.outcome, detail: next.detail, sent: false });
+      const updated = await sql<{ id: number }>`update assistant_actions set status = ${patch.status}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'card-proposal' returning id`.catch(() => []);
+      return updated[0] ? next : null;
+    },
+    async handoffCard(input) {
+      const refusal = pilotMailRefusal(input.email);
+      if (refusal) return { outcome: "blocked" as const, detail: refusal };
+      if (outboundBlocked()) return { outcome: "blocked" as const, detail: OUTBOUND_BLOCKED };
+      return { outcome: "not-released" as const, detail: "Card provider handoff is not released on this pilot. No provider was called. Nothing was sent. It was not retried." };
+    },
     async saveEmail(subject, body) {
-      const saved = await this.reviseReplyDraft({ to: "", subject, body });
-      return `Draft email “${saved.subject}” is saved. The mailbox is not required for a draft. Nothing was sent.\n\n${saved.body}`;
+      const saved = await this.insertReplyDraft({ to: "", subject, body });
+      return `Draft email “${saved.subject}” is saved. Draft record #${saved.id}. The mailbox is not required for a draft. Nothing was sent.\n\n${saved.body}`;
     },
     async getReplyDraft() {
       const sql = await getSql();
@@ -351,35 +409,30 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async reviseReplyDraft(next) {
       const sql = await getSql();
-      let current: { id: number; to: string; subject: string; body: string } | null = null;
-      if (next.id) {
-        const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where id = ${Number(next.id)} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' limit 1`.catch(() => []);
-        const row = rows[0];
-        if (!row) return { id: 0, to: String(next.to || ""), subject: String(next.subject || ""), body: String(next.body || "") };
-        try {
-          const parsed = JSON.parse(String(row.payload || "{}")) as { to?: string; subject?: string; body?: string; preview?: string };
-          current = { id: Number(row.id), to: String(parsed.to || ""), subject: String(parsed.subject || ""), body: String(parsed.body || parsed.preview || "") };
-        } catch {
-          return { id: 0, to: String(next.to || ""), subject: String(next.subject || ""), body: String(next.body || "") };
-        }
-      } else {
-        current = await this.getReplyDraft();
+      const to = String(next.to || "").slice(0, 240);
+      const subject = String(next.subject || "").slice(0, 180);
+      const body = String(next.body || "").slice(0, 4000);
+      if (!next.id) return this.insertReplyDraft({ to, subject: subject || "Draft", body });
+      const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where id = ${Number(next.id)} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' limit 1`.catch(() => []);
+      const row = rows[0];
+      if (!row) return { id: 0, to, subject, body };
+      let current = { id: Number(row.id), to: "", subject: "", body: "" };
+      try {
+        const parsed = JSON.parse(String(row.payload || "{}")) as { to?: string; subject?: string; body?: string; preview?: string };
+        current = { id: Number(row.id), to: String(parsed.to || ""), subject: String(parsed.subject || ""), body: String(parsed.body || parsed.preview || "") };
+      } catch {
+        return { id: 0, to, subject, body };
       }
-      const to = String(next.to || current?.to || "").slice(0, 240);
-      const subject = String(next.subject || current?.subject || "Reply").slice(0, 180);
-      const body = String(next.body || current?.body || "").slice(0, 4000);
-      const summary = `To ${to} · ${subject} · not sent`.slice(0, 180);
-      const payload = JSON.stringify({ to, subject, body, preview: body, sourceSubject: subject });
-      if (current?.id) {
-        const updated = await sql<{ id: number }>`update assistant_actions set summary = ${summary}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' returning id`.catch(() => []);
-        if (!updated[0]) return { id: 0, to: current.to, subject: current.subject, body: current.body };
-        const stored = await this.readReplyDraft(current.id);
-        if (!stored || stored.body !== body) return { id: 0, to: current.to, subject: current.subject, body: current.body };
-        return stored;
-      }
-      if (next.id) return { id: 0, to, subject, body };
-      const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'email-reply-preview', ${summary}, ${payload}, 'pending') returning id`.catch(() => []);
-      return { id: Number(inserted[0]?.id || 0), to, subject, body };
+      const storedTo = String(next.to || current.to || "").slice(0, 240);
+      const storedSubject = String(next.subject || current.subject || "Reply").slice(0, 180);
+      const storedBody = String(next.body || current.body || "").slice(0, 4000);
+      const summary = `To ${storedTo} · ${storedSubject} · not sent`.slice(0, 180);
+      const payload = JSON.stringify({ to: storedTo, subject: storedSubject, body: storedBody, preview: storedBody, sourceSubject: storedSubject });
+      const updated = await sql<{ id: number }>`update assistant_actions set summary = ${summary}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' returning id`.catch(() => []);
+      if (!updated[0]) return { id: 0, to: current.to, subject: current.subject, body: current.body };
+      const stored = await this.readReplyDraft(current.id);
+      if (!stored || stored.body !== storedBody) return { id: 0, to: current.to, subject: current.subject, body: current.body };
+      return stored;
     },
     async withdrawSendApprovals() {
       const sql = await getSql();
