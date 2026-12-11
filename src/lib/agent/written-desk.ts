@@ -1049,15 +1049,28 @@ export function matchWrittenCard(cards: Array<{ title?: unknown }>, title: strin
 /** “a birthday card for Avery and a thank-you card for Riley” is two shows, not one. */
 export function requestedCardShows(userText: string) {
   const found: Array<{ cardTitle: string; recipient: string }> = [];
-  const pattern = /\b((?:[A-Za-z][A-Za-z'-]*\s+){1,4})cards?\s+for\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/gu;
-  const filler = /^(?:select|an|a|the|existing|please|show|me|and|also)\s+/i;
-  for (const match of String(userText || "").matchAll(pattern)) {
-    let cardTitle = match[1].trim();
-    while (filler.test(cardTitle)) cardTitle = cardTitle.replace(filler, "");
-    const recipient = match[2].trim();
-    if (!cardTitle || !recipient) continue;
-    if (found.some((item) => item.recipient.toLowerCase() === recipient.toLowerCase() && cardLabelKey(item.cardTitle) === cardLabelKey(cardTitle))) continue;
-    found.push({ cardTitle, recipient });
+  const filler = /^(?:select|an|a|the|existing|please|show|me|and|also|open|preview|read|display|look|first|second|both)\s+/i;
+  const add = (cardTitle: string, recipient: string) => {
+    let title = String(cardTitle || "").replace(/[.,;:]+$/g, "").trim();
+    while (filler.test(title)) title = title.replace(filler, "");
+    const who = String(recipient || "").replace(/[.,;:]+$/g, "").trim();
+    if (title.length < 2 || who.length < 2) return;
+    const key = cardLabelKey(title);
+    if (found.some((item) => item.recipient.toLowerCase() === who.toLowerCase() && (cardLabelKey(item.cardTitle) === key || cardLabelKey(item.cardTitle).includes(key) || key.includes(cardLabelKey(item.cardTitle))))) return;
+    found.push({ cardTitle: title, recipient: who });
+  };
+  const text = String(userText || "");
+  const titledFor = /\b((?:[A-Za-z][A-Za-z'-]*\s+){1,6})cards?\s+for\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/gu;
+  for (const match of text.matchAll(titledFor)) add(match[1], match[2]);
+  const namedTitle = /\b([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,4})\s+cards?\s+for\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/gu;
+  for (const match of text.matchAll(namedTitle)) add(match[1], match[2]);
+  const personFirst = /\b([A-Z][\p{L}'’-]+\s+[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+)?)\s+(?:the\s+|an?\s+|existing\s+)*([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,4})\s+cards?\b/gu;
+  const commandLead = /^(?:Show|Preview|Open|Read|Display|Look|Select|Please|Give|Report)\s+/;
+  for (const match of text.matchAll(personFirst)) {
+    let who = match[1].trim();
+    while (commandLead.test(who)) who = who.replace(commandLead, "");
+    if (who.split(/\s+/).length < 2) continue;
+    add(match[2], who);
   }
   return found.slice(0, 6);
 }
@@ -1414,6 +1427,41 @@ export function savedNewsletterPreview(text: string): SavedNewsletterPreview | n
 
 export type SavedLibraryCompare = { newsletterId: number; letterId: number };
 
+function libraryRecordId(text: string, kind: "newsletter" | "letter") {
+  const noun = kind === "newsletter" ? /\b(?:newsletters?|issues?)\b/gi : /\be-?letters?\b/gi;
+  const other = kind === "newsletter" ? /\be-?letters?\b/i : /\b(?:newsletters?|issues?)\b/i;
+  let match: RegExpExecArray | null;
+  while ((match = noun.exec(text))) {
+    const before = text.slice(Math.max(0, match.index - 32), match.index);
+    let window = text.slice(match.index + match[0].length, match.index + match[0].length + 64);
+    const stop = window.search(other);
+    if (stop >= 0) window = window.slice(0, stop);
+    const ahead = window.match(/\b(?:#|id|number(?:ed)?|no\.?|record|copy)?\s*(\d+)\b/i)?.[1] || "";
+    const behind = before.match(/(\d+)(?:st|nd|rd|th)?\s+(?:saved\s+|stored\s+|existing\s+)?$/i)?.[1] || "";
+    const id = Number(ahead || behind);
+    if (id > 0) return id;
+  }
+  return null;
+}
+
+/** The sign-off lines stored in the text, unchanged. A missing sign-off is not invented. */
+function exactStoredClosing(text: string) {
+  const lines = String(text || "").replace(/\r/g, "").split("\n");
+  while (lines.length && !lines.at(-1)?.trim()) lines.pop();
+  if (!lines.length) return "";
+  const sign = /^(?:warmly|warm regards|kind regards|sincerely|regards|best regards|best|yours truly|yours|thank you|with thanks|respectfully),?$/i;
+  const end = lines.length - 1;
+  let start = end;
+  while (start > 0 && lines[start].trim() && !sign.test(lines[start].trim()) && end - start < 3) start -= 1;
+  if (!sign.test(lines[start]?.trim() || "")) return "";
+  return lines.slice(start, end + 1).join("\n").trim();
+}
+
+function closingLine(text: string) {
+  const found = exactStoredClosing(text);
+  return found ? `Closing: ${found}` : "Closing: the stored text does not set a closing apart from the body.";
+}
+
 function letterLibraryId(text: string) {
   const direct = text.match(/\be-?letters?\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1]
     || text.match(/\b(\d+)(?:st|nd|rd|th)?\s+(?:saved\s+|stored\s+)?e-?letters?\b/i)?.[1]
@@ -1421,16 +1469,21 @@ function letterLibraryId(text: string) {
   return Number(direct) || null;
 }
 
-/** Read-only comparison of one saved newsletter and one saved e-letter. A write is not this. */
+/** Read one saved newsletter and one saved e-letter. A write is not this. The open draft is not a substitute. */
 export function savedLibraryCompare(text: string): SavedLibraryCompare | null {
   const plain = plainLetterText(text);
   const positive = textOutsideNegation(plain);
   if (!/\bnewsletters?\b/i.test(positive) || !/\be-?letters?\b/i.test(positive)) return null;
-  if (!/\b(?:compar(?:e|ing|ison)|contrast(?:ing)?|versus|vs\.?|both|differ(?:s|ent|ence|ences)?|alongside|side\s+by\s+side)\b/i.test(positive)) return null;
-  const task = positive.replace(/\b(?:chang\w*|send\w*|approv\w*|book\w*|enroll\w*|creat\w*|edit\w*|delet\w*|updat\w*|revis\w*)\s+(?:nothing|anything)\b/gi, " ");
-  if (/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|creat\w*|delet\w*|send\w*|book\w*|enroll\w*|approv\w*)\b/i.test(task)) return null;
-  const newsletterId = newsletterLibraryId(positive);
-  const letterId = letterLibraryId(positive);
+  const reading = /\b(?:compar(?:e|ing|ison)|contrast(?:ing)?|versus|vs\.?|both|differ(?:s|ent|ence|ences)?|alongside|side\s+by\s+side|read|show|display|inspect|open|report|list|identify|quote|preview|give|tell|what)\b/i.test(positive);
+  if (!reading) return null;
+  const write = "revis\\w*|rewrit\\w*|updat\\w*|edit\\w*|insert\\w*|add(?:ing)?|chang\\w*|replac\\w*|creat\\w*|delet\\w*|send\\w*|book\\w*|enroll\\w*|approv\\w*";
+  const task = positive
+    .replace(new RegExp(`\\b(?:${write})\\s+(?:nothing|anything)\\b`, "gi"), " ")
+    .replace(new RegExp(`\\bnothing\\b(?:\\s+\\w+){0,5}\\s+(?:${write})(?:\\s*(?:,|or|and)\\s+(?:${write}))*`, "gi"), " ")
+    .replace(/\bno\s+(?:changes|edits|revisions|updates|sends|approvals)\b/gi, " ");
+  if (new RegExp(`\\b(?:${write})\\b`, "i").test(task)) return null;
+  const newsletterId = libraryRecordId(positive, "newsletter") || newsletterLibraryId(positive);
+  const letterId = libraryRecordId(positive, "letter") || letterLibraryId(positive);
   if (!newsletterId || !letterId) return null;
   return { newsletterId, letterId };
 }
@@ -2499,7 +2552,7 @@ function shownReply(message: string, previews: WrittenPreview[] = []) {
   for (const preview of previews) {
     const body = String(preview.preview || "").trim();
     const marker = body.slice(0, Math.min(48, body.length));
-    if (body && marker && !reply.includes(marker)) reply = [reply, body].filter(Boolean).join("\n\n");
+    if (preview.kind !== "card-preview" && body && marker && !reply.includes(marker)) reply = [reply, body].filter(Boolean).join("\n\n");
     if (preview.letterId && !new RegExp(`saved copy #${preview.letterId}\\b`, "i").test(reply)) reply = `${reply}\n\nSaved copy #${preview.letterId}`;
     if (preview.kind === "card-preview") {
       const parts = String(preview.summary || "").split("·").map((part) => part.trim());
@@ -2525,6 +2578,28 @@ async function missingCardPreviews(ports: WrittenPorts, userText: string, previe
     if (done.preview) extra.push(done.preview);
   }
   return extra;
+}
+
+function cardShowRequest(text: string) {
+  const allowed = textOutsideNegation(text);
+  if (/\b(?:send|enroll|schedule|start)\b/i.test(allowed)) return false;
+  if (!/\b(?:preview|show|open|read|display|look|select)\b/i.test(allowed)) return false;
+  return requestedCardShows(allowed).length >= 2;
+}
+
+function orderCardPreviews(userText: string, previews: WrittenPreview[]) {
+  const asked = requestedCardShows(textOutsideNegation(userText));
+  if (asked.length < 2) return previews;
+  const used = new Set<WrittenPreview>();
+  const ordered: WrittenPreview[] = [];
+  for (const pair of asked) {
+    const hit = previews.find((preview) => !used.has(preview) && cardPreviewCovers(preview, pair));
+    if (!hit) continue;
+    used.add(hit);
+    ordered.push(hit);
+  }
+  for (const preview of previews) if (!used.has(preview)) ordered.push(preview);
+  return ordered;
 }
 
 type Completion = {
@@ -2846,9 +2921,13 @@ export async function runWrittenDesk(input: {
       try {
         const draft = await input.ports.readSavedNewsletter(compared.newsletterId);
         if (!draft) return { text: `Saved newsletter #${compared.newsletterId}. The newsletter library was read. It is not in this library. Nothing was invented.`, called: true };
+        if (draft.letterId && Number(draft.letterId) !== compared.newsletterId) {
+          return { text: `Saved newsletter #${draft.letterId} was returned for requested record #${compared.newsletterId}. That row is not the requested saved record, so it is not shown.`, called: true };
+        }
         const sections = draft.sections.map((section, index) => `${index + 1}. ${section.title}: ${section.body}`).join("\n");
+        const stored = [draft.title, ...draft.sections.map((section) => section.body)].filter(Boolean).join("\n\n");
         return {
-          text: [`Saved newsletter #${draft.letterId || compared.newsletterId}. Retrieved from the newsletter library.`, `Title: ${draft.title || "(no title stored)"}`, `Design: ${draft.design || "not stored"}`, sections || "No sections are stored."].join("\n"),
+          text: [`Saved newsletter #${draft.letterId || compared.newsletterId}. Requested saved record #${compared.newsletterId}. Retrieved from the newsletter library.`, `Title: ${draft.title || "(no title stored)"}`, `Design: ${draft.design || "not stored"}`, closingLine(stored), sections || "No sections are stored."].join("\n"),
           called: true,
         };
       } catch (error) {
@@ -2863,9 +2942,12 @@ export async function runWrittenDesk(input: {
           ? await input.ports.readSavedLetter(compared.letterId)
           : (await input.ports.listSavedLetters?.())?.find((item) => item.id === compared.letterId) || null;
         if (!row) return { text: `Saved e-letter #${compared.letterId}. The e-letter library was read. It is not in this library. Nothing was invented.`, called: true };
+        if (Number(row.id) !== compared.letterId) {
+          return { text: `Saved e-letter #${row.id || "unlabeled"} was returned for requested record #${compared.letterId}. That row is not the requested saved record, so it is not shown.`, called: true };
+        }
         const known = ELETTER_DESIGNS.find((item) => item.id === row.design);
         return {
-          text: [`Saved e-letter #${row.id}. Retrieved from the e-letter library.`, `Title: ${row.title || "(no title stored)"}`, `Recipient: ${row.recipient || "not stored separately"}`, `Template: ${known ? known.name : (row.design || "not stored")}`, "", row.body || "The stored body is not an e-letter pack, so the wording was not invented."].join("\n"),
+          text: [`Saved e-letter #${row.id}. Requested saved record #${compared.letterId}. Retrieved from the e-letter library.`, `Title: ${row.title || "(no title stored)"}`, `Recipient: ${row.recipient || "not stored separately"}`, `Template: ${known ? known.name : (row.design || "not stored")}`, closingLine(row.body), "", row.body || "The stored body is not an e-letter pack, so the wording was not invented."].join("\n"),
           called: true,
         };
       } catch (error) {
@@ -3595,8 +3677,10 @@ export async function runWrittenDesk(input: {
           outputTokens,
         };
       }
-      if (tools.some((item) => item.name === "preview_card" || item.name === "list_cards")) {
+      if (tools.some((item) => item.name === "preview_card" || item.name === "list_cards") || cardShowRequest(input.text)) {
         previews.push(...await missingCardPreviews(input.ports, input.text, previews));
+        const ordered = orderCardPreviews(input.text, previews);
+        previews.splice(0, previews.length, ...ordered);
       }
       await ensureAuthorizedSearch();
       const modelText = String(message.content || "");

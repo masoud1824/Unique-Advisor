@@ -569,6 +569,96 @@ describe("written desk", { concurrency: 1 }, () => {
     }
   });
 
+  it("shows both requested cards in order and does not append the other card's wording", async () => {
+    const ask = "Show Avery Sample the Birthday Wishes card and Riley Sample the Thank You card. Do not send.";
+    const reversed = "2. Show the Thank You card for Riley Sample. 1. Show the Birthday Wishes card for Avery Sample. Do not send either.";
+    assert.deepEqual(requestedCardShows(ask), [
+      { cardTitle: "Birthday Wishes", recipient: "Avery Sample" },
+      { cardTitle: "Thank You", recipient: "Riley Sample" },
+    ]);
+    assert.deepEqual(requestedCardShows(reversed).map((item) => item.recipient), ["Riley Sample", "Avery Sample"]);
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const cards = () => ({
+      ...ports(null),
+      async listCards() {
+        return [
+          { title: "Birthday Wishes", message: "Dear [Contact Name],\n\nWishing you a good year ahead.", image: "/cards/birthday.jpg" },
+          { title: "Thank You", message: "Dear [Contact Name],\n\nThank you for the introduction.", image: "/cards/thankyou.jpg" },
+          { title: "Season's Greetings", message: "Dear [Contact Name],\n\nA different season.", image: "/cards/holiday.jpg" },
+        ];
+      },
+      async listContacts(query: string) {
+        const rows = [{ name: "Avery Sample", email: "avery@example.invalid", tags: "" }, { name: "Riley Sample", email: "riley@example.invalid", tags: "" }, { name: "Casey Sample", email: "casey@example.invalid", tags: "" }];
+        const needle = query.trim().toLowerCase();
+        return rows.filter((row) => !needle || row.name.toLowerCase().includes(needle));
+      },
+    });
+    const answer = (payload: unknown) => new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+    const history = [{ role: "assistant" as const, content: "Shown on the Season's Greetings card template for Casey Sample.\n\nDear Casey Sample,\n\nA different season." }];
+    try {
+      let step = 0;
+      const omitted = await runWrittenDesk({
+        text: ask,
+        history,
+        ports: cards(),
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return answer({
+              id: "req-second-only",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 8, completion_tokens: 4 },
+              choices: [{ message: { content: "", tool_calls: [{ id: "call-2", type: "function", function: { name: "preview_card", arguments: JSON.stringify({ cardTitle: "Thank You", recipient: "Riley Sample" }) } }] } }],
+            });
+          }
+          return answer({
+            id: "req-second-final",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 8, completion_tokens: 4 },
+            choices: [{ message: { content: "The second card is below. Nothing was sent." } }],
+          });
+        },
+      });
+      assert.deepEqual(omitted.actions.map((item) => item.summary.split("·")[0].trim()), ["Birthday Wishes", "Thank You"]);
+      assert.match(omitted.actions[0]?.summary || "", /Avery Sample/);
+      assert.match(omitted.actions[1]?.summary || "", /Riley Sample/);
+      assert.match(omitted.actions[0]?.previewHtml || "", /\/cards\/birthday\.jpg/);
+      assert.match(omitted.actions[1]?.previewHtml || "", /\/cards\/thankyou\.jpg/);
+      assert.doesNotMatch(omitted.actions[0]?.previewHtml || "", /thankyou\.jpg/);
+      assert.doesNotMatch(omitted.actions[1]?.previewHtml || "", /birthday\.jpg/);
+      assert.doesNotMatch(omitted.reply, /Wishing you a good year ahead/);
+      assert.doesNotMatch(omitted.reply, /Thank you for the introduction/);
+      assert.doesNotMatch(omitted.reply, /A different season|Casey Sample/);
+      assert.match(omitted.reply, /Shown on the Birthday Wishes card template for Avery Sample/);
+      assert.match(omitted.reply, /Shown on the Thank You card template for Riley Sample/);
+      const numbered = await runWrittenDesk({
+        text: reversed,
+        history: [],
+        ports: cards(),
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => answer({
+          id: "req-prose",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 8, completion_tokens: 4 },
+          choices: [{ message: { content: "1. Birthday Wishes for Avery Sample. 2. Thank You for Riley Sample. Nothing was sent." } }],
+        }),
+      });
+      assert.deepEqual(numbered.actions.map((item) => item.summary.split("·")[1].trim()), ["Riley Sample", "Avery Sample"]);
+      assert.match(numbered.actions[0]?.previewHtml || "", /thankyou\.jpg/);
+      assert.match(numbered.actions[1]?.previewHtml || "", /birthday\.jpg/);
+      assert.doesNotMatch(numbered.reply, /Wishing you a good year ahead/);
+      assert.doesNotMatch(numbered.reply, /Thank you for the introduction/);
+      assert.match(numbered.reply, /1\. Birthday Wishes for Avery Sample/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
   it("asks send now for a card the advisor asked to send, and does not send on yes", async () => {
     assert.equal(asksToSendShownCard("send a happy birthday card to Masoud Zangeneh"), true);
     assert.equal(asksToSendShownCard("Show Birthday Wishes for Avery Sample. Do not send it."), false);
@@ -4082,6 +4172,86 @@ describe("acceptance routing", () => {
     assert.match(onlyLetter.reply, /Fictional Acceptance/);
     assert.doesNotMatch(onlyLetter.reply, /Retrieved from the newsletter library|was not returned|Other Letter/);
     assert.equal(single.writes(), 0);
+    const fields = "Read saved newsletter number 4 and the existing e-letter record 9. Report the title, design, and exact closing of each separately. Do not change or send anything.";
+    const reversedFields = "1. Please report the title, design, and exact closing of existing e-letter 9. 2. Do the same for saved newsletter 4. Leave both unchanged.";
+    assert.deepEqual(savedLibraryCompare(fields), { newsletterId: 4, letterId: 9 });
+    assert.deepEqual(savedLibraryCompare(reversedFields), { newsletterId: 4, letterId: 9 });
+    assert.deepEqual(savedLibraryCompare("Show saved newsletter id 15 and existing e-letter id 22. Quote each title, design, and exact closing. Nothing should be changed or sent."), { newsletterId: 15, letterId: 22 });
+    assert.equal(savedLibraryCompare("Revise saved newsletter 15 and update the closing of e-letter 22."), null);
+    assert.equal(savedLetterRead(fields), null);
+    const newsletterClosing = "Sincerely,\nDesk Check";
+    const letterClosing = "Warm regards,\nNia Sample";
+    const fieldDesk = () => {
+      const calls: string[] = [];
+      return {
+        calls,
+        ports: {
+          ...ports(),
+          async readSavedNewsletter(id: number) {
+            calls.push(`newsletter:${id}`);
+            if (id !== 4) return { title: "Other Notes", design: "navy", letterId: id, sections: [{ title: "Old", body: "The open newsletter stays quoted.\n\nOld closing stays." }] };
+            return { title: "Field Notes", design: "pine", letterId: 4, sections: [{ title: "Desk", body: `A stored newsletter paragraph.\n\n${newsletterClosing}` }] };
+          },
+          async readSavedLetter(id: number) {
+            calls.push(`letter:${id}`);
+            if (id !== 9) return { id, title: "Open Letter", recipient: "Other Person", design: "plum", body: "The open e-letter is not the requested record.\n\nYours,\nOther Person" };
+            return { id: 9, title: "Field Letter", recipient: "Nia Sample", design: "azure", body: `Dear Nia Sample,\n\nA stored letter paragraph.\n\n${letterClosing}` };
+          },
+          async saveLetter() { throw new Error("a combined read must not save a letter"); },
+          async updateLetter() { throw new Error("a combined read must not update a letter"); },
+          async saveDraft() { throw new Error("a combined read must not save a newsletter"); },
+        },
+      };
+    };
+    const mixed = [
+      { role: "user" as const, content: "The open e-letter is #10 and the open newsletter is #2." },
+      { role: "assistant" as const, content: "Saved newsletter #2 Other Notes. The open e-letter is not labeled as a saved record." },
+    ];
+    const opened = fieldDesk();
+    const shownFields = await dispatchTypedAdvisor({
+      text: fields,
+      history: mixed,
+      ports: opened.ports,
+      fetchImpl: async () => { throw new Error("a combined library read must not call the model"); },
+    });
+    assert.equal(shownFields.calledModel, false);
+    assert.deepEqual(opened.calls, ["newsletter:4", "letter:9"]);
+    assert.equal(shownFields.tools.find((item) => item.name === "read_saved_newsletter")?.arguments.id, 4);
+    assert.equal(shownFields.tools.find((item) => item.name === "read_saved_letter")?.arguments.id, 9);
+    assert.match(shownFields.tools.map((item) => item.result).join("\n"), /Requested saved record #4/);
+    assert.match(shownFields.tools.map((item) => item.result).join("\n"), /Requested saved record #9/);
+    assert.match(shownFields.reply, /Field Notes/);
+    assert.match(shownFields.reply, /Field Letter/);
+    assert.match(shownFields.reply, /Sincerely,\nDesk Check/);
+    assert.match(shownFields.reply, /Warm regards,\nNia Sample/);
+    assert.doesNotMatch(shownFields.reply, /not labeled|Other Notes|Open Letter|Other Person|#2\b|#10\b|Old closing/);
+    const freshFields = fieldDesk();
+    const freshShown = await dispatchTypedAdvisor({
+      text: reversedFields,
+      history: [],
+      ports: freshFields.ports,
+      fetchImpl: async () => { throw new Error("a fresh combined read must not call the model"); },
+    });
+    assert.equal(freshShown.calledModel, false);
+    assert.deepEqual(freshFields.calls, ["letter:9", "newsletter:4"]);
+    assert.match(freshShown.reply, /Retrieved from the e-letter library[\s\S]*Retrieved from the newsletter library/);
+    assert.match(freshShown.reply, /Warm regards,\nNia Sample/);
+    const wrongLetter = fieldDesk();
+    wrongLetter.ports.readSavedLetter = async (id: number) => {
+      wrongLetter.calls.push(`letter:${id}`);
+      return { id: 10, title: "Open Letter", recipient: "Other Person", design: "plum", body: "The open e-letter is not the requested record." };
+    };
+    const refused = await dispatchTypedAdvisor({
+      text: fields,
+      history: [],
+      ports: wrongLetter.ports,
+      fetchImpl: async () => { throw new Error("a mismatched letter must not call the model"); },
+    });
+    assert.equal(refused.calledModel, false);
+    assert.equal(refused.tools.find((item) => item.name === "read_saved_letter")?.arguments.id, 9);
+    assert.match(refused.reply, /not the requested saved record/);
+    assert.match(refused.reply, /Field Notes/);
+    assert.doesNotMatch(refused.reply, /Open Letter|not the requested record\./);
   });
 });
 
