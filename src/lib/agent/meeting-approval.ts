@@ -286,9 +286,66 @@ export type ZoomMeetingRead = {
   error: string;
 };
 
+export type OutlookEventRead = {
+  found: boolean;
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  attendees: string[];
+  join: string;
+  error: string;
+};
+
+/** Graph calendarView times are UTC when Prefer asks for it, often without a Z. */
+export function graphUtcInstant(value: string) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : `${raw}Z`;
+  const date = new Date(zoned);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString().replace(".000Z", "Z");
+}
+
+/** One Outlook event body. It does not decide that the event was changed. */
+export function outlookEventFromGraph(id: string, json: {
+  id?: unknown;
+  subject?: string;
+  start?: { dateTime?: string };
+  end?: { dateTime?: string };
+  location?: { displayName?: string };
+  onlineMeeting?: { joinUrl?: string };
+  attendees?: Array<{ emailAddress?: { address?: string } }>;
+}): OutlookEventRead {
+  const place = String(json.location?.displayName || "").trim();
+  const meeting = String(json.onlineMeeting?.joinUrl || "").trim();
+  const attendees = Array.isArray(json.attendees)
+    ? json.attendees.flatMap((person) => {
+      const address = String(person?.emailAddress?.address || "").trim().toLowerCase();
+      return address.includes("@") ? [address] : [];
+    })
+    : [];
+  return {
+    found: true,
+    id: String(json.id || id || ""),
+    title: String(json.subject || ""),
+    start: graphUtcInstant(String(json.start?.dateTime || "")),
+    end: graphUtcInstant(String(json.end?.dateTime || "")),
+    attendees,
+    join: meeting || (/^https?:\/\//i.test(place) ? place : ""),
+    error: "",
+  };
+}
+
 /** A Zoom meeting id written in this request. A short proposal number is not one. */
 export function namedZoomMeetingId(text: string) {
-  return String(text || "").match(/\bzoom(?:\s+meeting)?\s+#?(\d{6,})\b/i)?.[1] || "";
+  return String(text || "").match(/\bzoom\b(?:\s+(?:meeting|id)){0,3}\s*#?(\d{6,})\b/i)?.[1] || "";
+}
+
+/** A create, book, or send that is still being asked for. A “do not …” sentence is not one. */
+function positiveProviderWrite(text: string) {
+  const allowed = stripRetryLimits(String(text || "")).replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+  if (!/\b(?:approve|approved|create|book|send|resend|schedule)\b/i.test(allowed)) return false;
+  return /\b(?:zoom|meetings?|outlook|invitations?|events?|appointments?)\b/i.test(allowed);
 }
 
 function inspectionRefusesWrite(text: string) {
@@ -296,6 +353,12 @@ function inspectionRefusesWrite(text: string) {
   const stripped = stripRetryLimits(text);
   if (/\b(?:do not|don't|never)\b[^.]{0,80}\b(?:approve|create|send|edit|cancel|resend|book)\b/i.test(stripped)) return true;
   return /\b(?:do not|don't|never)\s+(?:retry|resend|repeat|recreate)\b[^.]{0,100}\b(?:edit|cancel|approve|book)\b/i.test(text);
+}
+
+function exactProviderLanguage(text: string) {
+  return /\b(?:stored|exact|provider|actual)\b[^.]{0,90}\b(?:ids?|records?|receipts?|timestamps?|clocks?)\b/i.test(text)
+    || /\b(?:ids?|records?|receipts?)\b[^.]{0,60}\b(?:stored|exact|provider)\b/i.test(text)
+    || (/\b(?:compare|contrast)\b/i.test(text) && /\b(?:zoom|outlook)\b/i.test(text));
 }
 
 /** Show the stored proposal when this request does not itself state a clock. An email draft, a card, or another library is not a meeting. */
@@ -314,13 +377,24 @@ export function asksForSavedMeetingRecord(text: string) {
 /** Read a provider object already named or already stored. Not a create. */
 export function asksForProviderReceipt(text: string) {
   const tidy = String(text || "");
+  if (emailDraftNotMeeting(tidy)) return false;
+  if (positiveProviderWrite(tidy)) return false;
   const zoomId = namedZoomMeetingId(tidy);
-  if ((calendarReadForbidden(tidy) && !zoomId) || !inspectionRefusesWrite(tidy)) return false;
-  const asks = /\b(?:read|verify|confirm|check|report|show|look)\b/i.test(tidy);
+  if (calendarReadForbidden(tidy) && !zoomId) return false;
+  const asks = /\b(?:read|verify|confirm|check|report|show|look|compare|contrast|retrieve)\b/i.test(tidy);
+  const aboutProvider = /\b(?:zoom|outlook|meetings?|appointments?)\b/i.test(tidy);
+  if (asks && aboutProvider && (Boolean(zoomId) || exactProviderLanguage(tidy))) return true;
+  if (!inspectionRefusesWrite(tidy)) return false;
   const target = Boolean(zoomId)
     || /\b(?:attendees?|join\s+link|already\s+created|how\s+many)\b/i.test(tidy)
     || /\b(?:completed|finished)\b[^.]{0,40}\bmeetings?\b/i.test(tidy);
   return asks && target;
+}
+
+/** The actual Zoom meeting or Outlook event, not only the desk row or an upcoming list. */
+export function asksForExactProviderRecord(text: string) {
+  if (!asksForProviderReceipt(text)) return false;
+  return exactProviderLanguage(text);
 }
 
 function statusSentence(row: StoredMeeting) {
@@ -335,6 +409,7 @@ export function providerReadReport(input: {
   interval: StatedInterval | null;
   window: CalendarWindowRead | null;
   zoom: ZoomMeetingRead | null;
+  outlookEvent?: OutlookEventRead | null;
   capabilities: StoredCapabilityStatus | null;
   destinationLine: string;
   readCalendar: boolean;
@@ -350,6 +425,11 @@ export function providerReadReport(input: {
     lines.push(`Title: ${row.payload.title}`);
     lines.push(`Recipient: ${row.payload.recipient}`);
     lines.push(`When: ${row.payload.startLocal} to ${row.payload.endLocal} ${row.payload.timeZone}`);
+    const intendedStart = zonedLocalToUtc(row.payload.startLocal, row.payload.timeZone);
+    const intendedEnd = zonedLocalToUtc(row.payload.endLocal, row.payload.timeZone);
+    if (intendedStart && intendedEnd) {
+      lines.push(`Stored intended time: ${row.payload.startLocal} to ${row.payload.endLocal} ${row.payload.timeZone} (${intendedStart} to ${intendedEnd}).`);
+    }
     lines.push(`Status: ${row.status}`);
     if (namedId && (Number(namedId[1]) !== row.id || (namedVersion && Number(namedVersion[1]) !== row.version))) {
       lines.push(`Meeting #${namedId[1]}${namedVersion ? ` version ${namedVersion[1]}` : ""} is not the saved proposal (#${row.id} version ${row.version}). It was not executed. The saved proposal was not changed.`);
@@ -395,6 +475,7 @@ export function providerReadReport(input: {
   if (input.zoom) {
     if (input.zoom.found) {
       lines.push(`Zoom read ${input.zoom.id}: title ${input.zoom.title || "not returned"}, start ${input.zoom.start || "not returned"}, end ${input.zoom.end || "not returned"}, join link ${input.zoom.join || "not returned"}.`);
+      lines.push(`Zoom record (source: Zoom): start ${input.zoom.start || "not returned"}, end ${input.zoom.end || "not returned"}.`);
       if (input.row) {
         const mismatch = zoomScheduleMismatch({
           startLocal: input.row.payload.startLocal,
@@ -407,6 +488,27 @@ export function providerReadReport(input: {
       }
     } else {
       lines.push(`Zoom meeting ${input.zoom.id || "unnamed"} was not read. ${input.zoom.error} Nothing was changed.`);
+    }
+  }
+  if (input.outlookEvent) {
+    const event = input.outlookEvent;
+    if (event.found) {
+      const people = (event.attendees || []).filter(Boolean).join(", ");
+      lines.push(`Outlook record (source: Outlook): event ${event.id || "not returned"}, title ${event.title || "not returned"}, start ${event.start || "not returned"}, end ${event.end || "not returned"}${people ? `, attendees ${people}` : ""}.`);
+      if (input.row && event.start && event.end) {
+        const mismatch = zoomScheduleMismatch({
+          startLocal: input.row.payload.startLocal,
+          endLocal: input.row.payload.endLocal,
+          timeZone: input.row.payload.timeZone,
+          zoomStart: event.start,
+          zoomEnd: event.end,
+        });
+        lines.push(mismatch
+          ? `Outlook record does not match the stored intended time. Outlook returned ${event.start} to ${event.end}. The existing event was not changed, recreated, or resent.`
+          : "Outlook record matches the stored intended time.");
+      }
+    } else {
+      lines.push(`Outlook event ${event.id || "unnamed"} was not read. ${event.error} Nothing was changed.`);
     }
   }
   if (input.capabilities) lines.push(capabilityStatusText(input.capabilities));

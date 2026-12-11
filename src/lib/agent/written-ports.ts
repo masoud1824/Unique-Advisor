@@ -18,7 +18,7 @@ import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpa
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
 import { sqlMeetingDesk } from "./meeting-store.ts";
-import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities, readZoomMeetingById } from "./meeting-booking.ts";
+import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities, readOutlookEventById, readZoomMeetingById } from "./meeting-booking.ts";
 
 function previewText(draft: WrittenDraft) {
   return draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
@@ -495,6 +495,9 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async readZoomMeeting(id) {
       return readZoomMeetingById(advisorId, id);
+    },
+    async readOutlookEvent(id) {
+      return readOutlookEventById(advisorId, id);
     },
     async readCapabilities() {
       return currentMeetingGrants(advisorId);

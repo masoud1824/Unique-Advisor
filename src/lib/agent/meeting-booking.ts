@@ -15,10 +15,12 @@ import {
   type MeetingCapabilities,
   type MeetingPayload,
   type OutlookCreateResult,
+  type OutlookEventRead,
   type StoredGrant,
   type StoredCapabilityStatus,
   type ZoomCreateResult,
   type ZoomMeetingRead,
+  outlookEventFromGraph,
 } from "./meeting-approval.ts";
 
 function providerWritesBlocked() {
@@ -171,6 +173,39 @@ export async function readZoomMeetingById(advisorId: number, meetingId: string):
     return { found: true, id: String(json.id || id), title: String(json.topic || ""), start: startRaw, end, join: String(json.join_url || ""), error: "" };
   } catch {
     return empty("Zoom could not be read. The meeting was not changed.");
+  }
+}
+
+/** Read one Outlook event by its stored id. GET only. It does not create, change, or retry. */
+export async function readOutlookEventById(advisorId: number, eventId: string): Promise<OutlookEventRead> {
+  const id = String(eventId || "").trim();
+  const empty = (error: string): OutlookEventRead => ({ found: false, id, title: "", start: "", end: "", attendees: [], join: "", error });
+  if (!id || id.length > 512 || /[\s"'\\]/.test(id)) return empty("No Outlook event id was given.");
+  let token = "";
+  try {
+    token = await accessTokenForAdvisor(advisorId);
+  } catch {
+    token = "";
+  }
+  if (!token) return empty("Outlook is not connected. The event was not read.");
+  try {
+    const response = await fetch(`https://graph.microsoft.com/v1.0/me/events/${encodeURIComponent(id)}?$select=id,subject,start,end,location,onlineMeeting,attendees`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}`, Prefer: 'outlook.timezone="UTC"' },
+    });
+    if (!response.ok) return empty(`Outlook did not return event ${id} (${response.status}).`);
+    const json = await response.json() as {
+      id?: unknown;
+      subject?: string;
+      start?: { dateTime?: string };
+      end?: { dateTime?: string };
+      location?: { displayName?: string };
+      onlineMeeting?: { joinUrl?: string };
+      attendees?: Array<{ emailAddress?: { address?: string } }>;
+    };
+    return outlookEventFromGraph(id, json);
+  } catch {
+    return empty("Outlook could not be read. The event was not changed.");
   }
 }
 

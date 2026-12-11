@@ -5,6 +5,7 @@ import { draftOnlyTurn, calendarReadForbidden, calendarReadRequested, leavesCale
 import { dispatchTypedAdvisor, executeWrittenTool, meetingCancelOnly, sendNotAuthorized, type WrittenPorts } from "./written-desk.ts";
 import {
   approvalBinds,
+  asksForExactProviderRecord,
   asksForProviderReceipt,
   asksForSavedMeetingRecord,
   calendarConflictReport,
@@ -13,6 +14,8 @@ import {
   graphCalendarEvent,
   memoryMeetingDesk,
   scopesFromMicrosoftAccessToken,
+  namedZoomMeetingId,
+  outlookEventFromGraph,
   statedInterval,
   storedGrantFromToken,
   zonedLocalToUtc,
@@ -918,6 +921,13 @@ describe("saved meeting reads ignore stale history and verify receipts", () => {
     assert.equal(asksForProviderReceipt(READ_ONLY), false);
     assert.equal(asksForProviderReceipt(APPROVAL), false);
     assert.equal(asksForSavedMeetingRecord(APPROVAL), false);
+    assert.equal(asksForExactProviderRecord(VERIFY), false);
+    assert.equal(asksForExactProviderRecord(SAVED_READ), false);
+    assert.equal(namedZoomMeetingId("pending meeting #8"), "");
+    assert.equal(namedZoomMeetingId("compare Zoom ID 81649146737 with the saved interval"), "81649146737");
+    assert.equal(asksForProviderReceipt("Compare the actual Zoom meeting 81649146737 with Outlook for saved meeting #8. Show both provider clocks against the stored intended time. Do not change the meeting."), true);
+    assert.equal(asksForExactProviderRecord("Compare the provider timestamps on saved meeting #8 using its stored Zoom and Outlook ids. Retrieve each exact record. Do not change the meeting."), true);
+    assert.equal(asksForProviderReceipt("Preview the existing Birthday Wishes card for Quinn Sample. Show the saved wording and tell me whether Quinn is eligible to receive it based on the saved subscription status. Do not send, schedule, enroll, or change anything."), false);
     assert.equal(asksForSavedMeetingRecord("Do not send it, check the calendar, or book anything."), false);
     assert.equal(asksForSavedMeetingRecord("Preview the existing Birthday Wishes card for Quinn Sample. Show the saved wording and tell me whether Quinn is eligible to receive it based on the saved subscription status. Do not send, schedule, enroll, or change anything."), false);
     assert.equal(asksForProviderReceipt("Do not check the calendar."), false);
@@ -1165,5 +1175,140 @@ describe("saved meeting reads ignore stale history and verify receipts", () => {
     assert.match(again.reply, /Schedule mismatch/);
     assert.equal(zoomReads, 2);
     assert.equal(calls.zoom, 0);
+  });
+
+  it("compares the stored Zoom and Outlook records by id and does not list upcoming meetings", async () => {
+    const COMPARE = "Compare the actual Zoom meeting 81649146737 with Outlook for saved meeting #8. Show both provider clocks against the stored intended time. Do not change the meeting.";
+    const STORED = "Compare the provider timestamps on saved meeting #8 using its stored Zoom and Outlook ids. Retrieve each exact record. Do not change the meeting.";
+    const CONTRAST = "Contrast Zoom ID 81649146737 with the Outlook event stored for meeting #8. Report the actual start and end from each provider. Do not recreate it.";
+    const history = [
+      { role: "user", content: "Revise only the body of draft #17. Do not send." },
+      { role: "assistant", content: "Saved email draft #17.\nTo: masoudz@outlook.com\nSubject: UA Pilot Cancellation Test 1210-B" },
+      { role: "assistant", content: "Updated e-letter #9 on Pilot Acceptance Letter C. No new letter was saved." },
+      { role: "assistant", content: "Upcoming Zoom meetings:\nZoom did not return any upcoming meetings.\nNothing was booked." },
+    ];
+    const { calls, desk } = harness();
+    const saved = await desk.save({
+      title: "Unique Advisor Pilot Test",
+      startLocal: "2026-12-11T10:00",
+      endLocal: "2026-12-11T10:15",
+      timeZone: "America/Toronto",
+      recipient: "info@zangenehlaw.ca",
+      minutes: 15,
+      kind: "zoom",
+    });
+    await desk.saveReceipts(saved.id, "done", {
+      zoomId: "81649146737",
+      join: "https://zoom.example/j/81649146737",
+      outlookId: "AA99",
+      invitation: "graph-invite",
+    });
+    let zoomReads = 0;
+    let outlookReads = 0;
+    const toolPorts = ports(desk, {
+      async readService() {
+        return "Upcoming Zoom meetings:\nZoom did not return any upcoming meetings.\nNothing was booked.";
+      },
+      async readCapabilities() { return { microsoft: "granted", zoom: "granted" }; },
+      async readZoomMeeting(id) {
+        zoomReads += 1;
+        assert.equal(id, "81649146737");
+        return { found: true, id, title: "Unique Advisor Pilot Test", start: "2026-12-11T03:16:33Z", end: "2026-12-11T03:31:33Z", join: "https://zoom.example/j/81649146737", error: "" };
+      },
+      async readOutlookEvent(id) {
+        outlookReads += 1;
+        assert.equal(id, "AA99");
+        return { found: true, id, title: "Unique Advisor Pilot Test", start: "2026-12-11T15:00:00Z", end: "2026-12-11T15:15:00Z", attendees: ["info@zangenehlaw.ca"], join: "https://zoom.example/j/81649146737", error: "" };
+      },
+    });
+    const expectCompare = (reply: string) => {
+      assert.match(reply, /Stored intended time: 2026-12-11T10:00 to 2026-12-11T10:15 America\/Toronto \(2026-12-11T15:00:00Z to 2026-12-11T15:15:00Z\)/);
+      assert.match(reply, /Zoom record \(source: Zoom\): start 2026-12-11T03:16:33Z, end 2026-12-11T03:31:33Z/);
+      assert.match(reply, /Outlook record \(source: Outlook\): event AA99/);
+      assert.match(reply, /2026-12-11T15:00:00Z/);
+      assert.match(reply, /Schedule mismatch/);
+      assert.match(reply, /Zoom returned 2026-12-11T03:16:33Z to 2026-12-11T03:31:33Z/);
+      assert.match(reply, /Outlook record matches the stored intended time/);
+      assert.match(reply, /not changed, recreated, or resent/);
+      assert.doesNotMatch(reply, /Upcoming Zoom meetings/);
+      assert.doesNotMatch(reply, /UA Pilot Cancellation Test|Pilot Acceptance Letter C/);
+    };
+    const checked = await dispatchTypedAdvisor({
+      text: COMPARE,
+      history,
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not answer an exact provider comparison"); },
+    });
+    assert.equal(checked.calledModel, false);
+    expectCompare(checked.reply);
+    assert.equal(zoomReads, 1);
+    assert.equal(outlookReads, 1);
+    const stored = await dispatchTypedAdvisor({
+      text: STORED,
+      history,
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not answer a stored-id comparison"); },
+    });
+    assert.equal(stored.calledModel, false);
+    expectCompare(stored.reply);
+    assert.equal(zoomReads, 2);
+    assert.equal(outlookReads, 2);
+    assert.doesNotMatch(STORED, /81649146737/);
+    const contrast = await dispatchTypedAdvisor({
+      text: CONTRAST,
+      history,
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not answer a provider contrast"); },
+    });
+    assert.equal(contrast.calledModel, false);
+    expectCompare(contrast.reply);
+    assert.equal(zoomReads, 3);
+    const listed = await executeWrittenTool(toolPorts, "list_calendar", {}, COMPARE);
+    expectCompare(listed.text);
+    assert.equal(zoomReads, 4);
+    assert.equal(outlookReads, 4);
+    assert.equal(calls.zoom, 0);
+    assert.equal(calls.outlook, 0);
+    assert.equal((await desk.latest())?.status, "done");
+    assert.equal((await desk.latest())?.receipts.zoomId, "81649146737");
+    assert.equal((await desk.latest())?.receipts.outlookId, "AA99");
+    const parsed = outlookEventFromGraph("AA99", {
+      id: "AA99",
+      subject: "Unique Advisor Pilot Test",
+      start: { dateTime: "2026-12-11T15:00:00.0000000" },
+      end: { dateTime: "2026-12-11T15:15:00.0000000" },
+      attendees: [{ emailAddress: { address: "Info@Zangenehlaw.ca" } }],
+      onlineMeeting: { joinUrl: "https://zoom.example/j/81649146737" },
+    });
+    assert.equal(parsed.start, "2026-12-11T15:00:00Z");
+    assert.equal(parsed.end, "2026-12-11T15:15:00Z");
+    assert.deepEqual(parsed.attendees, ["info@zangenehlaw.ca"]);
+    const blocked = ports(desk, {
+      async readZoomMeeting(id) {
+        return { found: false, id, title: "", start: "", end: "", join: "", error: "Zoom did not return meeting 81649146737 (401)." };
+      },
+      async readOutlookEvent(id) {
+        return { found: false, id, title: "", start: "", end: "", attendees: [], join: "", error: "Outlook did not return event AA99 (403)." };
+      },
+    });
+    const failed = await dispatchTypedAdvisor({
+      text: STORED,
+      history,
+      ports: blocked,
+      fetchImpl: async () => { throw new Error("an inaccessible provider must not fall through to the model"); },
+    });
+    assert.equal(failed.calledModel, false);
+    assert.match(failed.reply, /Zoom did not return meeting 81649146737 \(401\)/);
+    assert.match(failed.reply, /Outlook did not return event AA99 \(403\)/);
+    assert.match(failed.reply, /Nothing was changed/);
+    assert.match(failed.reply, /Stored intended time:/);
+    assert.doesNotMatch(failed.reply, /Schedule mismatch|Upcoming Zoom meetings/);
+    assert.equal((await desk.latest())?.status, "done");
+    assert.equal((await desk.latest())?.receipts.zoomId, "81649146737");
+    const booking = readFileSync(new URL("./meeting-booking.ts", import.meta.url), "utf8");
+    const reader = booking.slice(booking.indexOf("export async function readOutlookEventById"), booking.indexOf("export async function currentMeetingGrants"));
+    assert.match(reader, /method: "GET"/);
+    assert.match(reader, /\/me\/events\//);
+    assert.doesNotMatch(reader, /method: "POST"|method: "PATCH"|method: "PUT"|method: "DELETE"/);
   });
 });

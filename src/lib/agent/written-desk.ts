@@ -33,7 +33,7 @@ import { websiteButtonHtml } from "../advisor-website.ts";
 import { explicitSendRefusal } from "./send-refusal.ts";
 import { pilotDestinationLine } from "../pilot-env.ts";
 import { textOutsideNegation } from "../workspace-policy.ts";
-import { duplicateMeeting, meetingPayloadFromTool, pendingMeetingText, runMeetingApproval, statedInterval, calendarConflictReport, capabilityStatusText, zonedLocalToUtc, asksForProviderReceipt, asksForSavedMeetingRecord, namedZoomMeetingId, providerReadReport, type CalendarWindowRead, type MeetingDesk, type StoredCapabilityStatus, type ZoomMeetingRead } from "./meeting-approval.ts";
+import { duplicateMeeting, meetingPayloadFromTool, pendingMeetingText, runMeetingApproval, statedInterval, calendarConflictReport, capabilityStatusText, zonedLocalToUtc, asksForExactProviderRecord, asksForProviderReceipt, asksForSavedMeetingRecord, namedZoomMeetingId, providerReadReport, type CalendarWindowRead, type MeetingDesk, type OutlookEventRead, type StoredCapabilityStatus, type ZoomMeetingRead } from "./meeting-approval.ts";
 
 export type AdvisorBrand = {
   photo: string;
@@ -119,6 +119,7 @@ export type WrittenPorts = {
   readService?(kind: string, request?: string): Promise<string>;
   readCalendarWindow?(input: { startUtc: string; endUtc: string; startLocal: string; endLocal: string; timeZone: string }): Promise<CalendarWindowRead>;
   readZoomMeeting?(id: string): Promise<ZoomMeetingRead>;
+  readOutlookEvent?(id: string): Promise<OutlookEventRead>;
   readCapabilities?(): Promise<StoredCapabilityStatus>;
   readInboxSubject?(subject: string): Promise<InboxRead>;
   brand?(): Promise<AdvisorBrand>;
@@ -1342,12 +1343,26 @@ async function meetingInspectionTurn(ports: WrittenPorts, userText: string): Pro
       }
     }
   }
+  let outlookEvent: OutlookEventRead | null = null;
+  if (asksForExactProviderRecord(userText) && !calendarReadForbidden(userText)) {
+    const outlookId = String(row?.receipts.outlookId || "");
+    if (!outlookId) outlookEvent = { found: false, id: "", title: "", start: "", end: "", attendees: [], join: "", error: "No Outlook event id is stored." };
+    else if (ports.readOutlookEvent) {
+      try {
+        outlookEvent = await ports.readOutlookEvent(outlookId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Outlook could not be read.";
+        outlookEvent = { found: false, id: outlookId, title: "", start: "", end: "", attendees: [], join: "", error: message.slice(0, 240) };
+      }
+    }
+  }
   const text = providerReadReport({
     row,
     userText,
     interval,
     window,
     zoom,
+    outlookEvent,
     capabilities,
     destinationLine: row ? pilotDestinationLine(row.payload.recipient) : "",
     readCalendar,
@@ -1355,6 +1370,7 @@ async function meetingInspectionTurn(ports: WrittenPorts, userText: string): Pro
   const tools = [
     readCalendar ? { name: "read_service", arguments: { kind: "calendar" } } : null,
     receipt ? { name: "read_service", arguments: { kind: "zoom", id: zoomId } } : null,
+    outlookEvent ? { name: "read_service", arguments: { kind: "outlook", id: outlookEvent.id } } : null,
   ].filter((item): item is { name: string; arguments: Record<string, unknown> } => Boolean(item));
   return { text, tools };
 }
