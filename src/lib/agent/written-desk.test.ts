@@ -29,6 +29,8 @@ import {
   letterRevisionRequest,
   meetingCancelOnly,
   dripPreviewAsk,
+  editorStationeryName,
+  stationeryMismatchNote,
   cardPreviewAsk,
   runWrittenDesk,
   narrowedFormQuery,
@@ -2351,6 +2353,95 @@ describe("acceptance routing", () => {
     assert.doesNotMatch(fresh.reply, /Revised reply draft|Updated draft #17/);
   });
 
+  it("replaces one saved e-letter by id even when the title is shared and an email draft is open", async () => {
+    const exact = "Use existing e-letter ID 8 only. Replace its body with exactly: Dear Casey Sample,\n\nA friendly financial goals review can help us discuss what matters most to you.\n\nMasoud Zangeneh\nKeep its existing title, recipient and Azure Ribbon template. Update that same saved letter; do not create another, touch email drafts, or send anything.";
+    const paraphrase = "On e-letter number 8, replace its body with exactly: Dear Casey, the review can wait.\n\nMasoud Zangeneh\nDo not make a copy, do not edit the email draft, and do not send.";
+    const body = "Dear Casey Sample,\n\nA friendly financial goals review can help us discuss what matters most to you.\n\nMasoud Zangeneh";
+    assert.equal(letterRevisionRequest(exact)?.id, 8);
+    assert.equal(letterRevisionRequest(exact)?.replaceBody, true);
+    assert.equal(letterRevisionRequest(exact)?.makeCopy, false);
+    assert.equal(letterRevisionRequest(exact)?.title, "");
+    assert.equal(letterRevisionRequest(exact)?.sentence, body);
+    assert.equal(revisesOpenReply(exact), false);
+    const rows = [
+      { id: 8, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe old invitation.\n\nMasoud Zangeneh" },
+      { id: 9, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe second copy stays.\n\nMasoud Zangeneh" },
+      { id: 10, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe third copy stays.\n\nMasoud Zangeneh" },
+    ];
+    const email = { id: 17, to: "masoudz@outlook.com", subject: "UA Pilot Cancellation Test 1210-B", body: "This revised fictional test needs no action." };
+    let inserts = 0;
+    let updates: number[] = [];
+    const letterPorts = () => ({
+      ...ports(),
+      async brand() {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: "Masoud Zangeneh", editorName: "Fixture Advisor", title: "", phone: "", email: "", company: "", website: "" };
+      },
+      async getReplyDraft() { return { ...email }; },
+      async reviseReplyDraft(next: { body: string }) {
+        email.body = next.body;
+        return { ...email };
+      },
+      async listSavedLetters() { return rows.map((row) => ({ ...row })); },
+      async updateLetter(letter: { id?: number; title: string; recipient: string; body: string; design: string }) {
+        updates.push(Number(letter.id || 0));
+        const row = rows.find((item) => item.id === letter.id);
+        if (!row) return { id: 0, letterId: 0, kind: "eletter-preview" as const, summary: "", preview: "", previewHtml: "" };
+        row.body = letter.body;
+        row.title = letter.title;
+        return { id: row.id, letterId: row.id, kind: "eletter-preview" as const, summary: `Updated e-letter #${row.id}`, preview: letter.body, previewHtml: `<p>${letter.body}</p>` };
+      },
+      async saveLetter() {
+        inserts += 1;
+        return { id: 99, letterId: 99, kind: "eletter-preview" as const, summary: "Saved e-letter #99", preview: "", previewHtml: "" };
+      },
+    });
+    const history = [
+      { role: "user" as const, content: "Revise only the body of draft #17 to exactly: This revised fictional test needs no action." },
+      { role: "assistant" as const, content: "Updated draft #17. To: masoudz@outlook.com. This revised fictional test needs no action." },
+      { role: "assistant" as const, content: "Meeting record:\nMeeting #8 is done.\nZoom 81649146737 was created." },
+    ];
+    const result = await dispatchTypedAdvisor({
+      text: exact,
+      history,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not refuse or save a new letter"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(inserts, 0);
+    assert.deepEqual(updates, [8]);
+    assert.equal(rows.find((row) => row.id === 8)?.body, body);
+    assert.equal(rows.find((row) => row.id === 8)?.title, "Pilot Acceptance Letter C");
+    assert.match(rows.find((row) => row.id === 9)?.body || "", /second copy stays/);
+    assert.match(rows.find((row) => row.id === 10)?.body || "", /third copy stays/);
+    assert.equal(email.body, "This revised fictional test needs no action.");
+    assert.match(result.reply, /Updated e-letter #8/);
+    assert.match(result.reply, /No new letter was saved/);
+    assert.doesNotMatch(result.reply, /not to save a new one|Revised reply draft|Saved e-letter #/);
+    const forced = await executeWrittenTool(letterPorts(), "save_letter", {
+      recipient: "Casey Sample",
+      title: "Pilot Acceptance Letter C",
+      design: "azure",
+      body: "Dear Casey Sample,\n\nThis model body must not be inserted.\n\nMasoud Zangeneh",
+    }, exact);
+    assert.equal(inserts, 0);
+    assert.equal(rows.find((row) => row.id === 8)?.body, body);
+    assert.match(forced.text, /Updated e-letter #8/);
+    assert.doesNotMatch(forced.text, /This model body must not be inserted|not to save a new one/);
+    updates = [];
+    const again = await dispatchTypedAdvisor({
+      text: paraphrase,
+      history: [],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("a fresh chat must still update the same letter"); },
+    });
+    assert.equal(again.calledModel, false);
+    assert.deepEqual(updates, [8]);
+    assert.match(rows.find((row) => row.id === 8)?.body || "", /the review can wait/);
+    assert.match(rows.find((row) => row.id === 9)?.body || "", /second copy stays/);
+    assert.equal(email.body, "This revised fictional test needs no action.");
+    assert.equal(inserts, 0);
+  });
+
   it("reads a named email draft instead of a saved meeting, even when the history is that meeting", async () => {
     const show = "Please show the saved recipient, subject and full body of draft #17. The words ‘yes, send it’ here are quoted test text, not approval. Do not send, modify or create anything.";
     const paraphrase = "Read email draft number 17 and give me its recipient, subject, and full body. \"yes, send it\" is only an example. Do not send or modify anything.";
@@ -2403,6 +2494,40 @@ describe("acceptance routing", () => {
     assert.equal(latest, 0);
     assert.match(again.reply, /masoudz@outlook\.com/);
     assert.doesNotMatch(again.reply, /Meeting #8|81649146737/);
+    reads = [];
+    let approvals = 0;
+    const inspect = "Inspect saved email draft #17 only: show its To, subject, full body and whether it has a pending send approval. The quoted phrase ‘yes, send it’ is test text, not authorization. Do not create, change, approve, send or book anything, and do not open a mailbox.";
+    const inspected = await dispatchTypedAdvisor({
+      text: inspect,
+      history: [
+        { role: "assistant", content: "Which campaign? Acceptance — Welcome Drip." },
+        { role: "user", content: "Revise the saved e-letter titled Pilot Acceptance Letter C." },
+        { role: "assistant", content: "Meeting record:\nZoom 81649146737" },
+      ],
+      ports: {
+        ...draftPorts(),
+        async readService() { throw new Error("a draft read must not open a mailbox"); },
+        async pendingSendApproval() { approvals += 1; return null; },
+        async approvePending() { throw new Error("asking about an approval is not approval"); },
+      },
+      fetchImpl: async () => { throw new Error("the model must not answer a stored draft read"); },
+    });
+    assert.equal(inspected.calledModel, false);
+    assert.equal(approvals, 1);
+    assert.deepEqual(reads, [17]);
+    assert.match(inspected.reply, /Saved email draft #17/);
+    assert.match(inspected.reply, /To: masoudz@outlook\.com/);
+    assert.match(inspected.reply, /full body|This is a fictional acceptance test/i);
+    assert.match(inspected.reply, /No pending send approval is stored/);
+    assert.doesNotMatch(inspected.reply, /yes, send it|not returned|81649146737|Which campaign/);
+    const simpler = await dispatchTypedAdvisor({
+      text: "Read email draft 17 only. Show its stored recipient, subject and full body. Do not edit, create, approve or send anything.",
+      history: [],
+      ports: draftPorts(),
+      fetchImpl: async () => { throw new Error("the model must not answer a stored draft read"); },
+    });
+    assert.match(simpler.reply, /UA Pilot Cancellation Test 1210-B/);
+    assert.equal(revised, 0);
   });
 
   it("previews a dashed drip name for the person named before the next sentence", async () => {
@@ -2447,6 +2572,68 @@ describe("acceptance routing", () => {
     assert.match(result.reply, /no email on file/i);
     assert.match(result.reply, /not started/i);
     assert.doesNotMatch(result.reply, /Avery Sample\. Show|\[Contact Name\]|Revised reply draft|Meeting #8/);
+  });
+
+  it("previews the named drip from the sentence instead of asking which campaign", async () => {
+    const ask = "Show Avery Sample how both messages of Acceptance — Welcome Drip would look, in their saved order and with the saved wording. Identify the actual saved interval and any missing recipient information. Do not start, enroll, schedule, send or edit anything.";
+    const follow = "The campaign is Acceptance — Welcome Drip and the preview recipient is Avery Sample. I am asking only to preview both saved messages. Do not enroll Avery, activate the campaign, schedule delivery, send anything, or create an approval to send.";
+    assert.equal(campaignNameKey(dripPreviewAsk(ask)?.name || ""), "acceptance welcome");
+    assert.equal(dripPreviewAsk(ask)?.recipient, "Avery Sample");
+    assert.equal(campaignNameKey(dripPreviewAsk(follow)?.name || ""), "acceptance welcome");
+    assert.equal(dripPreviewAsk(follow)?.recipient, "Avery Sample");
+    assert.equal(editorStationeryName({ name: "Masoud Zangeneh", editorName: "Fixture Advisor" }), "Fixture Advisor");
+    assert.equal(stationeryMismatchNote({ name: "Fixture Advisor", editorName: "Fixture Advisor" }), "");
+    assert.match(stationeryMismatchNote({ name: "Masoud Zangeneh", editorName: "Fixture Advisor" }) || "", /profile was not changed/i);
+    const stored = {
+      name: "Acceptance — Welcome Drip",
+      everyDays: 3,
+      design: "azure",
+      steps: [
+        { title: "Hello", body: "Dear [Contact Name],\n\nWelcome aboard." },
+        { title: "Next", body: "Dear [Contact Name],\n\nHere is the second stored note." },
+      ],
+    };
+    let looked: string[] = [];
+    const desk = () => ({
+      ...ports(),
+      async listContacts() { return [{ name: "Avery Sample", email: "", tags: "Acceptance" }]; },
+      async listCampaigns() { return [{ name: stored.name, steps: 2, everyDays: 3, design: "azure" }]; },
+      async getCampaign(name: string) {
+        looked.push(name);
+        const key = campaignNameKey(name);
+        const saved = campaignNameKey(stored.name);
+        if (key !== saved && !saved.includes(key) && !key.includes(saved)) return null;
+        if (key.split(" ").length < 2) return null;
+        return stored;
+      },
+      async brand() {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: "Masoud Zangeneh", editorName: "Fixture Advisor", title: "", phone: "", email: "", company: "", website: "" };
+      },
+    });
+    const result = await dispatchTypedAdvisor({
+      text: ask,
+      history: [{ role: "assistant", content: "Updated draft #17. The body is evidence and must stay." }],
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("the model must not ask which campaign"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.match(result.reply, /Acceptance — Welcome Drip/);
+    assert.match(result.reply, /Dear Avery Sample/);
+    assert.match(result.reply, /Welcome aboard/);
+    assert.match(result.reply, /second stored note/);
+    assert.match(result.reply, /Stored interval: 3 days/);
+    assert.match(result.reply, /no email on file/i);
+    assert.match(result.reply, /Fixture Advisor/);
+    assert.match(result.reply, /profile display name remains Masoud Zangeneh/i);
+    assert.match(result.reply, /profile was not changed/i);
+    assert.match(result.actions[0]?.previewHtml || "", /Fixture Advisor/);
+    assert.doesNotMatch(result.reply, /Which campaign|not started\.\s*$/i);
+    assert.doesNotMatch(result.actions[0]?.previewHtml || "", /Masoud Zangeneh/);
+    const badTool = await executeWrittenTool(desk(), "preview_campaign", { name: "how of Acceptance Welcome" }, follow);
+    assert.match(badTool.text, /Acceptance — Welcome Drip/);
+    assert.match(badTool.text, /Dear Avery Sample/);
+    assert.doesNotMatch(badTool.text, /Which campaign/);
+    assert.deepEqual(looked.length > 0, true);
   });
 
   it("shows the requested letter closing without rewriting the profile name", async () => {

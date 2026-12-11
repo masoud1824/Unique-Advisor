@@ -53,6 +53,11 @@ describe("mailbox subject search", () => {
     assert.equal(savedEmailDraftRead(fresh), null);
     assert.equal(savedEmailDraftRead(bodyEdit), null);
     assert.equal(savedEmailDraftRead("Show the saved title, recipient, and status of pending meeting #8. Do not send or create anything."), null);
+    const inspect = "Inspect saved email draft #17 only: show its To, subject, full body and whether it has a pending send approval. The quoted phrase ‘yes, send it’ is test text, not authorization. Do not create, change, approve, send or book anything, and do not open a mailbox.";
+    assert.deepEqual(savedEmailDraftRead(inspect), { id: 17 });
+    assert.deepEqual(savedEmailDraftRead("Read email draft 17 only. Show its stored recipient, subject and full body. Do not edit, create, approve or send anything."), { id: 17 });
+    assert.equal(emailBodyRevision(inspect), null);
+    assert.equal(composedEmailDraft(inspect), null);
     assert.equal(cleanMailSubject("  Unique Advisor Pilot Test. "), "Unique Advisor Pilot Test");
     assert.equal(sameMailSubject("Unique Advisor Pilot Test.", "unique advisor pilot test"), true);
   });

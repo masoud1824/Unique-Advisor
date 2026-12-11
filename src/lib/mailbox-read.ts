@@ -48,7 +48,8 @@ export type ComposedEmail = { to: string; subject: string; body: string; keepPre
 /** A new unsent email, with its own recipient, subject, and body. Not an inbox search. */
 export function composedEmailDraft(text: string): ComposedEmail | null {
   const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
-  if (!/\b(?:create|write|compose|prepare)\b/i.test(raw) || !/\b(?:e-?mail|draft)\b/i.test(raw)) return null;
+  const task = raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+  if (!/\b(?:create|write|compose|prepare)\b/i.test(task) || !/\b(?:e-?mail|draft)\b/i.test(task)) return null;
   if (/\b(?:e-?letters?|newsletters?|drip|campaign|greeting\s+cards?)\b/i.test(raw)) return null;
   if (/\b(?:inbox|mailbox|find|search|look\s+for)\b/i.test(raw)) return null;
   const to = raw.match(/\bto\s+([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i)?.[1]?.toLowerCase() || "";
@@ -102,13 +103,23 @@ export function savedEmailDraftRead(text: string): SavedEmailDraftRead | null {
   const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
   if (!raw || composedEmailDraft(raw) || emailBodyRevision(raw) || !emailDraftNotMeeting(raw)) return null;
   const open = withoutQuotedPhrases(raw).replace(/\s+/g, " ").trim();
-  if (!/\b(?:show|read|display|report|tell|give|what)\b/i.test(open)) return null;
+  if (!/\b(?:show|read|display|report|tell|give|what|inspect|check)\b/i.test(open)) return null;
   if (!/\b(?:recipient|subject|body)\b/i.test(open)) return null;
-  const allowed = open.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+  const allowed = open
+    .replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ")
+    .replace(/\b(?:pending\s+)?send\s+approvals?\b/gi, " ")
+    .replace(/\bwhether\b[^.]{0,100}\bapprov\w*/gi, " ")
+    .replace(/\bnot\s+authorization\b/gi, " ");
   if (/\b(?:send|revis\w*|rewrit\w*|edit|change|update|create|modify|approve)\b/i.test(allowed)) return null;
-  const id = Number(open.match(/\b(?:e-?mail\s+draft|draft|e-?mail)\s+(?:#|number\s+|no\.?\s+)?(\d+)\b/i)?.[1] || 0);
+  const id = Number(open.match(/\b(?:e-?mail\s+draft|draft|e-?mail)\s+(?:#|number\s+|no\.?\s+|id\s+)?(\d+)\b/i)?.[1] || 0);
   if (!id) return null;
   return { id };
+}
+
+/** A question about a stored send approval, not a request to approve or send. */
+export function asksPendingSendStatus(text: string) {
+  const open = withoutQuotedPhrases(text);
+  return /\b(?:pending\s+send\s+approval|send\s+approval|whether\b[^.]{0,100}\bapprov)/i.test(open);
 }
 
 /**

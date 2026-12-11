@@ -2,7 +2,7 @@ import { cardLabelKey } from "../advisor-intent.ts";
 import { reportContactBirthdays } from "../birthday-desk.ts";
 import { CARDS, personalize } from "../catalog.ts";
 import { shownWebsite } from "../advisor-website.ts";
-import { assembleWrittenCards } from "./written-desk.ts";
+import { assembleWrittenCards, editorStationeryName, stationeryMismatchNote } from "./written-desk.ts";
 import { getSql } from "../db.ts";
 import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
 import { collapseSavedFormNotes, declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, libraryKey, preferredSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
@@ -85,10 +85,12 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       }
       const preview = previewText({ ...draft, design: issue.design });
       const brand = await this.brand();
+      const signAs = editorStationeryName(brand);
+      const note = stationeryMismatchNote(brand);
       const html = renderNewsletter({
         issue,
         contact: {
-          name: brand.name,
+          name: signAs,
           phone: brand.phone,
           email: brand.email,
           place: brand.company,
@@ -108,7 +110,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       }
       void slug;
       void code;
-      return { id: actionId, letterId, kind: "newsletter-preview", summary: `${issue.title} · ${issue.design} · not for sending`, preview, previewHtml: html };
+      return { id: actionId, letterId, kind: "newsletter-preview", summary: `${issue.title} · ${issue.design} · not for sending`, preview: note ? `${preview}\n\n${note}` : preview, previewHtml: html };
     },
     async listCards() {
       try {
@@ -341,6 +343,12 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const rows = await sql<{ id: number }>`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and status = 'pending' and kind in ('email-draft', 'written-approval') returning id`.catch(() => []);
       return rows.length;
     },
+    async pendingSendApproval() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; summary: string }>`select id, summary from assistant_actions where advisor_id = ${advisorId} and status = 'pending' and kind in ('written-approval', 'email-draft') order by id desc limit 1`.catch(() => []);
+      const row = rows[0];
+      return row ? { id: Number(row.id), summary: String(row.summary || "") } : null;
+    },
     async getLetter() {
       const sql = await getSql();
       const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where advisor_id = ${advisorId} and kind = 'eletter-preview' and status = 'pending' order by id desc limit 1`.catch(() => []);
@@ -509,6 +517,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           photo: string;
           social: string;
           name: string;
+          editor_name: string;
           title: string;
           phone: string;
           email: string;
@@ -518,7 +527,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           site_url: string;
           slug: string;
           practice: string;
-        }>`select coalesce(public_photo, '') as photo, coalesce(public_social, '') as social, coalesce(public_name, advisor_name, '') as name, coalesce(public_title, '') as title, coalesce(public_phone, '') as phone, coalesce(public_card_email, email, '') as email, coalesce(nullif(public_company, ''), practice_name, '') as company, coalesce(public_website, '') as website, coalesce(site_mode, '') as site_mode, coalesce(site_url, '') as site_url, coalesce(slug, '') as slug, coalesce(practice_name, '') as practice from advisors where id = ${advisorId} limit 1`;
+        }>`select coalesce(public_photo, '') as photo, coalesce(public_social, '') as social, coalesce(public_name, advisor_name, '') as name, coalesce(advisor_name, '') as editor_name, coalesce(public_title, '') as title, coalesce(public_phone, '') as phone, coalesce(public_card_email, email, '') as email, coalesce(nullif(public_company, ''), practice_name, '') as company, coalesce(public_website, '') as website, coalesce(site_mode, '') as site_mode, coalesce(site_url, '') as site_url, coalesce(slug, '') as slug, coalesce(practice_name, '') as practice from advisors where id = ${advisorId} limit 1`;
         const row = rows[0];
         const photo = String(row?.photo || "");
         const usable = photo.startsWith("data:image/") || photo.startsWith("/") || photo.startsWith("https://") ? photo : "";
@@ -550,6 +559,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
           flipWebsite,
           flipCard,
           name,
+          editorName: String(row?.editor_name || ""),
           title: String(row?.title || ""),
           phone: String(row?.phone || ""),
           email: String(row?.email || ""),
@@ -565,9 +575,19 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const rows = await sql<{ name: string; steps: string; every_days: number; design: string }>`select name, steps, every_days, design from drip_campaigns where advisor_id = ${advisorId} order by id desc limit 20`.catch(() => []);
       const wanted = campaignNameKey(name);
       if (wanted.length < 2) return null;
-      const row = rows.find((item) => campaignNameKey(String(item.name || "")) === wanted)
-        || rows.find((item) => campaignNameKey(String(item.name || "")).includes(wanted));
-      if (!row) return null;
+      const scored = rows.flatMap((item) => {
+        const key = campaignNameKey(String(item.name || ""));
+        if (key.length < 2) return [];
+        if (key === wanted) return [{ item, score: 3, key }];
+        if (wanted.split(" ").length >= 2 && key.includes(wanted)) return [{ item, score: 2, key }];
+        if (key.split(" ").length >= 2 && wanted.includes(key)) return [{ item, score: 1, key }];
+        return [];
+      }).sort((left, right) => right.score - left.score || right.key.length - left.key.length);
+      const best = scored[0];
+      if (!best) return null;
+      const tied = scored.filter((item) => item.score === best.score);
+      if (new Set(tied.map((item) => item.key)).size > 1) return null;
+      const row = best.item;
       let steps: Array<{ title: string; body: string }> = [];
       try {
         const parsed = JSON.parse(String(row.steps || "[]")) as Array<{ title?: string; body?: string }>;

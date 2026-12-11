@@ -1,7 +1,7 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
-import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, mailReplyRequest, savedEmailDraftRead, type InboxRead } from "../mailbox-read.ts";
+import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, type InboxRead } from "../mailbox-read.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
@@ -26,7 +26,7 @@ import {
 } from "../advisor-intent.ts";
 import { editsDraftWording } from "../delivery-audience.ts";
 import { LETTERS as letterStarters, personalize, CARDS } from "../catalog.ts";
-import { DRIP_INTERVALS, dripLabel } from "../drips.ts";
+import { DRIP_INTERVALS, campaignNameKey, dripLabel } from "../drips.ts";
 import { ELETTER_DESIGNS, eletterDesignName, letterClosingName, letterOnTemplate, plainEletter, renderEletter, stationeryContact, type EletterDesign } from "../eletter.ts";
 import { emptySocial } from "../newsletter.ts";
 import { websiteButtonHtml } from "../advisor-website.ts";
@@ -41,6 +41,8 @@ export type AdvisorBrand = {
   photoOnNewsletter: boolean;
   photoOnLetter: boolean;
   name: string;
+  /** The name the newsletter and e-letter editors print. Not the public profile name. */
+  editorName?: string;
   title: string;
   phone: string;
   email: string;
@@ -105,6 +107,7 @@ export type WrittenPorts = {
   reviseReplyDraft?(next: OpenReplyDraft): Promise<OpenReplyDraft>;
   insertReplyDraft?(next: OpenReplyDraft): Promise<OpenReplyDraft>;
   withdrawSendApprovals?(): Promise<number>;
+  pendingSendApproval?(): Promise<{ id: number; summary: string } | null>;
   birthdayStatus?(when?: "today" | "yesterday"): Promise<string>;
   getLetter?(): Promise<WrittenLetter | null>;
   saveLetter?(letter: WrittenLetter): Promise<WrittenPreview>;
@@ -997,27 +1000,32 @@ function letterSentence(allowed: string) {
   return sentence.slice(0, 500);
 }
 
-function letterBodyReplacement(allowed: string) {
-  const marked = allowed.match(/\b(?:exact(?:ly)?|new|replacement)\s+body\s*:\s*(.+)$/i)?.[1]
-    || allowed.match(/\breplac\w*\s+(?:the\s+|its\s+)?body\b[^:]{0,80}:\s*(.+)$/i)?.[1]
-    || allowed.match(/\b(?:set|replac\w*)\s+(?:the\s+|its\s+)?body\s+(?:of\s+.{0,60}?\s+)?(?:to|with)\s+(?:exactly\s*:?\s*)?(.+)$/i)?.[1]
-    || "";
+function letterBodyReplacement(plain: string) {
+  const marker = plain.match(/\b(?:replac\w*\s+(?:the\s+|its\s+)?body(?:\s+of\s+[^:]{0,80})?\s+(?:to|with)\s+exactly|exact(?:ly)?\s+body|new\s+body|replacement\s+body)\s*:?\s*/i);
+  if (marker && marker.index != null) {
+    const rest = plain.slice(marker.index + marker[0].length).replace(/^["']+/, "");
+    const boundary = rest.search(/\n\s*(?:Keep|Update|Do not|Don't|Leave|Nothing|Show|The email)\b|\s+(?:Keep|Update|Do not|Don't|Leave|Nothing|The email)\b/i);
+    return (boundary >= 0 ? rest.slice(0, boundary) : rest).replace(/["']+$/g, "").trim().slice(0, 4000);
+  }
+  const collapsed = plain.replace(/\s+/g, " ");
+  const marked = collapsed.match(/\b(?:set|replac\w*)\s+(?:the\s+|its\s+)?body\s+(?:of\s+.{0,60}?\s+)?(?:to|with)\s+(?:exactly\s*:?\s*)?(.+)$/i)?.[1] || "";
   return marked.split(/\s+(?:Do not|Don't|Keep|Leave|Show|The email|Nothing)\b/i)[0].replace(/^["']+|["']+$/g, "").trim().slice(0, 4000);
 }
 
 /** A change to one saved e-letter. A new letter, or an explicit copy, is not an in-place edit. */
 export function letterRevisionRequest(text: string): LetterRevision | null {
-  const allowed = textOutsideNegation(plainLetterText(text));
+  const plain = plainLetterText(text);
+  const allowed = textOutsideNegation(plain);
   if (!/\be-?letters?\b/i.test(allowed) || /\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(allowed)) return null;
   if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return null;
   const verbSource = allowed.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
   if (!/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|set)\b/i.test(verbSource)) return null;
   const makeCopy = /\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed);
-  const id = Number(allowed.match(/\b(?:e-?letters?|letters?|copies)\s+(?:#|number\s+|no\.?\s+)(\d+)\b/i)?.[1] || 0) || null;
+  const id = Number(allowed.match(/\b(?:e-?letters?|letters?|copies)\s*(?:#|id\s*|number\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
   const title = (allowed.match(/\be-?letters?,\s+([^,]{2,120}?),\s+keep(?:ing)?\b/i)?.[1]
     || allowed.match(/\b(?:titled|called|named)\s+([^:.\n]{2,120}?)(?=\s+by\s+(?:adding|inserting)\b|\s+(?:and|keep|add|on|before)\b|[:.]|$)/i)?.[1]
     || "").replace(/^(?:the|that|saved|my|existing)\s+/i, "").replace(/[.:]+$/g, "").trim();
-  const replacement = letterBodyReplacement(allowed);
+  const replacement = letterBodyReplacement(plain);
   const sentence = replacement || letterSentence(allowed);
   if (!title && !id) return null;
   if (!sentence && !/\b(?:saved|existing|titled|called|named)\b/i.test(allowed) && !id) return null;
@@ -1031,8 +1039,8 @@ export function asksToReviseSavedLetter(text: string) {
   if (!/\be-?letters?\b/i.test(allowed)) return false;
   if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return false;
   if (/\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed)) return false;
-  const verb = /\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|change)\b/i.test(allowed);
-  const target = /\b(?:saved|existing|titled|called|named)\b/i.test(allowed) || /\b(?:e-?letter|letter)\s+#\d+\b/i.test(allowed);
+  const verb = /\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|change|replac\w*)\b/i.test(allowed);
+  const target = /\b(?:saved|existing|titled|called|named)\b/i.test(allowed) || /\b(?:e-?letters?|letters?)\s*(?:#|id\s*|number\s+|no\.?\s+)?\s*\d+\b/i.test(allowed);
   return verb && target;
 }
 
@@ -1061,21 +1069,49 @@ export function insertBeforeSignature(body: string, sentence: string) {
   return parts.join("\n\n");
 }
 
-const DRIP_NAME_STOP = /^(?:a|an|the|my|this|that|saved|existing|both|messages?|in|on|for|and|show|preview|read|open|display|please|me|our|your|now|just|also|then)$/i;
+const DRIP_NAME_STOP = /^(?:a|an|the|my|this|that|saved|existing|both|messages?|in|on|for|of|how|is|are|was|were|and|show|preview|read|open|display|please|me|our|your|now|just|also|then|named|called|titled|campaign|campaigns|drip|drips)$/i;
+const DRIP_PERSON_STOP = /^(?:Both|The|Each|Every|Saved|Stored|This|That|How|Messages?|Acceptance|Welcome|All|Any|Its|Their|Show|Preview)$/i;
+
+function dripWords(value: string) {
+  return value.trim().split(/\s+/).filter((word) => word && !DRIP_NAME_STOP.test(word.replace(/[.,;:]+$/g, "")));
+}
+
+/** The campaign title in this request, without the trailing drip/campaign word. */
+export function dripCampaignName(text: string) {
+  const folded = String(text || "").replace(/[—–-]+/g, " ");
+  const explicit = folded.match(/\b(?:campaign|drip)\s+is\s+(.+?)(?=\s+(?:drip|campaign)\b|\s+and\b|\s+for\b|[.]|$)/i)?.[1] || "";
+  const ofMessages = folded.match(/\bmessages?\s+of\s+(.+?)\s+(?:drip|campaign)\b/i)?.[1] || "";
+  const before = folded.match(/((?:[A-Z0-9][\p{L}0-9'’]*\s+){1,6})(?:drip|campaign)\b/u)?.[1] || "";
+  const loose = folded.match(/((?:[\p{L}0-9][\p{L}0-9'’]*\s+){1,6})(?:drip|campaign)\b/iu)?.[1] || "";
+  const words = dripWords(explicit || ofMessages || before || loose);
+  return words.slice(-4).join(" ").replace(/[.,;:]+$/g, "").slice(0, 120);
+}
+
+function dripRecipient(text: string) {
+  const take = (value: string) => {
+    const kept: string[] = [];
+    for (const word of value.trim().split(/\s+/)) {
+      const bare = word.replace(/[.,;:]+$/g, "");
+      if (!bare || DRIP_PERSON_STOP.test(bare) || /^(?:and|or|with|to|from|in|on|at|a|an|the)$/i.test(bare)) break;
+      kept.push(bare);
+    }
+    return kept.join(" ");
+  };
+  const found = (pattern: RegExp) => take(text.match(pattern)?.[1] || "");
+  return found(/\b(?:preview\s+)?recipients?\s+(?:is|are)\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/iu)
+    || found(/\bfor\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/iu)
+    || found(/\b(?:show|preview)\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})/iu);
+}
 
 /** A preview of one saved drip. Starting or enrolling it is not this request. */
 export function dripPreviewAsk(text: string): { name: string; recipient: string } | null {
   const allowed = textOutsideNegation(text);
   if (!/\b(?:drips?|campaigns?)\b/i.test(allowed)) return null;
   if (!/\b(?:preview|show|read|open|display)\b/i.test(allowed)) return null;
-  if (/\b(?:start|enroll|launch|run)\b/i.test(allowed)) return null;
-  const folded = allowed.replace(/[—–-]+/g, " ");
-  const tail = folded.match(/((?:[\p{L}0-9][\p{L}0-9'’]*\s+){1,8})(?:drips?|campaigns?)\b/iu)?.[1] || "";
-  const words = tail.trim().split(/\s+/).filter((word) => word && !DRIP_NAME_STOP.test(word.replace(/[.,;:]+$/g, "")));
-  const name = words.slice(-4).join(" ").replace(/[.,;:]+$/g, "").slice(0, 120);
+  if (/\b(?:start|enroll|launch|run|edit|rewrite)\b/i.test(allowed)) return null;
+  const name = dripCampaignName(allowed);
   if (name.length < 2) return null;
-  const recipient = (folded.match(/\bfor\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/u)?.[1] || "").replace(/[.,;:]+$/g, "");
-  return { name, recipient };
+  return { name, recipient: dripRecipient(allowed) };
 }
 
 /** Show the saved link library. A form search that merely mentions it is not this request. */
@@ -1224,6 +1260,7 @@ function letterPreview(letter: WrittenLetter, logoSrc = "", advisor?: AdvisorBra
   const design = (ELETTER_DESIGNS.some((item) => item.id === letter.design) ? letter.design : "plum") as EletterDesign;
   const packed = letterOnTemplate({ template: null, design, title: letter.title || "A letter", body: letter.body, who: letter.recipient });
   const preview = `${eletterDesignName(design)}\nTo: ${letter.recipient}\n\n${plainEletter(packed)}`;
+  const stationery = editorStationeryName(advisor);
   return {
     id: letter.id,
     letterId: letter.id,
@@ -1233,7 +1270,7 @@ function letterPreview(letter: WrittenLetter, logoSrc = "", advisor?: AdvisorBra
     previewHtml: renderEletter({
       letter: { ...packed, social: emptySocial() },
       contact: stationeryContact({
-        name: advisor?.name || "",
+        name: stationery || advisor?.name || "",
         title: advisor?.title || "",
         phone: advisor?.phone || "",
         email: advisor?.email || "",
@@ -1254,6 +1291,19 @@ function signatureNote(body: string, profileName: string) {
     return `The letter text closes with ${closing}. The editor stationery uses that closing. The profile name remains ${profile}. The profile was not changed.`;
   }
   return `The letter text closes with ${closing}. The profile was not changed.`;
+}
+
+/** The name printed by the newsletter and e-letter editors. The public profile name is separate. */
+export function editorStationeryName(brand?: { name?: string; editorName?: string } | null) {
+  return String(brand?.editorName || "").trim() || String(brand?.name || "").trim();
+}
+
+/** Say when the editor sign-off and the profile display name differ. Does not change either. */
+export function stationeryMismatchNote(brand?: { name?: string; editorName?: string } | null) {
+  const editor = String(brand?.editorName || "").trim();
+  const profile = String(brand?.name || "").trim();
+  if (!editor || !profile || editor.toLowerCase() === profile.toLowerCase()) return "";
+  return `The editor stationery signs as ${editor}. The profile display name remains ${profile}. The profile was not changed.`;
 }
 
 function escapePreview(value: string) {
@@ -1629,7 +1679,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.${limit ? ` ${limit}` : ""}\n\n${message}`, preview: stored };
   }
   if (name === "preview_campaign") {
-    const askedName = String(args.name || "").trim().slice(0, 120);
+    const fromText = dripCampaignName(textOutsideNegation(userText));
+    let askedName = String(args.name || "").trim().slice(0, 120) || fromText;
     if (!askedName) return { text: "Which drip campaign? Nothing was started or sent." };
     const given = Array.isArray(args.steps) ? args.steps.flatMap((item) => {
       const row = item && typeof item === "object" ? item as { title?: unknown; body?: unknown } : null;
@@ -1638,7 +1689,26 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
       const body = String(row.body || "").trim().slice(0, 4000);
       return title || body ? [{ title: title || askedName, body }] : [];
     }).slice(0, 8) : [];
-    const saved = ports.getCampaign ? await ports.getCampaign(askedName) : null;
+    let saved = ports.getCampaign ? await ports.getCampaign(askedName) : null;
+    if (!saved?.steps?.length && fromText && campaignNameKey(fromText) !== campaignNameKey(askedName) && ports.getCampaign) {
+      const named = await ports.getCampaign(fromText);
+      if (named?.steps?.length) {
+        saved = named;
+        askedName = fromText;
+      }
+    }
+    if (!saved?.steps?.length && ports.listCampaigns && ports.getCampaign) {
+      const known = await ports.listCampaigns();
+      const textKey = campaignNameKey(userText);
+      const hits = known.filter((item) => {
+        const key = campaignNameKey(item.name);
+        return key.split(" ").filter(Boolean).length >= 2 && textKey.includes(key);
+      });
+      if (hits.length === 1) {
+        const named = await ports.getCampaign(hits[0].name);
+        if (named?.steps?.length) saved = named;
+      }
+    }
     const campaignName = String(saved?.name || askedName).slice(0, 120);
     const steps = saved?.steps?.length ? saved.steps : given;
     if (!steps.length) {
@@ -1652,7 +1722,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const intervalLine = Number.isFinite(storedDays) && storedDays > 0
       ? `Stored interval: ${storedDays} days (${dripLabel(storedDays)}).${storedDays === 7 ? " Every week is also the editor default, so this number does not by itself prove a custom interval was chosen." : ""} Not started.`
       : "No interval is stored. The editor defaults to Every week. Not started.";
-    const who = String(args.recipient || "").trim();
+    const who = String(args.recipient || dripPreviewAsk(userText)?.recipient || "").trim();
     const people = who ? await ports.listContacts(who) : [];
     const matched = who ? matchWrittenContact(people, who) : { ok: true as const, name: "" };
     if (!matched.ok) return { text: matched.error };
@@ -1682,7 +1752,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
       previewHtml: renderEletter({
         letter: { ...packed, social: emptySocial() },
         contact: stationeryContact({
-          name: advisor?.name || "",
+          name: editorStationeryName(advisor),
           title: advisor?.title || "",
           phone: advisor?.phone || "",
           email: advisor?.email || "",
@@ -1693,7 +1763,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
         mode: "preview",
       }),
     };
-    return { text: `Shown on the ${eletterDesignName(design)} template. The campaign was not started. Nothing was sent.\n\n${previewText}`, preview: await publishPreview(ports, preview, { name: campaignName, steps: shownSteps, everyDays: Number.isFinite(storedDays) && storedDays > 0 ? storedDays : 0, design, previewTitle: campaignName, previewBody: packed.body }) };
+    const signNote = stationeryMismatchNote(advisor);
+    return { text: [`Shown on the ${eletterDesignName(design)} template. The campaign was not started. Nothing was sent.`, previewText, signNote].filter(Boolean).join("\n\n"), preview: await publishPreview(ports, preview, { name: campaignName, steps: shownSteps, everyDays: Number.isFinite(storedDays) && storedDays > 0 ? storedDays : 0, design, previewTitle: campaignName, previewBody: packed.body }) };
   }
   if (name === "search_provider_forms") {
     const query = formRequestText(userText, String(args.query || ""));
@@ -2107,14 +2178,33 @@ export async function runWrittenDesk(input: {
         if (latest && Number(latest.id) === draftRead.id) row = latest;
       } catch { row = null; }
     }
-    const reply = row && Number(row.id) > 0
+    const approvalAsked = asksPendingSendStatus(input.text);
+    let approvalLine = "";
+    if (approvalAsked) {
+      if (input.ports.pendingSendApproval) {
+        try {
+          const pending = await input.ports.pendingSendApproval();
+          approvalLine = pending
+            ? `Pending send approval #${pending.id} is stored${pending.summary ? ` (${pending.summary})` : ""}. It was not used. Nothing was approved or sent.`
+            : "No pending send approval is stored. Nothing was approved or sent.";
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : "failed";
+          approvalLine = `Pending send approval could not be read (${detail.slice(0, 120)}). Nothing was approved or sent.`;
+        }
+      } else approvalLine = "No pending send approval is stored. Nothing was approved or sent.";
+    }
+    const lines = row && Number(row.id) > 0
       ? [
         `Saved email draft #${row.id}. The recipient, subject, and body are shown as stored. Nothing was changed, sent, or approved. No meeting was read.`,
         `To: ${row.to}`,
         `Subject: ${row.subject}`,
         "",
         row.body,
-      ].join("\n")
+      ]
+      : [];
+    if (approvalLine && lines.length) lines.push("", approvalLine);
+    const reply = lines.length
+      ? lines.join("\n")
       : `Draft #${draftRead.id} was not found. Nothing was changed, sent, or approved. No meeting was read.`;
     return {
       ok: true,
