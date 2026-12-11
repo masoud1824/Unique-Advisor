@@ -37,6 +37,7 @@ import {
   isJunkResult,
   searchOpenWeb,
   inspectCitedForm,
+  formFactsFromText,
   pickReportedLinks,
   withDropboxSaveAsk,
   formFolderRequest,
@@ -587,6 +588,41 @@ describe("official provider search", () => {
       if (previous === undefined) delete process.env.XAI_API_KEY;
       else process.env.XAI_API_KEY = previous;
     }
+  });
+
+  it("reads spaced PDF glyphs and does not call a failed extraction a missing title", async () => {
+    const facts = formFactsFromText("C h a n g e  o f  B e n e f i c i a r y\nN N 0 2 8 3 E  ( 0 9 / 2 0 2 5 )\nL i f e  p o l i c i e s  e x c e p t  S y n e r g y").join("\n");
+    assert.match(facts, /Form number: NN0283E \(09\/2025\)/);
+    assert.match(facts, /Title: Change of Beneficiary/i);
+    assert.match(facts, /Product scope: Life policies except Synergy/i);
+    const empty = await inspectCitedForm("https://www.manulife.com/content/dam/forms/empty.pdf", (async () => new Response("%PDF-1.4\n1 0 obj << /Length 0 >> stream\nendstream\nendobj\n%%EOF", { status: 200, headers: { "content-type": "application/pdf" } })) as typeof fetch);
+    assert.match(empty, /not read/);
+    assert.match(empty, /not proof it is absent/);
+    assert.doesNotMatch(empty, /not in the file/);
+    const { PDFDocument, StandardFonts } = await import("pdf-lib");
+    const doc = await PDFDocument.create();
+    const page = doc.addPage();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const drawGlyphs = (line: string, y: number) => {
+      let x = 48;
+      for (const glyph of line) {
+        if (glyph === " ") {
+          x += 10;
+          continue;
+        }
+        page.drawText(glyph, { x, y, size: 12, font });
+        x += font.widthOfTextAtSize(glyph, 12) + 0.35;
+      }
+    };
+    drawGlyphs("Change of Beneficiary", 700);
+    drawGlyphs("NN0283E (09/2025)", 676);
+    drawGlyphs("Life policies except Synergy", 652);
+    const bytes = new Uint8Array(await doc.save());
+    const opened = await inspectCitedForm("https://www.manulife.com/content/dam/forms/glyph-beneficiary.pdf", (async () => new Response(bytes, { status: 200, headers: { "content-type": "application/pdf" } })) as typeof fetch);
+    assert.match(opened, /Form number: NN0283E \(09\/2025\)/);
+    assert.match(opened, /Title: Change of Beneficiary/i);
+    assert.match(opened, /Product scope: Life policies except Synergy/i);
+    assert.doesNotMatch(opened, /not in the file|not identified in the extracted text/);
   });
 });
 

@@ -289,6 +289,27 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       }
       return `Approval #${row.id} still matches this draft. Outbound mail is blocked, so it was not sent.`;
     },
+    async recordExactCardApproval(input) {
+      const sql = await getSql();
+      const title = String(input.title || "").trim().slice(0, 120);
+      const recipient = String(input.recipient || "").trim().slice(0, 120);
+      const email = String(input.email || "").trim().toLowerCase().slice(0, 180);
+      const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where advisor_id = ${advisorId} and kind = 'card-approval' and status = 'approved' order by id desc limit 30`.catch(() => []);
+      for (const row of rows) {
+        try {
+          const payload = JSON.parse(String(row.payload || "{}")) as { title?: string; email?: string };
+          if (String(payload.title || "").trim().toLowerCase() === title.toLowerCase() && String(payload.email || "").trim().toLowerCase() === email) {
+            return { id: Number(row.id), already: true };
+          }
+        } catch {
+          continue;
+        }
+      }
+      const summary = `${title} · ${recipient} · exact approval · not sent`.slice(0, 180);
+      const payload = JSON.stringify({ title, recipient, email, exact: true, sent: false });
+      const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'card-approval', ${summary}, ${payload}, 'approved') returning id`.catch(() => []);
+      return { id: Number(inserted[0]?.id || 0), already: false };
+    },
     async saveEmail(subject, body) {
       const saved = await this.reviseReplyDraft({ to: "", subject, body });
       return `Draft email “${saved.subject}” is saved. The mailbox is not required for a draft. Nothing was sent.\n\n${saved.body}`;

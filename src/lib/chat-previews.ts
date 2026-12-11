@@ -40,6 +40,14 @@ export function approveLabel(kind: string) {
   return "Approve";
 }
 
+/** Keep one submitted question on screen. A refresh that already stored the reply is left as it is. */
+export function appendAskedTurn<T extends { role: string; content: string }>(current: T[], content: string, reply: string, at: string): T[] {
+  if (current.some((turn) => turn.role === "assistant" && turn.content === reply)) return current;
+  const last = current.at(-1);
+  const withUser = last?.role === "user" && last.content === content ? current : [...current, { role: "user", content, at } as T];
+  return [...withUser, { role: "assistant", content: reply, at } as T];
+}
+
 /** The tray may offer a row only when it is still sendable and not already attached to a message. */
 export function trayOffers(action: { id?: number; status?: string; kind?: string; canSend?: boolean }, linkedIds: ReadonlySet<number> | number[]) {
   const linked = linkedIds instanceof Set ? linkedIds : new Set(linkedIds);

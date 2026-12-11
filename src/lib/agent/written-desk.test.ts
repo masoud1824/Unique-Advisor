@@ -11,8 +11,8 @@ import { letterClosingName, savedEletterById, stationeryContact } from "../elett
 import { campaignNameKey } from "../drips.ts";
 import { FORM_WEB_ASK, formWebPrompt } from "../form-lookup.ts";
 import { asksForSavedMeetingRecord } from "./meeting-approval.ts";
-import { previewCanSend } from "../chat-previews.ts";
-import { composedEmailDraft, emailBodyRevision, findMessagesBySubject, savedEmailDraftRead } from "../mailbox-read.ts";
+import { previewCanSend, appendAskedTurn } from "../chat-previews.ts";
+import { composedEmailDraft, emailBodyRevision, findMessagesBySubject, mailReplyRequest, savedEmailDraftRead } from "../mailbox-read.ts";
 import {
   calendarListing,
   cardTemplateHtml,
@@ -637,10 +637,92 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.match(later.reply, /That time is noted/);
       assert.match(later.reply, /Nothing was sent/);
       assert.doesNotMatch(later.reply, /\bI sent\b/);
+      const seasonHistory = [{ role: "assistant", content: "Shown on the Season's Greetings card template for Casey Sample.\n\nDear Casey Sample,\n\nWishing you a peaceful season.\n\nSend now?" }];
+      const approvals: Array<{ title: string; recipient: string; email: string }> = [];
+      const seasonPorts = ports(null);
+      seasonPorts.listCards = async () => [{ title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: true }];
+      seasonPorts.listContacts = async () => [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Life Insurance Client" }];
+      seasonPorts.recordExactCardApproval = async (row) => {
+        approvals.push(row);
+        return { id: 44, already: approvals.length > 1 };
+      };
+      const approved = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: seasonPorts, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.equal(approved.calledModel, false);
+      assert.match(approved.reply, /Approved the saved Season's Greetings card for Casey Sample <casey.sample@example.invalid> only/);
+      assert.match(approved.reply, /exact card and that exact recipient/);
+      assert.match(approved.reply, /Nothing was sent/);
+      assert.match(approved.reply, /not retried/);
+      assert.match(approved.reply, /archive row was not used/);
+      assert.equal(approvals.length, 1);
+      const again = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: seasonPorts, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.match(again.reply, /already approved/);
+      assert.match(again.reply, /Nothing was sent/);
+      assert.equal(approvals.length, 2);
+      assert.equal(approvals[1]?.email, "casey.sample@example.invalid");
+      const layered = ports(null);
+      layered.listCards = async () => [
+        { title: "Season's Greetings", message: "Stock line.", image: "/cards/holiday.jpg", saved: false },
+        { title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: true },
+      ];
+      layered.listContacts = async () => [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Life Insurance Client" }];
+      layered.recordExactCardApproval = async () => ({ id: 45, already: false });
+      const preferred = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: layered, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.match(preferred.reply, /Approval #45/);
+      assert.match(preferred.reply, /Nothing was sent/);
+      assert.doesNotMatch(preferred.reply, /not approved to send/);
+      const unsaved = ports(null);
+      unsaved.listCards = async () => [{ title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: false }];
+      unsaved.recordExactCardApproval = async () => { throw new Error("an unsaved card must not be approved"); };
+      const refused = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: unsaved, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.equal(refused.reply, cardSendChoiceReply("yes"));
+      const blockedContact = ports(null);
+      blockedContact.listCards = async () => [{ title: "Season's Greetings", message: "Dear [Contact Name],\n\nWishing you a peaceful season.", image: "/cards/holiday.jpg", saved: true }];
+      blockedContact.listContacts = async () => [{ name: "Casey Sample", email: "casey.sample@example.invalid", tags: "Unsubscribed" }];
+      blockedContact.recordExactCardApproval = async () => { throw new Error("an unsubscribed recipient must not be approved"); };
+      const ineligible = await runWrittenDesk({ text: "Yes", history: seasonHistory, ports: blockedContact, apiKey: "test-key", model: "grok-4.7", fetchImpl: blockedModel });
+      assert.match(ineligible.reply, /not approved to send from this desk/);
+      assert.match(ineligible.reply, /unsubscribed/i);
+      assert.doesNotMatch(ineligible.reply, /Approved the saved/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
     }
+  });
+
+  it("previews a card by title without searching the mailbox", async () => {
+    const fresh = "Preview the existing card titled Birthday Wishes. Show the design, the saved wording, and the recipient email. Do not send or approve anything.";
+    const mixed = "Look at the card called Birthday Wishes. I want the design, the saved wording, and the recipient email. This is inspection only. Do not send it and do not approve it.";
+    assert.equal(mailReplyRequest(fresh), null);
+    assert.equal(mailReplyRequest(mixed), null);
+    assert.equal(cardPreviewAsk(fresh)?.cardTitle, "Birthday Wishes");
+    assert.equal(cardPreviewAsk(mixed)?.cardTitle, "Birthday Wishes");
+    const desk = {
+      ...ports(),
+      async readInboxSubject() { throw new Error("a card preview must not search the mailbox"); },
+    };
+    const expectCard = (result: Awaited<ReturnType<typeof dispatchTypedAdvisor>>) => {
+      assert.equal(result.calledModel, false);
+      assert.equal(result.tools.some((item) => item.name === "read_service"), false);
+      assert.equal(result.actions[0]?.kind, "card-preview");
+      assert.match(result.reply, /Birthday Wishes/);
+      assert.match(result.reply, /Design: Birthday Wishes/);
+      assert.match(result.reply, /Wishing you a good year ahead/);
+      assert.match(result.reply, /Recipient email: none is stored/);
+      assert.match(result.reply, /Nothing was approved/);
+      assert.match(result.reply, /Nothing was sent/);
+      assert.doesNotMatch(result.reply, /inbox|Mailbox search|Send now\?/i);
+    };
+    expectCard(await dispatchTypedAdvisor({
+      text: fresh,
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not answer a card preview"); },
+    }));
+    expectCard(await dispatchTypedAdvisor({
+      text: mixed,
+      history: [{ role: "user", content: "Find the email whose exact subject is Unique Advisor Pilot Test 2." }, { role: "assistant", content: "I searched the inbox for that subject." }],
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not answer a card preview"); },
+    }));
   });
 
   it("answers ordinary typed requests before the keyword rewriter", () => {

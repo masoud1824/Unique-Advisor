@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { assistantPieces, spokenReply } from "./assistant-reply.ts";
+import { appendAskedTurn } from "./chat-previews.ts";
 
 describe("assistant zoom link", () => {
   it("shows a labelled link and does not speak the address", () => {
@@ -25,5 +26,21 @@ describe("assistant zoom link", () => {
     assert.equal("label" in links[0] ? links[0].label : "", links[0] && "href" in links[0] ? links[0].href : "");
     assert.match(pieces.map((piece) => "text" in piece ? piece.text : "").join(""), /Form file:/);
     assert.match(pieces.map((piece) => "text" in piece ? piece.text : "").join(""), /Source page:/);
+  });
+
+  it("does not show one submitted question twice", () => {
+    const asked = appendAskedTurn([{ role: "user", content: "Preview the Birthday Wishes card." }], "Preview the Birthday Wishes card.", "Shown on the Birthday Wishes card template. Nothing was sent.", "2026-12-11T18:00:00.000Z");
+    assert.equal(asked.filter((turn) => turn.role === "user").length, 1);
+    assert.equal(asked.filter((turn) => turn.role === "assistant").length, 1);
+    const stored = appendAskedTurn(
+      [
+        { role: "user", content: "Preview the Birthday Wishes card." },
+        { role: "assistant", content: "Shown on the Birthday Wishes card template. Nothing was sent." },
+      ],
+      "Preview the Birthday Wishes card.",
+      "Shown on the Birthday Wishes card template. Nothing was sent.",
+      "2026-12-11T18:00:01.000Z",
+    );
+    assert.equal(stored.length, 2);
   });
 });

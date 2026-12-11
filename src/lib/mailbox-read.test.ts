@@ -60,6 +60,15 @@ describe("mailbox subject search", () => {
     assert.equal(composedEmailDraft(inspect), null);
     assert.equal(cleanMailSubject("  Unique Advisor Pilot Test. "), "Unique Advisor Pilot Test");
     assert.equal(sameMailSubject("Unique Advisor Pilot Test.", "unique advisor pilot test"), true);
+    assert.equal(mailReplyRequest("Read the email whose exact subject is Unique Advisor Pilot Test 2. Show the sender and body only. Do not draft a reply.")?.subject, "Unique Advisor Pilot Test 2");
+    assert.equal(mailReplyRequest("Find the inbox message whose exact subject is “Quarterly review notes”. Do not send.")?.subject, "Quarterly review notes");
+    const quotedDraft = "Create an unsent email to casey.sample@example.invalid with subject \"Pilot Check 1211\" and exact body \"Hello Casey. This is a test.\" Show its saved draft ID. Do not send.";
+    assert.equal(composedEmailDraft(quotedDraft)?.subject, "Pilot Check 1211");
+    assert.equal(composedEmailDraft(quotedDraft)?.body, "Hello Casey. This is a test.");
+    assert.equal(`${composedEmailDraft(quotedDraft)?.subject} ${composedEmailDraft(quotedDraft)?.body}`.includes("Show its saved draft ID"), false);
+    const cardPreview = "Preview the existing card titled Birthday Wishes. Show the design, the saved wording, and the recipient email. Do not send or approve anything.";
+    assert.equal(mailReplyRequest(cardPreview), null);
+    assert.equal(mailReplyRequest("In E-Cards only, preview the Birthday Wishes card for Quinn Sample. Do not send."), null);
   });
 
   it("asks Graph for the subject and does not send", async () => {

@@ -368,6 +368,50 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
 
 const PDF_LIMIT = 2_000_000;
 
+type PdfTextItem = { str?: string; transform?: number[]; width?: number; hasEOL?: boolean };
+
+function joinPdfItems(items: PdfTextItem[]) {
+  let out = "";
+  let endX = Number.NaN;
+  let lastY = Number.NaN;
+  let lastSize = 10;
+  for (const item of items) {
+    const str = String(item.str || "");
+    if (!str) continue;
+    const x = Number(item.transform?.[4] ?? Number.NaN);
+    const y = Number(item.transform?.[5] ?? Number.NaN);
+    const size = Math.hypot(Number(item.transform?.[0] || 0), Number(item.transform?.[1] || 0)) || Math.abs(Number(item.transform?.[3] || 0)) || lastSize || 10;
+    if (out && !out.endsWith("\n")) {
+      const lineBreak = Number.isFinite(lastY) && Number.isFinite(y) && Math.abs(y - lastY) > Math.max(4, size * 0.6);
+      const gap = Number.isFinite(endX) && Number.isFinite(x) ? x - endX : size;
+      if (lineBreak) out += "\n";
+      else if (gap > size * 0.28) out += "  ";
+      else if (gap > Math.max(0.4, size * 0.04)) out += " ";
+    }
+    out += str;
+    if (item.hasEOL) out += "\n";
+    if (Number.isFinite(x)) endX = x + (Number.isFinite(Number(item.width)) ? Number(item.width) : str.length * size * 0.45);
+    if (Number.isFinite(y)) lastY = y;
+    if (size) lastSize = size;
+  }
+  return out;
+}
+
+/** Join letters that a PDF drew one glyph at a time. Ordinary words are left alone. */
+export function collapseSpacedGlyphs(text: string) {
+  return String(text || "").split("\n").map((line) => {
+    const tokens = line.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length < 4) return line;
+    const singles = tokens.filter((token) => [...token].length === 1).length;
+    if (singles / tokens.length < 0.6) return line;
+    return line.split(/ {2,}|\t+/).map((word) => word.trim().split(/ +/).join("")).join(" ").replace(/[ \t]{2,}/g, " ").trim();
+  }).join("\n");
+}
+
+function preparedFormText(text: string) {
+  return collapseSpacedGlyphs(String(text || "").replace(/\u00ad/g, "")).replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+}
+
 async function documentText(bytes: Uint8Array) {
   const latin = new TextDecoder("latin1").decode(bytes.slice(0, Math.min(bytes.length, 250_000)));
   const structured = /\/Filter\b|\bstream\b/.test(latin);
@@ -383,10 +427,10 @@ async function documentText(bytes: Uint8Array) {
     for (let index = 1; index <= count; index += 1) {
       const page = await doc.getPage(index);
       const content = await page.getTextContent();
-      pages.push(content.items.map((item) => ("str" in item ? String(item.str) : "")).join(" "));
+      pages.push(joinPdfItems(content.items as PdfTextItem[]));
     }
     await doc.destroy();
-    return pages.join("\n").replace(/\s+/g, " ").trim().slice(0, 16000);
+    return preparedFormText(pages.join("\n")).replace(/\s+/g, " ").trim().slice(0, 16000);
   } catch {
     return "";
   }
@@ -1386,12 +1430,13 @@ function needsProductScope(query: string) {
 }
 
 function scopeStatements(text: string) {
-  const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const sample = preparedFormText(text).replace(/https?:\/\/\S+/gi, " ");
   const patterns = [
     /life policies except synergy/i,
     /except synergy/i,
-    /individual life(?: insurance)?/i,
-    /life policies/i,
+    /individual life(?: insurance)?(?: polic(?:y|ies))?/i,
+    /life insurance polic(?:y|ies)/i,
+    /life polic(?:y|ies)/i,
     /\bretail\b/i,
   ];
   const found: string[] = [];
@@ -1422,21 +1467,22 @@ function otherProduct(text: string) {
 }
 
 function formNumberFromText(text: string) {
-  const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
-  const dated = sample.match(/\b([A-Z]{2,5}\d{3,6}[A-Z]?)(?:\s*\((\d{2}\/\d{4})\))/i);
-  if (dated && !/^PDF/i.test(dated[1])) return `${dated[1].toUpperCase()} (${dated[2]})`;
+  const sample = preparedFormText(text).replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const dated = sample.match(/\b([A-Z]{2,5}\d{3,6}[A-Z]?)\b\s*[-–]?\s*\(?(\d{2}\s*\/\s*\d{4})\)?/i);
+  if (dated && !/^PDF/i.test(dated[1])) return `${dated[1].toUpperCase()} (${dated[2].replace(/\s+/g, "")})`;
   const match = sample.match(/\b([A-Z]{2,5}\d{3,6}[A-Z]?)\b/);
   if (!match || /^PDF/i.test(match[1])) return "";
   return match[1].toUpperCase();
 }
 
 function titleFromText(text: string) {
-  const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const sample = preparedFormText(text).replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
   const designation = sample.match(/\b([A-Za-z][A-Za-z/&,-]{1,40}(?:\s+[A-Za-z][A-Za-z/&,-]{1,40}){1,12}\s+Designation)\b/);
   if (designation && designation[1].length <= 120) return designation[1].replace(/\s+/g, " ").trim();
   const patterns = [
-    /change of beneficiary(?: designation)?/i,
-    /beneficiary designation/i,
+    /change of beneficiar(?:y|ies)(?: designation)?/i,
+    /beneficiar(?:y|ies) change(?: request)?(?: form)?/i,
+    /beneficiar(?:y|ies) designation/i,
     /transfer of ownership/i,
     /change of (?:policy )?ownership/i,
   ];
@@ -1466,6 +1512,16 @@ function productLines(text: string) {
   ].filter(Boolean);
 }
 
+export function formFactsFromText(text: string) {
+  return productLines(text);
+}
+
+function factGap(label: string, text: string) {
+  const readable = preparedFormText(text).replace(/\s+/g, " ").trim();
+  if (readable.length < 40) return `${label}: not read. The PDF text was not extracted, so this is not proof it is absent.`;
+  return `${label}: not identified in the extracted text.`;
+}
+
 /** Open the cited file again and report only what the bytes contain. */
 export async function inspectCitedForm(href: string, fetchImpl: typeof fetch = fetch) {
   const read = await readApprovedPdfBytes(href, fetchImpl);
@@ -1480,6 +1536,13 @@ export async function inspectCitedForm(href: string, fetchImpl: typeof fetch = f
     ].filter(Boolean).join("\n");
   }
   const lines = productLines(read.text);
+  const readable = preparedFormText(read.text).replace(/\s+/g, " ").trim();
+  const gaps = [
+    lines.some((line) => line.startsWith("Form number:")) ? "" : factGap("Form number", read.text),
+    lines.some((line) => line.startsWith("Title:")) ? "" : factGap("Title", read.text),
+    lines.some((line) => line.startsWith("Product scope:")) ? "" : factGap("Product scope", read.text),
+  ].filter(Boolean);
+  const excerpt = gaps.length && readable.length >= 40 ? `Extracted text excerpt: ${readable.slice(0, 500)}` : "";
   return [
     "The cited file was opened.",
     `URL: ${read.finalUrl}`,
@@ -1487,9 +1550,8 @@ export async function inspectCitedForm(href: string, fetchImpl: typeof fetch = f
     `Content-Type: ${read.contentType || "application/pdf"}`,
     "The file begins as a PDF.",
     ...lines,
-    lines.some((line) => line.startsWith("Form number:")) ? "" : "Form number: not in the file.",
-    lines.some((line) => line.startsWith("Title:")) ? "" : "Title: not in the file.",
-    lines.some((line) => line.startsWith("Product scope:")) ? "" : "Product scope: not in the file.",
+    ...gaps,
+    excerpt,
     "Nothing was saved or sent.",
   ].filter(Boolean).join("\n");
 }
@@ -1546,18 +1608,23 @@ function scopeAcceptsFile(query: string, href: string, title: string, text: stri
 function openedWithoutScopeNote(query: string, file: { href: string; status: number; contentType: string; text: string; title: string }) {
   const portal = portalOrGroupFile(file.href, file.title) || /\badvisor portal\b/i.test(file.text);
   const conflict = otherProduct(file.text);
+  const readable = preparedFormText(file.text).replace(/\s+/g, " ").trim();
+  const scopeNote = readable.length < 40
+    ? "The PDF text was not extracted, so the product scope was not read. That is not proof it is absent."
+    : "The product scope was not in the file.";
   const reason = conflict
     ? `This file's own text is for ${conflict}. It was not called the individual life form.`
     : portal
       ? "This is an advisor-portal or group file. The opened text does not state an individual life-policy scope."
       : "The opened text does not state the product scope, so it was not called the match.";
   return [
-    `Provenance: public web search just now for “${query}”. A file opened, but it was not marked as the match.${conflict ? "" : " The product scope was not in the file."}`,
+    `Provenance: public web search just now for “${query}”. A file opened, but it was not marked as the match.${conflict ? "" : ` ${scopeNote}`}`,
     `Opened file: ${file.href}`,
     `HTTP status: ${file.status}`,
     `Content-Type: ${file.contentType || "application/pdf"}`,
     ...productLines(file.text),
     reason,
+    readable.length >= 40 && !conflict ? `Extracted text excerpt: ${readable.slice(0, 500)}` : "",
     "The file was not saved.",
     "Nothing was invented. Nothing was sent or uploaded.",
   ].filter(Boolean).join("\n");

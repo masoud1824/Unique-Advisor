@@ -9,7 +9,7 @@ import { refersToAppointment } from "@/lib/calendar-span";
 import { decideTranscript, micFailureMessage, microphoneTestReport, publicTranscriptionError, soundsLikeNoise, transcriptEchoesPrompt, transcriptionPrompt } from "@/lib/transcript-guard";
 import { emptyTurn, pushRecognition, readVoiceAutoSend, shouldAutoSend, turnText, voiceDebugEnabled, type TurnState } from "@/lib/voice-turn";
 import { appendVoiceLog } from "@/lib/voice-log.functions";
-import { previewCanSend, previewTitle, trayOffers } from "@/lib/chat-previews";
+import { appendAskedTurn, previewCanSend, previewTitle, trayOffers } from "@/lib/chat-previews";
 import { deskBuildLabel, loadedDeskCommit } from "@/lib/desk-build";
 import { chatHistoryStillCurrent } from "@/lib/isolated-test-desk";
 import { readDeskBuild } from "@/lib/desk-build.functions";
@@ -1887,7 +1887,8 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
         speakTyped(reply);
         await refresh(id);
         if (mine !== generation.current) return;
-        setTurns((current) => current.some((turn) => turn.role === "assistant" && turn.content === reply) ? current : [...current, { role: "user" as const, content, at: new Date().toISOString() }, { role: "assistant" as const, content: reply, at: new Date().toISOString() }]);
+        const at = new Date().toISOString();
+        setTurns((current) => appendAskedTurn(current, content, reply, at));
         const userCancels = /^(?:please\s+)?(?:cancel|stop)\b/i.test(content)
           || (/لغو|کنسل/.test(content) && /ارسال نکن|نفرست/.test(content));
         const routed = prepareDeskCommand(content);

@@ -133,6 +133,7 @@ export type WrittenPorts = {
   brand?(): Promise<AdvisorBrand>;
   getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
   recordPreview?(preview: WrittenPreview, payload: Record<string, unknown>): Promise<number>;
+  recordExactCardApproval?(input: { title: string; recipient: string; email: string }): Promise<{ id: number; already: boolean }>;
   meetingDesk?: MeetingDesk;
 };
 
@@ -659,6 +660,58 @@ export function cardSendChoiceReply(choice: "yes" | "no" | "schedule", piece: "c
   return `That ${piece} is not approved to send from this desk. Nothing was sent.`;
 }
 
+function seasonalCardTitle(title: string) {
+  return /\b(?:season'?s?|seasons|seasonal)\s+greetings?\b/i.test(title);
+}
+
+export function shownCardTemplates(lastAssistant: string) {
+  const found: Array<{ title: string; recipient: string }> = [];
+  for (const match of String(lastAssistant || "").matchAll(/Shown on the (.+?) card template for ([^\n.]{2,80})/gi)) {
+    const title = match[1].trim();
+    const recipient = match[2].trim();
+    if (!title || !recipient || /no recipient/i.test(recipient)) continue;
+    if (found.some((item) => item.title.toLowerCase() === title.toLowerCase() && item.recipient.toLowerCase() === recipient.toLowerCase())) continue;
+    found.push({ title, recipient });
+  }
+  return found;
+}
+
+/** A bare yes after one saved seasonal card was shown for one recipient. Anything else stays on the refusal. */
+export async function approveShownSeasonalCard(input: {
+  text: string;
+  history?: Array<{ role?: string; content?: string }>;
+  ports: WrittenPorts;
+}): Promise<string> {
+  const last = [...(input.history || [])].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  if (cardSendChoice(input.text, last) !== "yes") return "";
+  const shown = shownCardTemplates(last).filter((item) => seasonalCardTitle(item.title));
+  if (shown.length !== 1) return "";
+  const pair = shown[0];
+  let cards: Array<{ title: string; saved?: boolean }> = [];
+  try { cards = await input.ports.listCards(); } catch { cards = []; }
+  const titled = cards.filter((item) => item.title.trim().toLowerCase() === pair.title.trim().toLowerCase());
+  const card = titled.find((item) => item.saved) || titled[0];
+  if (!card?.saved) return "";
+  let people: Array<{ name: string; email: string; tags: string }> = [];
+  try { people = await input.ports.listContacts(pair.recipient); } catch { people = []; }
+  const person = matchWrittenContact(people, pair.recipient);
+  if (!person.ok) return `That card is not approved to send from this desk. ${person.error}`;
+  const row = people.find((item) => item.name === person.name);
+  const blocked = recipientLimit(row);
+  if (blocked) return `That card is not approved to send from this desk. ${blocked}`;
+  const email = String(row?.email || "").trim();
+  if (!input.ports.recordExactCardApproval) return "That card is not approved to send from this desk. Nothing was sent.";
+  let record: { id: number; already: boolean };
+  try {
+    record = await input.ports.recordExactCardApproval({ title: card.title, recipient: person.name, email });
+  } catch {
+    return "That card is not approved to send from this desk. The approval was not recorded. Nothing was sent.";
+  }
+  if (!record?.id) return "That card is not approved to send from this desk. The approval was not recorded. Nothing was sent.";
+  const again = record.already ? " It was already approved. It was not approved again." : "";
+  return `Approved the saved ${card.title} card for ${person.name} <${email}> only. Approval #${record.id}.${again} This approval is that exact card and that exact recipient. Nothing was sent. It was not retried. An older archive row was not used.`;
+}
+
 /** Answers the send question before the model can claim the card or newsletter went out. */
 export function writtenCardSendReply(text: string, history: Array<{ role?: string; content?: string }> = []) {
   const last = [...history].reverse().find((turn) => turn.role === "assistant")?.content || "";
@@ -886,7 +939,9 @@ export function cardPreviewAsk(text: string): { cardTitle: string; recipient: st
     const cardTitle = shownTo[2].replace(/[.,;:]+$/g, "").trim();
     if (recipient && cardTitle && recipient.toLowerCase() !== cardTitle.toLowerCase()) return { cardTitle, recipient };
   }
-  const titled = allowed.match(/([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})\s+cards?\b/u)?.[1]?.trim() || "";
+  const titledFromCard = allowed.match(/([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})\s+cards?\b/u)?.[1]?.trim() || "";
+  const labeledTitle = allowed.match(/\b(?:titled|called|named|title(?:\s+is)?)\s+[“"']?([A-Z0-9][\p{L}\p{N}'’&/-]*(?:\s+[A-Z0-9][\p{L}\p{N}'’&/-]*){0,5})/u)?.[1]?.replace(/\s+cards?$/i, "").replace(/[.,;:]+$/g, "").trim() || "";
+  const titled = titledFromCard.length >= 2 ? titledFromCard : labeledTitle;
   if (titled.length < 2) return null;
   const lead = /^(?:Preview|Show|Open|Read|Display|Look|Tell|Please|Give|Report|Check|Confirm|Include|Select|Using|From)\s+/;
   const names = [...allowed.matchAll(/\b([A-Z][\p{L}'’-]+\s+[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+)?)\b/gu)].map((match) => {
@@ -895,7 +950,8 @@ export function cardPreviewAsk(text: string): { cardTitle: string; recipient: st
     return name.replace(/[.,;:]+$/g, "").trim();
   });
   const recipient = names.find((name) => name.split(/\s+/).length >= 2 && name.toLowerCase() !== titled.toLowerCase() && !titled.toLowerCase().startsWith(name.toLowerCase())) || "";
-  if (!recipient) return null;
+  const wantsStoredFacts = /\b(?:design|wording|stationery)\b/i.test(allowed) || /\brecipient\s+e-?mail\b/i.test(allowed);
+  if (!recipient && !wantsStoredFacts) return null;
   return { cardTitle: titled, recipient };
 }
 
@@ -1914,7 +1970,12 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const stored = await publishPreview(ports, preview, { title: picked.title, message, image: card.image || "", recipient: person.name });
     const savedNote = name === "save_card_message" ? "The added wording is saved on" : "Shown on";
     const signNote = stationeryMismatchNote(advisor);
-    return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.${limit ? ` ${limit}` : ""}\n\n${message}${signNote ? `\n\n${signNote}` : ""}`, preview: stored };
+    const contact = person.name ? people.find((item) => item.name === person.name) : undefined;
+    const askedFacts = /\b(?:design|wording|stationery|e-?mail)\b/i.test(userText);
+    const facts = askedFacts
+      ? `\n\nDesign: ${picked.title}${card.image ? ` · ${card.image}` : ""}\nRecipient email: ${String(contact?.email || "").trim() || "none is stored for this preview"}\nNothing was approved.`
+      : "";
+    return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.${limit ? ` ${limit}` : ""}\n\n${message}${facts}${signNote ? `\n\n${signNote}` : ""}`, preview: stored };
   }
   if (name === "preview_campaign") {
     const fromText = dripCampaignName(textOutsideNegation(userText));
@@ -2279,6 +2340,15 @@ function shownReply(message: string, previews: WrittenPreview[] = []) {
     const marker = body.slice(0, Math.min(48, body.length));
     if (body && marker && !reply.includes(marker)) reply = [reply, body].filter(Boolean).join("\n\n");
     if (preview.letterId && !new RegExp(`saved copy #${preview.letterId}\\b`, "i").test(reply)) reply = `${reply}\n\nSaved copy #${preview.letterId}`;
+    if (preview.kind === "card-preview") {
+      const parts = String(preview.summary || "").split("·").map((part) => part.trim());
+      const title = parts[0] || "";
+      const who = parts[1] || "";
+      if (title && who && !/no recipient/i.test(who)) {
+        const anchor = `Shown on the ${title} card template for ${who}.`;
+        if (!reply.includes(anchor)) reply = [reply, anchor].filter(Boolean).join("\n\n");
+      }
+    }
   }
   if (!/nothing was sent/i.test(reply)) reply = `${reply}\n\nNothing was sent.`;
   return reply;
@@ -2830,6 +2900,23 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
+  const cardAsk = cardPreviewAsk(input.text);
+  if (cardAsk) {
+    const done = await executeWrittenTool(input.ports, "preview_card", { cardTitle: cardAsk.cardTitle, recipient: cardAsk.recipient }, input.text);
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: done.text,
+      actions: done.preview ? [done.preview] : [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "preview_card", arguments: { cardTitle: cardAsk.cardTitle, recipient: cardAsk.recipient }, result: done.text }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const mailAsk = mailReplyRequest(input.text);
   const subjectAsk = savedDraftBySubject(input.text);
   if (subjectAsk) {
@@ -2878,6 +2965,22 @@ export async function runWrittenDesk(input: {
     }
     prefetchedDropbox = text;
   }
+  const heldSeasonal = await approveShownSeasonalCard(input);
+  if (heldSeasonal) {
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: heldSeasonal,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "record_card_approval", arguments: {}, result: clip(heldSeasonal, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const held = writtenCardSendReply(input.text, input.history || []);
   if (held) {
     return {
@@ -2907,23 +3010,6 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [],
-      inputTokens: null,
-      outputTokens: null,
-    };
-  }
-  const cardAsk = cardPreviewAsk(input.text);
-  if (cardAsk) {
-    const done = await executeWrittenTool(input.ports, "preview_card", { cardTitle: cardAsk.cardTitle, recipient: cardAsk.recipient }, input.text);
-    return {
-      ok: true,
-      keywordFallback: false,
-      reply: done.text,
-      actions: done.preview ? [done.preview] : [],
-      calledModel: false,
-      requestedModel,
-      returnedModel: "",
-      requestId: "",
-      tools: [{ name: "preview_card", arguments: { cardTitle: cardAsk.cardTitle, recipient: cardAsk.recipient }, result: done.text }],
       inputTokens: null,
       outputTokens: null,
     };

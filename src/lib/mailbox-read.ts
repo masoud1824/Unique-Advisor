@@ -37,10 +37,18 @@ export function cleanMailSubject(value: string) {
 }
 
 function labeledSubject(text: string) {
-  const quoted = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)\s+["'`]([^"'`]{2,180})["'`]/i);
+  const quoted = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)(?:\s+(?:is|was|reads))?\s+["'`]([^"'`]{2,180})["'`]/i);
   if (quoted) return cleanMailSubject(quoted[1]);
-  const bare = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)\s+([^"'`?.!]{2,160})/i);
+  const bare = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)(?:\s+(?:is|was|reads))?\s+([^"'`?.!]{2,160})/i);
   return bare ? cleanMailSubject(bare[1]) : "";
+}
+
+function quotedField(text: string, label: RegExp) {
+  const match = text.match(label);
+  if (!match || match.index == null) return "";
+  const rest = text.slice(match.index + match[0].length).trim();
+  const quoted = rest.match(/^["']([^"']{1,1800})["']/);
+  return quoted ? quoted[1].trim() : "";
 }
 
 export type ComposedEmail = { to: string; subject: string; body: string; keepPrevious: boolean };
@@ -53,8 +61,15 @@ export function composedEmailDraft(text: string): ComposedEmail | null {
   if (/\b(?:e-?letters?|newsletters?|drip|campaign|greeting\s+cards?)\b/i.test(raw)) return null;
   if (/\b(?:inbox|mailbox|find|search|look\s+for)\b/i.test(raw)) return null;
   const to = raw.match(/\bto\s+([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i)?.[1]?.toLowerCase() || "";
-  const subject = cleanMailSubject(raw.match(/\bsubject\s*:?\s+(.+?)(?=\s+(?:exact\s+)?body\s*:|\s+show\s+the\b|\s+do\s+not\b|$)/i)?.[1] || "");
-  const body = String(raw.match(/\b(?:exact\s+)?body\s*:\s+(.+?)(?=\s+show\s+the\b|\s+do\s+not\b|$)/i)?.[1] || "").trim();
+  const subject = cleanMailSubject(
+    quotedField(raw, /\bsubject\b\s*:?\s+/i)
+    || raw.match(/\bsubject\b\s*:?\s+(.+?)(?=\s+(?:and\s+)?(?:exact\s+)?body\b|\s+show\s+(?:the|its|me|that)\b|\s+do\s+not\b|$)/i)?.[1]
+    || "",
+  );
+  const body = (
+    quotedField(raw, /\b(?:exact\s+)?body\b\s*:?\s+/i)
+    || String(raw.match(/\b(?:exact\s+)?body\b\s*:?\s+(.+?)(?=\s+show\s+(?:the|its|me|that)\b|\s+do\s+not\b|$)/i)?.[1] || "")
+  ).replace(/^["']+|["']+$/g, "").trim();
   if (!to || subject.length < 2 || body.length < 2) return null;
   return { to, subject, body, keepPrevious: /\b(?:do not|don't|never)\b[^.]{0,80}\breplace\b/i.test(raw) };
 }
@@ -188,6 +203,7 @@ export function mailReplyRequest(text: string): MailReplyAsk | null {
   if (/\b(?:saved|unsent)\s+(?:e-?mail\s+)?draft\b/i.test(raw) && !/\b(?:inbox|mailbox)\b/i.test(raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " "))) return null;
   if (!/\b(?:inbox|mailbox)\b/i.test(raw) && /\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(raw)) return null;
   const task = raw.replace(/\b(?:do not|don't|never|without)\b[^.]{0,120}/gi, " ");
+  if (/\bcards?\b/i.test(raw) && /\b(?:preview|show|open|read|display|design|wording|stationery)\b/i.test(raw) && !/\b(?:inbox|mailbox)\b/i.test(task)) return null;
   const looksUp = /\b(?:find|search|look\s+for|open|read|show|check|get|pull|fetch|summarize|summarise)\b/i.test(task)
     || /\bdraft\b[^.]{0,40}\breply\b/i.test(task);
   if (!looksUp) return null;
