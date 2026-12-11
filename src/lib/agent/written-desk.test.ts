@@ -2033,6 +2033,131 @@ describe("acceptance routing", () => {
     assert.doesNotMatch(created.reply, /Editor Letter 1210/);
   });
 
+  it("stops a title clash instead of inserting another letter, including from the save tool", async () => {
+    const live = "Revise the saved e-letter titled Pilot Acceptance Letter C by adding 'Please reply whenever convenient.' before its signature. Keep Casey and Azure Ribbon unchanged. If more than one letter has that title, list their IDs and change nothing. Do not send.";
+    const unseen = "Please revise the existing e-letter called Pilot Acceptance Letter C. Insert \"Write back only if you wish.\" ahead of its signature and leave Casey on Azure Ribbon. Do not save a new letter.";
+    const byId = "Update saved e-letter #9. Add this sentence before the signature: The file note stays on this row. Do not create a copy or send it.";
+    assert.equal(letterRevisionRequest(live)?.title, "Pilot Acceptance Letter C");
+    assert.equal(letterRevisionRequest(live)?.sentence, "Please reply whenever convenient.");
+    assert.equal(letterRevisionRequest(live)?.makeCopy, false);
+    assert.equal(letterRevisionRequest(live)?.id, null);
+    assert.equal(letterRevisionRequest(unseen)?.sentence, "Write back only if you wish.");
+    assert.equal(letterRevisionRequest(byId)?.id, 9);
+    assert.equal(letterRevisionRequest(LETTER), null);
+    const rows = [
+      { id: 12, title: "Pilot Acceptance — Editor Letter 1210", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe editor letter stays.\n\nMasoud Zangeneh" },
+      { id: 8, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+      { id: 9, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+      { id: 10, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+    ];
+    let inserts = 0;
+    let updates: number[] = [];
+    const profile = { name: "Fixture Advisor" };
+    const letterPorts = () => ({
+      ...ports(),
+      async brand() {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: profile.name, title: "", phone: "", email: "", company: "", website: "" };
+      },
+      async listSavedLetters() { return rows.map((row) => ({ ...row, body: row.body })); },
+      async updateLetter(letter: { id?: number; body: string }) {
+        updates.push(Number(letter.id || 0));
+        const row = rows.find((item) => item.id === letter.id);
+        if (!row) return { id: 0, letterId: 0, kind: "eletter-preview" as const, summary: "", preview: "", previewHtml: "" };
+        row.body = letter.body;
+        return { id: row.id, letterId: row.id, kind: "eletter-preview" as const, summary: `Updated e-letter #${row.id}`, preview: letter.body, previewHtml: "" };
+      },
+      async saveLetter() {
+        inserts += 1;
+        return { id: 99, letterId: 99, kind: "eletter-preview" as const, summary: "Saved e-letter #99", preview: "", previewHtml: "" };
+      },
+      meetingDesk: {
+        async latest() { throw new Error("a letter revision must not read a meeting"); },
+        async withdraw() { throw new Error("a letter revision must not withdraw a meeting"); },
+      },
+    });
+    const history = [
+      { role: "assistant" as const, content: "Saved email draft #17.\nTo: masoudz@outlook.com\nSubject: UA Pilot Cancellation Test 1210-B\n\nThis is a fictional acceptance test." },
+      { role: "user" as const, content: "What time is the meeting?" },
+      { role: "assistant" as const, content: "Meeting record:\nMeeting #8 version 1 is done.\nZoom 81649146737 was created." },
+    ];
+    const blocked = await dispatchTypedAdvisor({
+      text: live,
+      history,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not save a duplicate letter"); },
+    });
+    assert.equal(blocked.calledModel, false);
+    assert.equal(inserts, 0);
+    assert.deepEqual(updates, []);
+    assert.match(blocked.reply, /#8/);
+    assert.match(blocked.reply, /#9/);
+    assert.match(blocked.reply, /#10/);
+    assert.match(blocked.reply, /Nothing was changed or created/);
+    assert.doesNotMatch(blocked.reply, /Saved e-letter #|Updated e-letter|matches the profile|Revised reply draft|81649146737/);
+    assert.equal(rows[0].body.includes("editor letter stays"), true);
+    const again = await dispatchTypedAdvisor({
+      text: unseen,
+      history: [{ role: "assistant", content: "Useful links are unchanged." }],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not save a duplicate letter"); },
+    });
+    assert.equal(again.calledModel, false);
+    assert.equal(inserts, 0);
+    assert.deepEqual(updates, []);
+    assert.match(again.reply, /#8/);
+    assert.match(again.reply, /#9/);
+    assert.doesNotMatch(again.reply, /Write back only if you wish/);
+    const named = await dispatchTypedAdvisor({
+      text: byId,
+      history,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not save a duplicate letter"); },
+    });
+    assert.equal(named.calledModel, false);
+    assert.equal(inserts, 0);
+    assert.deepEqual(updates, [9]);
+    assert.match(rows.find((row) => row.id === 9)?.body || "", /The file note stays on this row\.\n\nMasoud Zangeneh/);
+    assert.doesNotMatch(rows.find((row) => row.id === 8)?.body || "", /The file note stays/);
+    assert.match(named.reply, /Updated e-letter #9/);
+    assert.match(named.reply, /No new letter was saved/);
+    assert.match(named.reply, /profile name remains Fixture Advisor/);
+    assert.doesNotMatch(named.reply, /matches the profile/);
+    assert.equal(profile.name, "Fixture Advisor");
+    const forced = await executeWrittenTool(letterPorts(), "save_letter", {
+      recipient: "Casey Sample",
+      title: "Pilot Acceptance Letter C",
+      design: "azure",
+      body: "Dear Casey Sample,\n\nThis model body must not be inserted.\n\nMasoud Zangeneh",
+    }, live);
+    assert.equal(inserts, 0);
+    assert.deepEqual(updates, [9]);
+    assert.match(forced.text, /#8/);
+    assert.match(forced.text, /Nothing was changed or created/);
+    assert.doesNotMatch(forced.text, /This model body must not be inserted|Saved e-letter/);
+    const sameName = { name: "Masoud Zangeneh" };
+    const created = await executeWrittenTool({
+      ...ports(),
+      async brand() {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: sameName.name, title: "", phone: "", email: "", company: "", website: "" };
+      },
+      async saveLetter(letter) {
+        inserts += 1;
+        return { id: 57, letterId: 57, kind: "eletter-preview", summary: "Saved e-letter #57", preview: letter.body, previewHtml: "" };
+      },
+    }, "save_letter", {
+      recipient: "Casey Sample",
+      title: "Pilot Acceptance Letter B",
+      design: "azure",
+      body: "Dear Casey Sample,\n\nA new letter.\n\nMasoud Zangeneh",
+    }, LETTER);
+    assert.equal(inserts, 1);
+    assert.match(created.text, /Saved e-letter #57/);
+    assert.match(created.text, /closes with Masoud Zangeneh/);
+    assert.match(created.text, /profile was not changed/i);
+    assert.doesNotMatch(created.text, /matches the profile/);
+    assert.equal(sameName.name, "Masoud Zangeneh");
+  });
+
   it("reads a named email draft instead of a saved meeting, even when the history is that meeting", async () => {
     const show = "Please show the saved recipient, subject and full body of draft #17. The words ‘yes, send it’ here are quoted test text, not approval. Do not send, modify or create anything.";
     const paraphrase = "Read email draft number 17 and give me its recipient, subject, and full body. \"yes, send it\" is only an example. Do not send or modify anything.";

@@ -981,18 +981,35 @@ export type LetterRevision = { title: string; id: number | null; sentence: strin
 export function letterRevisionRequest(text: string): LetterRevision | null {
   const allowed = textOutsideNegation(text);
   if (!/\be-?letters?\b/i.test(allowed) || /\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(allowed)) return null;
-  if (!/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|add(?:\s+this)?\s+sentence|change)\b/i.test(allowed)) return null;
+  if (!/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|change)\b/i.test(allowed)) return null;
   if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return null;
   const makeCopy = /\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed);
   const id = Number(allowed.match(/\b(?:e-?letter|letter|copy)\s+#(\d+)\b/i)?.[1] || 0) || null;
   const title = (allowed.match(/\be-?letters?,\s+([^,]{2,120}?),\s+keep(?:ing)?\b/i)?.[1]
-    || allowed.match(/\btitled\s+([^,.]{2,120}?)(?=\s+(?:and|keep|add|on|before)\b|[.]|$)/i)?.[1]
-    || "").replace(/^(?:the|that|saved|my)\s+/i, "").replace(/[.]+$/g, "").trim();
-  const sentence = (allowed.match(/\b(?:add\s+this\s+sentence(?:\s+before\s+the\s+signature)?|before\s+the\s+signature)\s*:\s*(.+)$/i)?.[1] || "")
+    || allowed.match(/\b(?:titled|called|named)\s+([^,.]{2,120}?)(?=\s+by\s+(?:adding|inserting)\b|\s+(?:and|keep|add|on|before)\b|[.]|$)/i)?.[1]
+    || "").replace(/^(?:the|that|saved|my|existing)\s+/i, "").replace(/[.]+$/g, "").trim();
+  const labeled = (allowed.match(/\b(?:add\s+this\s+sentence(?:\s+before\s+the\s+signature)?|before\s+the\s+signature)\s*:\s*(.+)$/i)?.[1] || "")
     .split(/\s+(?:Do not|Don't|Nothing|Keep|Leave|Show)\b/i)[0]
     .trim();
+  const quoted = [
+    /\b(?:add(?:ing)?|insert(?:ing)?)\b[^"“”]{0,80}["“]([^"“”]{2,400})["”]/i,
+    /\b(?:add(?:ing)?|insert(?:ing)?)\b[^']{0,80}'([^']{2,400})'/i,
+  ].map((pattern) => allowed.match(pattern)?.[1]?.trim() || "").find((item) => item.length >= 2) || "";
+  const sentence = labeled.length >= 2 ? labeled : quoted;
   if ((!title && !id) || sentence.length < 2) return null;
   return { title: title.slice(0, 120), id, sentence: sentence.slice(0, 500), makeCopy };
+}
+
+/** Revise intent that must not fall through to a new-letter insert. A copy or a brand-new letter is not this. */
+export function asksToReviseSavedLetter(text: string) {
+  if (letterRevisionRequest(text)?.makeCopy) return false;
+  const allowed = textOutsideNegation(text);
+  if (!/\be-?letters?\b/i.test(allowed)) return false;
+  if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return false;
+  if (/\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed)) return false;
+  const verb = /\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|change)\b/i.test(allowed);
+  const target = /\b(?:saved|existing|titled|called|named)\b/i.test(allowed) || /\b(?:e-?letter|letter)\s+#\d+\b/i.test(allowed);
+  return verb && target;
 }
 
 /** Withdraw a pending meeting. A bare cancel, a read, or a ban on cancelling is not this. */
@@ -1209,9 +1226,10 @@ function signatureNote(body: string, profileName: string) {
   const closing = letterClosingName(body);
   if (!closing) return "";
   const profile = profileName.trim();
-  if (!profile) return `The letter text closes with ${closing}. The profile was not changed.`;
-  if (closing.toLowerCase() === profile.toLowerCase()) return `The letter text closes with ${closing}. That matches the profile name. The profile was not changed.`;
-  return `The letter text closes with ${closing}. The editor stationery uses that closing. The profile name remains ${profile}. The profile was not changed.`;
+  if (profile && closing.toLowerCase() !== profile.toLowerCase()) {
+    return `The letter text closes with ${closing}. The editor stationery uses that closing. The profile name remains ${profile}. The profile was not changed.`;
+  }
+  return `The letter text closes with ${closing}. The profile was not changed.`;
 }
 
 function escapePreview(value: string) {
@@ -1385,6 +1403,48 @@ async function calendarConflictTurn(ports: WrittenPorts, userText: string): Prom
   const report = calendarConflictReport({ interval, window, pending });
   const destination = pilotDestinationLine(recipient);
   return { text: [report, mismatch, capabilityStatusText(status), destination].filter(Boolean).join("\n"), arguments: { kind: "calendar" } };
+}
+
+/** Update the named saved e-letter, or stop when the title is not unique. Never inserts unless a copy was asked for. */
+export async function resolveLetterRevision(ports: WrittenPorts, text: string, letterEdit: LetterRevision): Promise<{ text: string; preview?: WrittenPreview }> {
+  const rows = ports.listSavedLetters ? await ports.listSavedLetters().catch(() => []) : [];
+  const titled = letterEdit.title ? rows.filter((row) => row.title.trim().toLowerCase() === letterEdit.title.toLowerCase()) : [];
+  const byId = letterEdit.id ? rows.find((row) => row.id === letterEdit.id) || null : null;
+  let refusal = "";
+  let target = byId;
+  if (letterEdit.id && letterEdit.title && byId && byId.title.trim().toLowerCase() !== letterEdit.title.toLowerCase()) {
+    target = null;
+    refusal = `E-letter #${letterEdit.id} is titled “${byId?.title}”, not “${letterEdit.title}”. Nothing was changed or created.`;
+  } else if (!target && titled.length === 1) target = titled[0];
+  else if (!target && titled.length > 1) refusal = `There are ${titled.length} saved e-letters titled “${letterEdit.title}”: ${titled.map((row) => `#${row.id}`).join(", ")}. Tell me which one. Nothing was changed or created.`;
+  else if (!target) refusal = `No saved e-letter${letterEdit.title ? ` is titled “${letterEdit.title}”` : ` #${letterEdit.id}`} was found. Nothing was created.`;
+  const namedDesign = ELETTER_DESIGNS.find((item) => text.toLowerCase().includes(item.name.toLowerCase()));
+  if (!refusal && target && namedDesign && target.design !== namedDesign.id) {
+    refusal = `“${target.title}” is on ${eletterDesignName(target.design as EletterDesign)}, not ${namedDesign.name}. Nothing was changed or created.`;
+    target = null;
+  }
+  const kept = text.match(/\bkeep(?:ing)?\s+([A-Z][\p{L}'’.-]+)/u)?.[1] || "";
+  if (!refusal && target && kept && !/^(?:azure|royal|coral|emerald|sunset|old)$/i.test(kept) && !target.recipient.toLowerCase().includes(kept.toLowerCase())) {
+    refusal = `“${target.title}” is addressed to ${target.recipient || "nobody"}, not ${kept}. Nothing was changed or created.`;
+    target = null;
+  }
+  if (!target || refusal) return { text: refusal || "That e-letter was not found. Nothing was created." };
+  const body = insertBeforeSignature(target.body, letterEdit.sentence);
+  const letter = { id: target.id, recipient: target.recipient, title: target.title, body, design: target.design };
+  const stored = letterEdit.makeCopy
+    ? await ports.saveLetter?.(letter)
+    : await ports.updateLetter?.(letter);
+  const sameRow = !letterEdit.makeCopy && Number(stored?.letterId || 0) === target.id;
+  const copied = letterEdit.makeCopy && Number(stored?.letterId || 0) > 0 && Number(stored?.letterId) !== target.id;
+  const advisor = ports.brand ? await ports.brand().catch(() => undefined) : undefined;
+  const note = signatureNote(body, advisor?.name || "");
+  const reply = sameRow
+    ? `Updated e-letter #${target.id} on the ${eletterDesignName(target.design as EletterDesign)} template for ${target.recipient}. The title, recipient, and stationery are unchanged. No new letter was saved. Nothing was sent or booked.\n\n${body}${note ? `\n\n${note}` : ""}`
+    : copied
+      ? `Saved a new copy as e-letter #${stored?.letterId}. E-letter #${target.id} was not changed. Nothing was sent or booked.\n\n${body}${note ? `\n\n${note}` : ""}`
+      : `E-letter #${target.id} was not updated. Nothing was created or sent.`;
+  const preview = sameRow || copied ? letterPreview({ ...letter, id: Number(stored?.letterId || target.id) }, advisor?.photoOnLetter ? advisor.photo : "", advisor) : undefined;
+  return { text: reply, preview };
 }
 
 export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview; arguments?: Record<string, unknown> }> {
@@ -1649,6 +1709,9 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     }
   }
   if (name === "save_letter") {
+    const revision = letterRevisionRequest(userText);
+    if (revision && !revision.makeCopy) return resolveLetterRevision(ports, userText, revision);
+    if (asksToReviseSavedLetter(userText)) return { text: "That asks to revise a saved e-letter, not to save a new one. Nothing was created or sent." };
     const recipient = String(args.recipient || "").trim().slice(0, 80);
     const body = withRequestedSignature(String(args.body || "").trim().slice(0, 3800), userText).slice(0, 4000);
     const title = String(args.title || "A letter").trim().slice(0, 120);
@@ -1672,6 +1735,9 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: await describeTemplates(ports, kind) };
   }
   if (name === "apply_eletter_template") {
+    const revision = letterRevisionRequest(userText);
+    if (revision && !revision.makeCopy) return resolveLetterRevision(ports, userText, revision);
+    if (asksToReviseSavedLetter(userText)) return { text: "That asks to revise a saved e-letter, not to save a new one. Nothing was created or sent." };
     if (!ports.getLetter || !ports.saveLetter) return { text: "E-letter templates are not connected. Nothing was sent." };
     const current = await ports.getLetter();
     if (!current?.body || !current.recipient) return { text: "No e-letter draft is open to place on a template. Nothing was changed or sent." };
@@ -2019,68 +2085,17 @@ export async function runWrittenDesk(input: {
   }
   const letterEdit = letterRevisionRequest(input.text);
   if (letterEdit) {
-    const rows = input.ports.listSavedLetters ? await input.ports.listSavedLetters().catch(() => []) : [];
-    const titled = letterEdit.title ? rows.filter((row) => row.title.trim().toLowerCase() === letterEdit.title.toLowerCase()) : [];
-    const byId = letterEdit.id ? rows.find((row) => row.id === letterEdit.id) || null : null;
-    let refusal = "";
-    let target = byId;
-    if (letterEdit.id && letterEdit.title && byId && byId.title.trim().toLowerCase() !== letterEdit.title.toLowerCase()) {
-      target = null;
-      refusal = `E-letter #${letterEdit.id} is titled “${byId?.title}”, not “${letterEdit.title}”. Nothing was changed or created.`;
-    } else if (!target && titled.length === 1) target = titled[0];
-    else if (!target && titled.length > 1) refusal = `There are ${titled.length} saved e-letters titled “${letterEdit.title}”: ${titled.map((row) => `#${row.id}`).join(", ")}. Tell me which one. Nothing was changed or created.`;
-    else if (!target) refusal = `No saved e-letter${letterEdit.title ? ` is titled “${letterEdit.title}”` : ` #${letterEdit.id}`} was found. Nothing was created.`;
-    const namedDesign = ELETTER_DESIGNS.find((item) => input.text.toLowerCase().includes(item.name.toLowerCase()));
-    if (!refusal && target && namedDesign && target.design !== namedDesign.id) {
-      refusal = `“${target.title}” is on ${eletterDesignName(target.design as EletterDesign)}, not ${namedDesign.name}. Nothing was changed or created.`;
-      target = null;
-    }
-    const kept = input.text.match(/\bkeep(?:ing)?\s+([A-Z][\p{L}'’.-]+)/u)?.[1] || "";
-    if (!refusal && target && kept && !/^(?:azure|royal|coral|emerald|sunset|old)$/i.test(kept) && !target.recipient.toLowerCase().includes(kept.toLowerCase())) {
-      refusal = `“${target.title}” is addressed to ${target.recipient || "nobody"}, not ${kept}. Nothing was changed or created.`;
-      target = null;
-    }
-    if (!target || refusal) {
-      const reply = refusal || "That e-letter was not found. Nothing was created.";
-      return {
-        ok: true,
-        keywordFallback: false,
-        reply,
-        actions: [],
-        calledModel: false,
-        requestedModel,
-        returnedModel: "",
-        requestId: "",
-        tools: [{ name: "save_letter", arguments: { title: letterEdit.title, id: letterEdit.id || 0, updated: false }, result: clip(reply, 1200) }],
-        inputTokens: null,
-        outputTokens: null,
-      };
-    }
-    const body = insertBeforeSignature(target.body, letterEdit.sentence);
-    const letter = { id: target.id, recipient: target.recipient, title: target.title, body, design: target.design };
-    const stored = letterEdit.makeCopy
-      ? await input.ports.saveLetter?.(letter)
-      : await input.ports.updateLetter?.(letter);
-    const sameRow = !letterEdit.makeCopy && Number(stored?.letterId || 0) === target.id;
-    const copied = letterEdit.makeCopy && Number(stored?.letterId || 0) > 0 && Number(stored?.letterId) !== target.id;
-    const advisor = input.ports.brand ? await input.ports.brand().catch(() => undefined) : undefined;
-    const note = signatureNote(body, advisor?.name || "");
-    const reply = sameRow
-      ? `Updated e-letter #${target.id} on the ${eletterDesignName(target.design as EletterDesign)} template for ${target.recipient}. The title, recipient, and stationery are unchanged. No new letter was saved. Nothing was sent or booked.\n\n${body}${note ? `\n\n${note}` : ""}`
-      : copied
-        ? `Saved a new copy as e-letter #${stored?.letterId}. E-letter #${target.id} was not changed. Nothing was sent or booked.\n\n${body}${note ? `\n\n${note}` : ""}`
-        : `E-letter #${target.id} was not updated. Nothing was created or sent.`;
-    const preview = sameRow || copied ? letterPreview({ ...letter, id: Number(stored?.letterId || target.id) }, advisor?.photoOnLetter ? advisor.photo : "", advisor) : undefined;
+    const done = await resolveLetterRevision(input.ports, input.text, letterEdit);
     return {
       ok: true,
       keywordFallback: false,
-      reply,
-      actions: preview ? [preview] : [],
+      reply: done.text,
+      actions: done.preview ? [done.preview] : [],
       calledModel: false,
       requestedModel,
       returnedModel: "",
       requestId: "",
-      tools: [{ name: "save_letter", arguments: { id: target.id, letterId: Number(stored?.letterId || 0), updated: sameRow, copy: copied }, result: clip(reply, 1200) }],
+      tools: [{ name: "save_letter", arguments: { title: letterEdit.title, id: letterEdit.id || 0, updated: Boolean(done.preview) && !letterEdit.makeCopy, copy: letterEdit.makeCopy }, result: clip(done.text, 1200) }],
       inputTokens: null,
       outputTokens: null,
     };
