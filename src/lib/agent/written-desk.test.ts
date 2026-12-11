@@ -4606,6 +4606,85 @@ describe("typed entry for the original saved-work wordings", () => {
     assert.match(rows[0].body, /Warm regards,\nJordan Sample/);
     assert.equal(rows[0].title, "Harbor Note");
   });
+
+  it("reads one saved e-letter when a prohibition list names approval and sending", async () => {
+    const reported = "Read saved e-letter 23 only. Show its saved ID, title, recipient, stationery and complete text including the greeting and signature. No edits, copies, approval or sending.";
+    const paraphrase = "1. Please read saved e-letter number 23. Show the id, title, recipient, stationery, greeting, and signature. No changes, copies, or sends.";
+    const follow = "Show me the complete text and stationery of saved e-letter 23. Read only.";
+    const stillEdit = "Change only the salutation of saved e-letter 23 to exact Dear Casey,. No edits, copies, approval or sending.";
+    assert.deepEqual(savedLetterRead(reported), { id: 23, title: "" });
+    assert.equal(letterRevisionRequest(reported), null);
+    assert.deepEqual(savedLetterRead(paraphrase), { id: 23, title: "" });
+    assert.deepEqual(savedLetterRead(follow), { id: 23, title: "" });
+    assert.equal(savedLetterRead(stillEdit), null);
+    assert.equal(letterRevisionRequest(stillEdit)?.replaceGreeting, true);
+    assert.equal(savedLetterRead("No edits, copies, approval or sending."), null);
+    assert.deepEqual(savedLibraryCompare("Read saved newsletter 14 and e-letter 13 separately. No edits, copies, approval or sending."), { newsletterId: 14, letterId: 13 });
+    assert.deepEqual(savedNewsletterPreview("Read saved newsletter 6 only. Show the stored text. No edits, copies, approval or sending."), { id: 6, design: "" });
+    const body = "Dear Nia Sample,\n\nThe stored paragraph stays here.\n\nWarm regards,\nNia Sample";
+    const rows = [
+      { id: 23, title: "West Note", recipient: "Nia Sample", design: "azure", body },
+      { id: 4, title: "Open Letter", recipient: "Other Person", design: "plum", body: "Dear Other Person,\n\nThe open letter is not this record.\n\nYours,\nOther Person" },
+    ];
+    let writes = 0;
+    const desk = () => ({
+      ...ports(null),
+      async listSavedLetters() { return rows.map((row) => ({ ...row })); },
+      async readSavedLetter(id: number) { return rows.find((row) => row.id === id) || null; },
+      async getLetter() { return rows[1]; },
+      async updateLetter() { writes += 1; throw new Error("a read must not update a letter"); },
+      async saveLetter() { writes += 1; throw new Error("a read must not save a letter"); },
+    });
+    const history = [
+      { role: "user" as const, content: "The open e-letter is 4." },
+      { role: "assistant" as const, content: "Saved e-letter #4 Open Letter. It is not the requested record." },
+    ];
+    const fresh = await dispatchTypedAdvisor({
+      text: reported,
+      history: [],
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("a prohibition list must not hide a saved e-letter read"); },
+    });
+    assert.equal(fresh.calledModel, false);
+    assert.equal(fresh.tools.find((item) => item.name === "read_saved_letter")?.arguments.id, 23);
+    assert.match(fresh.reply, /Saved e-letter #23/);
+    assert.match(fresh.reply, /West Note/);
+    assert.match(fresh.reply, /Nia Sample/);
+    assert.match(fresh.reply, /Azure Ribbon/);
+    assert.match(fresh.reply, /Dear Nia Sample,/);
+    assert.match(fresh.reply, /Warm regards,\nNia Sample/);
+    assert.doesNotMatch(fresh.reply, /Open Letter|not the requested record|No exact wording|Updated e-letter/);
+    assert.equal(writes, 0);
+    const mixed = await dispatchTypedAdvisor({
+      text: paraphrase,
+      history,
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("a mixed-chat paraphrase must not call the model"); },
+    });
+    assert.equal(mixed.calledModel, false);
+    assert.equal(mixed.tools.find((item) => item.name === "read_saved_letter")?.arguments.id, 23);
+    assert.match(mixed.reply, /The stored paragraph stays here/);
+    assert.doesNotMatch(mixed.reply, /The open letter is not this record/);
+    const later = await dispatchTypedAdvisor({
+      text: follow,
+      history: [...history, { role: "assistant", content: mixed.reply }],
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("the follow-up read must not call the model"); },
+    });
+    assert.equal(later.calledModel, false);
+    assert.match(later.reply, /Saved e-letter #23/);
+    assert.match(later.reply, /Azure Ribbon/);
+    const bare = await dispatchTypedAdvisor({
+      text: "No edits, copies, approval or sending.",
+      history,
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("a bare prohibition list must not call the model"); },
+    });
+    assert.equal(bare.calledModel, false);
+    assert.equal(writes, 0);
+    assert.match(bare.reply, /not revised/i);
+    assert.doesNotMatch(bare.reply, /West Note|Open Letter/);
+  });
 });
 
 

@@ -33,7 +33,7 @@ import { emptySocial, NEWSLETTER_DESIGNS, renderNewsletter, type NewsletterDesig
 import { websiteButtonHtml } from "../advisor-website.ts";
 import { explicitSendRefusal } from "./send-refusal.ts";
 import { pilotDestinationLine, pilotMailRefusal } from "../pilot-env.ts";
-import { textOutsideNegation } from "../workspace-policy.ts";
+import { textOutsideNegation, withoutNoConstraintList } from "../workspace-policy.ts";
 import { duplicateMeeting, meetingPayloadFromTool, pendingMeetingText, runMeetingApproval, statedInterval, calendarConflictReport, capabilityStatusText, zonedLocalToUtc, asksForExactProviderRecord, asksForProviderReceipt, asksForSavedMeetingRecord, namedZoomMeetingId, providerReadReport, type CalendarWindowRead, type MeetingDesk, type OutlookEventRead, type StoredCapabilityStatus, type ZoomMeetingRead } from "./meeting-approval.ts";
 
 export type AdvisorBrand = {
@@ -1381,10 +1381,10 @@ function letterBodyReplacement(plain: string) {
 }
 
 function editConstraintOnly(text: string) {
-  const allowed = textOutsideNegation(plainLetterText(text))
-    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ");
+  const allowed = withoutNoConstraintList(textOutsideNegation(plainLetterText(text)));
   const remaining = /\b(?:read|show|display|inspect|report|what|which|list|preview|open|find|search|cancel|withdraw|write|compose|prepare|save|turn|use|make|copy|send|book|approv\w*|creat\w*|chang\w*|edit\w*|revis\w*|replac\w*|updat\w*)\b/i.test(allowed);
-  const banned = /\bno\s+edits?\b/i.test(text) || /\b(?:do not|don't|never)\s+(?:edit|change|create|revise)\b/i.test(text);
+  const banned = /\bno\s+(?:edit(?:s|ing)?|chang(?:e|es|ing)|revis(?:e|ion|ions|ing)|updat(?:e|es|ing)|cop(?:y|ies|ying)|approv(?:e|al|als|ing)|send(?:s|ing)?)\b/i.test(text)
+    || /\b(?:do not|don't|never)\s+(?:edit|change|create|revise)\b/i.test(text);
   return banned && !remaining;
 }
 
@@ -1394,8 +1394,7 @@ export function letterRevisionRequest(text: string): LetterRevision | null {
   const allowed = textOutsideNegation(plain);
   if (!/\be-?letters?\b/i.test(allowed) || /\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(allowed)) return null;
   if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return null;
-  const verbSource = allowed
-    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ")
+  const verbSource = withoutNoConstraintList(allowed)
     .replace(/\b(?:chang\w*|edit\w*|revis\w*|rewrit\w*|updat\w*|creat\w*|delet\w*|send\w*|approv\w*|book\w*|enroll\w*|insert\w*|replac\w*|add(?:ing)?)\s+(?:nothing|anything)\b/gi, " ");
   const greeting = letterGreetingReplacement(allowed);
   const writing = /\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|set)\b/i.test(verbSource);
@@ -1422,8 +1421,7 @@ export function savedLetterRead(text: string): SavedLetterRead | null {
   if (!/\be-?letters?\b/i.test(positive)) return null;
   if (/\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(positive)) return null;
   if (!/\b(?:read|show|display|inspect|open|report|which|list|identify|what)\b/i.test(positive)) return null;
-  const task = positive
-    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ")
+  const task = withoutNoConstraintList(positive)
     .replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
   if (/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|creat\w*|approv\w*|send\w*|book\w*|enroll\w*)\b/i.test(task)) return null;
   const id = Number(task.match(/\b(?:e-?letters?|letters?)\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
@@ -1461,7 +1459,7 @@ export function savedNewsletterPreview(text: string): SavedNewsletterPreview | n
   const positive = plain.replace(/\b(?:do not|don't|never|without)\b[^.!?\n]*/gi, " ");
   if (!/\b(?:newsletters?|issues?|copies)\b/i.test(positive) || /\be-?letters?\b/i.test(positive)) return null;
   if (!/\b(?:preview|show|display|visual|render|open|read|inspect|view|look)\b/i.test(positive)) return null;
-  const task = positive.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
+  const task = withoutNoConstraintList(positive).replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
   if (/\b(?:new|another)\s+(?:newsletters?|issues?|copies)\b/i.test(task)) return null;
   if (/\b(?:create|write|compose|prepare|build)\b/i.test(task)) return null;
   if (/\b(?:revis\w*|updat\w*|edit\w*|replac\w*|delet\w*|remov\w*|send\w*|enroll\w*|book\w*|approv\w*)\b/i.test(task)) return null;
@@ -1522,10 +1520,9 @@ export function savedLibraryCompare(text: string): SavedLibraryCompare | null {
   const reading = /\b(?:compar(?:e|ing|ison)|contrast(?:ing)?|versus|vs\.?|both|differ(?:s|ent|ence|ences)?|alongside|side\s+by\s+side|read|show|display|inspect|open|report|list|identify|quote|preview|give|tell|what)\b/i.test(positive);
   if (!reading) return null;
   const write = "revis\\w*|rewrit\\w*|updat\\w*|edit\\w*|insert\\w*|add(?:ing)?|chang\\w*|replac\\w*|creat\\w*|delet\\w*|send\\w*|book\\w*|enroll\\w*|approv\\w*";
-  const task = positive
+  const task = withoutNoConstraintList(positive)
     .replace(new RegExp(`\\b(?:${write})\\s+(?:nothing|anything)\\b`, "gi"), " ")
-    .replace(new RegExp(`\\bnothing\\b(?:\\s+\\w+){0,5}\\s+(?:${write})(?:\\s*(?:,|or|and)\\s+(?:${write}))*`, "gi"), " ")
-    .replace(/\bno\s+(?:changes|edits|revisions|updates|sends|approvals)\b/gi, " ");
+    .replace(new RegExp(`\\bnothing\\b(?:\\s+\\w+){0,5}\\s+(?:${write})(?:\\s*(?:,|or|and)\\s+(?:${write}))*`, "gi"), " ");
   if (new RegExp(`\\b(?:${write})\\b`, "i").test(task)) return null;
   const newsletterId = libraryRecordId(positive, "newsletter") || newsletterLibraryId(positive);
   const letterId = libraryRecordId(positive, "letter") || letterLibraryId(positive);

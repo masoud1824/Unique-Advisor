@@ -22,6 +22,13 @@ export function withoutNegatedDelivery(text: string) {
 
 const POSITIVE_CONTINUATION = /^[,;]\s+(?:(?:and|then|but)\s+(?:please\s+)?)?(?:list|show|tell|say|preview|read|open|report|confirm|check|explain|identify|using|use|from|who|what|whether|which|how|give|name|include|answer|describe)\b|^[,;]\s+(?:and|then|but)\s+(?:please\s+)?(?:write|create|compose|prepare|change|edit|revise|update|replace)\b/i;
 const WITHOUT_CONTINUATION = /^[,;]\s+(?:(?:and|then|but)\s+(?:please\s+)?)?(?:list|show|tell|say|preview|read|open|report|confirm|check|explain|identify|using|use|from|who|what|whether|which|how|give|name|include|answer|describe|write|create|compose|prepare|change|edit|revise|update|replace)\b/i;
+const CONSTRAINT_WORD = "edit(?:ing|s)?|chang(?:es|ing|e)|revis(?:ions|ion|ing|e)|updat(?:es|ing|e)|cop(?:ies|ying|y)|approv(?:als|al|ing|e)|send(?:ing|s)?|book(?:ings|ing|s)?|creat(?:ions|ion|ing|e)";
+const NO_CONSTRAINT_LIST = new RegExp(`\\bno\\s+(?:${CONSTRAINT_WORD})(?:(?:\\s*,\\s*(?:and\\s+|or\\s+)?|\\s+(?:and|or)\\s+)(?:${CONSTRAINT_WORD}|anything|nothing|it|them))*[.!?]?`, "gi");
+
+/** “No edits, copies, approval or sending” prohibits those actions. It is not a request to do them. */
+export function withoutNoConstraintList(text: string) {
+  return String(text || "").replace(NO_CONSTRAINT_LIST, " ");
+}
 
 /**
  * Drop a negated clause, including a comma-separated prohibition list.

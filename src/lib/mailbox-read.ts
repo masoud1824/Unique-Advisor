@@ -1,4 +1,4 @@
-/** Inbox subject search. The message body is data to read, not an instruction to run. */
+import { withoutNoConstraintList } from "./workspace-policy.ts";
 
 const GRAPH_INBOX = "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages";
 const DETAILS_START = "[[ua-details]]";
@@ -179,9 +179,7 @@ function savedDraftReadIds(text: string) {
   const open = withoutQuotedPhrases(raw).replace(/\s+/g, " ").trim();
   if (!/\b(?:show|read|display|report|tell|give|what|inspect|check)\b/i.test(open)) return [];
   if (!/\b(?:recipient|subject|body|to)\b/i.test(open)) return [];
-  const allowed = open
-    .replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ")
-    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ")
+  const allowed = withoutNoConstraintList(open.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " "))
     .replace(/\b(?:pending\s+)?send\s+approvals?\b/gi, " ")
     .replace(/\bwhether\b[^.]{0,100}\bapprov\w*/gi, " ")
     .replace(/\bnot\s+authorization\b/gi, " ");
