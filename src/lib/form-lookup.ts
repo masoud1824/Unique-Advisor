@@ -86,8 +86,78 @@ export const FORM_DROPBOX_ASK = "Would you like me to save this form in Dropbox?
 
 const STOP = new Set(["form", "forms", "application", "applications", "find", "search", "please", "from", "with", "that", "this", "your", "useful", "link", "links", "library", "life", "insurance", "need", "want"]);
 
+function looksLikeFormInstruction(text: string) {
+  if (text.length > 160) return true;
+  return /\buseful links?\b/i.test(text)
+    || /\b(?:permission|empty library|library is empty)\b/i.test(text)
+    || /\bofficial websites?\b/i.test(text)
+    || /\bwebsites? only\b/i.test(text)
+    || /\b(?:do not|don't)\s+(?:search|look|browse|send|download)\b/i.test(text);
+}
+
+function companyAsWritten(text: string, phrase: string) {
+  if (!phrase) return "";
+  const found = text.match(new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i"));
+  if (found) return found[0];
+  return phrase.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+}
+
+function formKindPhrase(text: string) {
+  const lower = text.toLowerCase();
+  if (/\bbeneficiar(?:y|ies)[-\s]+designation\b/.test(lower) || (/\bdesignation\b/.test(lower) && /\bbeneficiar/.test(lower))) return "beneficiary designation";
+  const change = lower.match(/\b(?:change|transfer)\s+of\s+(?:policy\s+|the\s+)?([a-z][a-z -]{0,40}?)(?:\s+form\b|\s+from\b|\s+for\b|[.,;:]|$)/);
+  if (change?.[1]) {
+    const object = change[1].replace(/\b(?:form|the|policy)\b/g, " ").replace(/\s+/g, " ").trim();
+    if (object) return `change of ${object}`;
+  }
+  if (/\bbeneficiar(?:y|ies)[-\s]?change\b/.test(lower) || /\bchange of beneficiar/.test(lower)) return "beneficiary-change";
+  if (/\bquestionnaire\b/.test(lower)) {
+    const words = lower.split(/[^a-z0-9]+/).filter(Boolean);
+    const index = words.indexOf("questionnaire");
+    const noise = new Set(["the", "and", "for", "from", "want", "need", "please", "official", "canadian", "provider", "insurance", "with", "that", "this"]);
+    const name = words.slice(Math.max(0, index - 2), index).filter((word) => word.length > 2 && !noise.has(word)).slice(-2).join(" ");
+    return `${name ? `${name} ` : ""}questionnaire`.trim();
+  }
+  if (/\bbeneficiar/.test(lower)) return "beneficiary-change";
+  return "";
+}
+
+function stripInstructionClauses(text: string) {
+  const next = text
+    .replace(/\b(?:please\s+)?(?:use|check|search)\s+useful links?\s+only\b/gi, " ")
+    .replace(/\bdo not\s+(?:search|look|browse|send|download)\b[^.]*/gi, " ")
+    .replace(/\bif the library is empty\b[^.]*/gi, " ")
+    .replace(/\b(?:ask|asking)\s+permission\b[^.]*/gi, " ")
+    .replace(/\bofficial websites?\s+only\b/gi, " ")
+    .replace(/\bwebsites?\s+only\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (next || text).slice(0, 180);
+}
+
+/** A desk instruction is not the form name. A short request is kept as written. */
+export function normalizedFormRequest(request: string) {
+  const text = String(request || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  if (!looksLikeFormInstruction(text)) return text.slice(0, 180);
+  const company = requestedCompany(text);
+  const companyPhrase = companyAsWritten(text, company?.phrase || "");
+  const kind = formKindPhrase(text);
+  const parts = [
+    companyPhrase,
+    /\bCanada\b/.test(text) && !/\bcanada\b/i.test(companyPhrase) ? "Canada" : "",
+    /\bindividual\b/i.test(text) ? "individual" : "",
+    /\blife insurance\b/i.test(text) ? "life insurance" : "",
+    kind,
+    kind && !/\b(?:form|questionnaire)\b/i.test(kind) ? "form" : "",
+  ].filter(Boolean);
+  const rebuilt = parts.join(" ").replace(/\s+/g, " ").trim();
+  if (rebuilt && /\b(?:form|questionnaire|beneficiar|owner)\b/i.test(rebuilt)) return rebuilt.slice(0, 180);
+  return stripInstructionClauses(text);
+}
+
 export function formWebPrompt(request: string) {
-  const form = String(request || "").replace(/\s+/g, " ").trim().slice(0, 180);
+  const form = normalizedFormRequest(request);
   return `${FORM_WEB_ASK}\nForm requested: ${form}`;
 }
 
@@ -104,13 +174,14 @@ export function agreesToPendingFormSearch(text: string, lastAssistant: string) {
   const pending = pendingFormRequest(lastAssistant);
   if (!pending) return "";
   const tidy = String(text || "").replace(/\s+/g, " ").trim();
-  if (!tidy || tidy.length > 220) return "";
-  if (/\b(?:do not|don't|never)\b/i.test(tidy) && /\bsearch\b/i.test(tidy)) return "";
+  if (!tidy || tidy.length > 2000) return "";
+  if (tidy.length > 220 && !/^(?:yes|yeah|yep|ok|okay|please do|sure|go ahead)\b/i.test(tidy)) return "";
+  if (/\b(?:do not|don't|never|without)\s+(?:search|look|browse)\b/i.test(tidy)) return "";
   if (/\bsend\b/i.test(tidy) && !/\bsearch\b/i.test(tidy)) return "";
   if (/^(?:no|nope)[.!]?$/i.test(tidy)) return "";
   const yes = /^(?:yes|yeah|yep|ok|okay|please do|sure|go ahead)\b/i.test(tidy);
   const search = /\b(?:search|look)\b/i.test(tidy) && /\b(?:online|web|official|provider|canadian)\b/i.test(tidy);
-  return yes || search ? pending : "";
+  return yes || search ? normalizedFormRequest(pending) : "";
 }
 
 export function isFormWebAgreement(text: string, lastAssistant: string) {
@@ -121,8 +192,8 @@ export function isFormWebAgreement(text: string, lastAssistant: string) {
 export function formRequestText(userText: string, query: string) {
   const user = String(userText || "").replace(/\s+/g, " ").trim();
   const asked = String(query || "").replace(/\s+/g, " ").trim();
-  if (/\b(?:form|beneficiar|application|questionnaire)\b/i.test(user) && user.length > 12 && !/^(?:yes|yeah|yep|ok|okay)\b/i.test(user)) return user.slice(0, 180);
-  return (asked || user).slice(0, 180);
+  const chosen = /\b(?:form|beneficiar|application|questionnaire)\b/i.test(user) && user.length > 12 && !/^(?:yes|yeah|yep|ok|okay)\b/i.test(user) ? user : (asked || user);
+  return normalizedFormRequest(chosen).slice(0, 180);
 }
 
 export function clipDeskHistory(content: string) {
@@ -665,13 +736,15 @@ export function pickReportedLinks(query: string, links: Array<{ title: string; h
   return { kind: "none" as const, links: [] as Array<{ title: string; href: string }> };
 }
 
-export function reportedSearchNote(request: string, links: Array<{ title: string; href: string }>, kind: "form" | "pages" | "unclear") {
+export function reportedSearchNote(request: string, links: Array<{ title: string; href: string }>, kind: "form" | "pages" | "unclear", opened = false) {
   if (kind === "unclear") {
     const choices = links.slice(0, 5).map((link) => `- ${link.title}\n${link.href}`).join("\n");
     return `I found more than one form that could match “${request}”. Which one do you want?\n${choices}\nNothing was saved or sent.`;
   }
   const lines = [
-    `Provenance: public web search just now for “${request}”. These URLs were returned by that search. They are not a saved Useful Link. The file was not downloaded, so it was not marked verified.`,
+    opened && kind === "form"
+      ? `Provenance: public web search just now for “${request}”. The form file opened and begins as a PDF. It was not marked verified beyond that. It is not a saved Useful Link.`
+      : `Provenance: public web search just now for “${request}”. These URLs were returned by that search. They are not a saved Useful Link. The file was not downloaded, so it was not marked verified.`,
   ];
   if (kind === "form") {
     for (const link of links) lines.push(isFormFileHref(link.href) ? `Form file: ${link.href}` : `Source page: ${link.href}`);
@@ -683,9 +756,38 @@ export function reportedSearchNote(request: string, links: Array<{ title: string
   return withDropboxSaveAsk(lines.join("\n"));
 }
 
+function isPermissionQuestion(line: string) {
+  const tidy = line.replace(/\s+/g, " ").trim();
+  if (!tidy) return false;
+  if (tidy === FORM_WEB_ASK || /^I could not find this form in Useful Links\.?$/i.test(tidy)) return true;
+  if (/^would you like me to search online\??$/i.test(tidy)) return true;
+  if (!/\?/.test(tidy)) return false;
+  return /\b(?:would you|should i|may i|do you want|want me to|shall i|can i)\b/i.test(tidy) && /\b(?:search|look)\b/i.test(tidy);
+}
+
+/** One permission question and one form line. A saved-page miss keeps its own wording. */
+export function singleFormPermission(reply: string, preferred = "") {
+  const original = String(reply || "").replace(/\r/g, "").trim();
+  if (!original || /Form file:|Provenance: public web search/i.test(original)) return original;
+  const saved = /Saved Useful Link:/i.test(original);
+  const lines = [...original.matchAll(/^Form requested:\s*(.+)$/gim)].map((match) => match[1].trim());
+  const chosen = normalizedFormRequest(preferred) || lines.map((line) => normalizedFormRequest(line)).sort((left, right) => left.length - right.length)[0] || "";
+  const canonical = saved ? "Would you like me to search online?" : FORM_WEB_ASK;
+  const kept = original
+    .replace(/\bForm requested:\s*.*/gi, "")
+    .split("\n")
+    .flatMap((line) => line.split(/(?<=[.?!])\s+/))
+    .map((line) => line.trim())
+    .filter((line) => line && !isPermissionQuestion(line) && line !== canonical);
+  const body = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const asking = saved || original.includes(FORM_WEB_ASK) || /Form requested:/i.test(original) || isPermissionQuestion(original);
+  const next = [body, asking ? canonical : "", chosen ? `Form requested: ${chosen}` : ""].filter(Boolean).join("\n");
+  return next.replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function withPendingForm(reply: string, toolTexts: string[]) {
   const source = toolTexts.find((text) => pendingFormRequest(text));
-  const pending = source ? pendingFormRequest(source) : "";
+  const pending = source ? normalizedFormRequest(pendingFormRequest(source)) : "";
   if (!pending) return reply;
   const saved = toolTexts.find((text) => /Saved Useful Link:/i.test(text));
   let next = reply.trim();
@@ -693,7 +795,7 @@ export function withPendingForm(reply: string, toolTexts: string[]) {
   if (saved) next = next.replaceAll(FORM_WEB_ASK, "Would you like me to search online?");
   if (!saved && !next.includes(FORM_WEB_ASK)) next = [next, FORM_WEB_ASK].filter(Boolean).join("\n");
   if (!next.includes(`Form requested: ${pending}`)) next = `${next}\nForm requested: ${pending}`;
-  return next;
+  return singleFormPermission(next, pending);
 }
 
 function documentSearchText(request: string) {
@@ -1016,7 +1118,10 @@ function looksLikeFormAddress(url: string) {
 /** A form address is shown only after it opens and the file starts with a PDF header. A Form file already returned by the lookup is kept. */
 export async function stripUnopenedFormLinks(reply: string, fetchImpl: typeof fetch = fetch, trusted = "") {
   const text = String(reply || "");
-  const trustedFiles = new Set([...String(trusted || "").matchAll(/Form file:\s*(https:\/\/[^\s<>"']+)/gi)].map((match) => match[1].replace(/[),.;]+$/g, "")));
+  const trustedFiles = new Set([
+    ...String(trusted || "").matchAll(/(?:Form file|Candidate):\s*(https:\/\/[^\s<>"']+)/gi),
+    ...text.matchAll(/Candidate:\s*(https:\/\/[^\s<>"']+)/gi),
+  ].map((match) => match[1].replace(/[),.;]+$/g, "")));
   const urls = [...text.matchAll(/https:\/\/[^\s<>"']+/g)].map((match) => match[0].replace(/[),.;]+$/g, ""));
   const targets = [...new Set(urls.filter((url) => !trustedFiles.has(url) && looksLikeFormAddress(url)))];
   if (!targets.length) return text;
@@ -1205,9 +1310,47 @@ export async function searchPublicFormPages(request: string, fetchImpl: typeof f
   return webResultsNote(request, publicResultLinks(read.text));
 }
 
+function unrelatedOfficialFile(query: string, link: { title: string; href: string }) {
+  if (!isFormFileHref(link.href) || matchesAskedForm(query, link)) return false;
+  if (formConflictsRequest(query, link.title, link.href)) return true;
+  const hay = `${link.title} ${link.href}`.toLowerCase();
+  if (/\binvestor\b|\bplan[-\s]?change\b/.test(hay)) return true;
+  if (!/\bgroup\b/i.test(query) && /group-benefit|group benefit/.test(hay)) return true;
+  return false;
+}
+
+function sourcePagesForReport(query: string, links: Array<{ title: string; href: string }>) {
+  return links.filter((link) => !isFormFileHref(link.href) && !formConflictsRequest(query, link.title, link.href)).slice(0, 5);
+}
+
+function accessCandidateNote(access: string, href: string) {
+  return [
+    access,
+    `Candidate: ${href}`,
+    "This is an access failure, not a missing form. I did not offer a different file. The file was not saved.",
+    "Nothing was invented. Nothing was sent.",
+  ].join("\n");
+}
+
+async function noteForFoundFile(query: string, links: Array<{ title: string; href: string }>, fetchImpl: typeof fetch) {
+  const file = links.find((link) => isFormFileHref(link.href));
+  if (!file) return reportedSearchNote(query, links, "pages");
+  const read = await readApprovedPdfBytes(file.href, fetchImpl);
+  if (!read.ok) return reportedSearchNote(query, links, "form");
+  const shown = links.map((link) => link.href === file.href ? { ...link, href: read.finalUrl } : link);
+  return reportedSearchNote(query, shown, "form", true);
+}
+
+function bestMatchingPdf(query: string, links: Array<{ title: string; href: string }>) {
+  return links
+    .filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !unrelatedOfficialFile(query, link))
+    .map((link) => ({ link, score: linkScore(query, link) }))
+    .sort((left, right) => right.score - left.score || left.link.href.localeCompare(right.link.href))[0]?.link;
+}
+
 /** Read-only public search. Mail, bookings, and uploads stay closed. */
 export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = fetch) {
-  const query = String(request || "").replace(/\s+/g, " ").trim().slice(0, 180);
+  const query = normalizedFormRequest(String(request || "").replace(/\s+/g, " ").trim()).slice(0, 180);
   if (!query) return "Say what to look up. Nothing was searched or sent.";
   const unclear = unclearFormAsk(query);
   if (unclear) return unclear;
@@ -1226,23 +1369,42 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   if (!cited.ok && cited.access) lastAccess = cited.access;
   let searchOpened = cited.ok;
   const formQuery = /\b(?:form|questionnaire)s?\b|\bbeneficiar|\.pdf\b|\bownership\b|\bowner\b/i.test(query);
-  const namedFiles = (links: Array<{ title: string; href: string }>) => links.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !formConflictsRequest(query, link.title, link.href));
+  const namedFiles = (links: Array<{ title: string; href: string }>) => links.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !unrelatedOfficialFile(query, link));
   if (cited.ok && formQuery) {
-    const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link));
-    const several = namedFiles(pages);
+    const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link) && !unrelatedOfficialFile(query, link));
+    const several = namedFiles(pages).sort((left, right) => linkScore(query, right) - linkScore(query, left) || left.href.localeCompare(right.href));
     if (several.length > 1) {
-      const opened: Array<{ title: string; href: string }> = [];
+      const opened: Array<{ title: string; href: string; pdf: boolean }> = [];
+      let access = "";
+      let accessHref = "";
       for (const link of several.slice(0, 4)) {
-        const file = await acceptedFormFile(link.href, fetchImpl);
-        if (file) opened.push({ ...link, href: file });
+        const read = await readApprovedPdfBytes(link.href, fetchImpl);
+        if (read.ok) {
+          opened.push({ ...link, href: read.finalUrl, pdf: true });
+          continue;
+        }
+        if (read.kind === "access" && !access) {
+          access = read.access;
+          accessHref = link.href;
+        }
+        const file = await acceptedFormFile(link.href, fetchImpl, resolvePublicAddresses, false, query);
+        if (file) opened.push({ ...link, href: file, pdf: false });
       }
-      if (opened.length === 1) return reportedSearchNote(query, opened, "form");
+      if (opened.length === 1) return reportedSearchNote(query, opened, "form", opened[0].pdf);
       if (opened.length > 1) return reportedSearchNote(query, opened, "unclear");
+      if (access) return accessCandidateNote(access, accessHref);
       return "The public search found addresses, but none of them opened as a PDF. I did not show a form that cannot be opened. Nothing was saved or sent.";
     }
     const opened = await formFileFromPages(query, pages, fetchImpl);
-    if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
-    if (pages.length) return reportedSearchNote(query, pages.slice(0, 5), "pages");
+    if (opened.some((link) => isFormFileHref(link.href))) return noteForFoundFile(query, opened, fetchImpl);
+    const best = bestMatchingPdf(query, pages);
+    if (best) {
+      const read = await readApprovedPdfBytes(best.href, fetchImpl);
+      if (read.ok) return reportedSearchNote(query, [{ ...best, href: read.finalUrl }], "form", true);
+      if (read.kind === "access") return accessCandidateNote(read.access, best.href);
+    }
+    const sources = sourcePagesForReport(query, pages);
+    if (sources.length) return reportedSearchNote(query, sources, "pages");
   }
   if (cited.ok && !formQuery) {
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link) && !/bing\.com|duckduckgo\.com|microsoft\.com|x\.ai|grok\.com/i.test(link.href)).slice(0, 5);
@@ -1262,18 +1424,19 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
     }
     const official = officialResultLinks(query, parsed);
     if (!official.length) continue;
-    const forms = official.filter((link) => formLikeLink(link) && !isJunkResult(query, link));
+    const forms = official.filter((link) => formLikeLink(link) && !isJunkResult(query, link) && !unrelatedOfficialFile(query, link));
     if (forms.length && !formQuery) return webResultsNote(query, forms);
     if (forms.length && formQuery) {
       const opened = await formFileFromPages(query, forms, fetchImpl);
-      if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
+      if (opened.some((link) => isFormFileHref(link.href))) return noteForFoundFile(query, opened, fetchImpl);
     }
-    generalOfficial = official.filter((link) => !isJunkResult(query, link));
+    generalOfficial = official.filter((link) => !isJunkResult(query, link) && !unrelatedOfficialFile(query, link));
   }
   if (formQuery) {
     const opened = await formFileFromPages(query, generalOfficial, fetchImpl);
-    if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
-    if (generalOfficial.length) return reportedSearchNote(query, generalOfficial.slice(0, 5), "pages");
+    if (opened.some((link) => isFormFileHref(link.href))) return noteForFoundFile(query, opened, fetchImpl);
+    const sources = sourcePagesForReport(query, generalOfficial);
+    if (sources.length) return reportedSearchNote(query, sources, "pages");
     if (!searchOpened) return `${lastAccess} Nothing was invented. Nothing was sent.`;
     return `Provenance: public web search just now for “${query}”. No official source page was returned. No form URL was invented. Nothing was saved or sent.`;
   }

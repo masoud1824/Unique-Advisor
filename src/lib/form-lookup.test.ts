@@ -12,6 +12,7 @@ import {
   agreesToPendingFormSearch,
   clipDeskHistory,
   formRequestText,
+  normalizedFormRequest,
   collapseSavedFormNotes,
   inspectSavedFormPage,
   isFormWebAgreement,
@@ -72,6 +73,40 @@ describe("useful links before the web", () => {
     assert.equal(formSpeechLine(paraphrased), FORM_SPEAK_MISS);
     assert.equal(formSpeechLine(`Form file: https://www.empire.ca/docs/pdf/CI-C-0050-TransferOfOwnership-EN-web.pdf\n${FORM_DROPBOX_ASK}`), FORM_SPEAK_FOUND);
     assert.equal(formSpeechLine("The newsletter is ready."), "");
+    const clean = [
+      "find the change of beneficiary form",
+      "Manulife Canada individual life insurance beneficiary-change form",
+      "i need change of owner form from empire life",
+      "i need change of beneficiary form from RBC life",
+      "want an aviation questionnaire from BMO",
+    ];
+    for (const request of clean) {
+      assert.equal(normalizedFormRequest(request), request);
+      assert.equal(formWebPrompt(request), `${FORM_WEB_ASK}\nForm requested: ${request}`);
+      assert.equal(formRequestText(request, "other"), request);
+    }
+  });
+
+  it("stores one short form line for a useful-links instruction", () => {
+    const instruction = "Use Useful Links only. Find the Manulife Canada individual life insurance beneficiary designation form. Do not search the web. If the library is empty, say so and ask permission before any online search. Search official websites only after I agree. Do not send anything.";
+    const expected = "Manulife Canada individual life insurance beneficiary designation form";
+    assert.equal(normalizedFormRequest(instruction), expected);
+    assert.equal(formWebPrompt(instruction), `${FORM_WEB_ASK}\nForm requested: ${expected}`);
+    assert.equal(formRequestText(instruction, "Manulife forms"), expected);
+    assert.equal(formRequestText("yes", expected), expected);
+    const stored = `${FORM_WEB_ASK}\nForm requested: ${instruction.slice(0, 180)}`;
+    assert.equal(agreesToPendingFormSearch("yes", stored), expected);
+    assert.equal(agreesToPendingFormSearch("Yes, search official websites only. Do not use any other source.", stored), expected);
+    assert.equal(agreesToPendingFormSearch("do not search the web", stored), "");
+    const asked = withPendingForm(
+      `The Useful Links library is empty.\nMay I search official Manulife websites?\nForm requested: ${instruction.slice(0, 180)}`,
+      [formWebPrompt(instruction)],
+    );
+    assert.equal((asked.match(/Form requested:/g) || []).length, 1);
+    assert.equal((asked.match(/I could not find this form in Useful Links/g) || []).length, 1);
+    assert.match(asked, new RegExp(`Form requested: ${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    assert.match(asked, /library is empty/);
+    assert.doesNotMatch(asked, /May I search|Use Useful Links only|Do not search the web/);
   });
 
   it("matches a saved link without calling a miss an access failure", async () => {
@@ -354,6 +389,69 @@ describe("official provider search", () => {
     else process.env.XAI_API_KEY = previousKey;
     if (previousBlock === undefined) delete process.env.UA_OUTBOUND_BLOCK;
     else process.env.UA_OUTBOUND_BLOCK = previousBlock;
+  });
+
+  it("opens the matching official beneficiary file and does not list unrelated files", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const instruction = "Use Useful Links only. Find the Manulife Canada individual life insurance beneficiary designation form. Do not search the web. If the library is empty, say so and ask permission before any online search. Search official websites only after I agree. Do not send anything.";
+    const file = "https://advisor.manulife.ca/content/dam/manulife-advisor-portal/documents/en/forms/insurance/policy-service/manulife-insurance-beneficiary-designation-nn1001e.pdf";
+    const investor = "https://www.manulife.com/content/dam/investor/manulife-investor-report.pdf";
+    const plan = "https://www.manulife.com/content/dam/forms/plan-change-form.pdf";
+    const other = "https://www.empire.ca/forms/beneficiary-designation.pdf";
+    const citations = [investor, plan, file, other, "https://en.wikipedia.org/wiki/Manulife"];
+    try {
+      let domains: string[] = [];
+      const reply = await searchOpenWeb(instruction, (async (url: string | URL, init?: RequestInit) => {
+        const href = String(url);
+        if (href.includes("api.x.ai")) {
+          const body = JSON.parse(String(init?.body || "{}")) as { tools?: Array<{ filters?: { allowed_domains?: string[] } }> };
+          domains = body.tools?.[0]?.filters?.allowed_domains || [];
+          return new Response(JSON.stringify({
+            output: [{ content: [{ annotations: citations.map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (href === file) return new Response("%PDF-1.4 beneficiary designation", { status: 200, headers: { "content-type": "application/pdf" } });
+        return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
+      }) as typeof fetch);
+      assert.deepEqual(domains, ["manulife.com", "manulife.ca"]);
+      assert.match(reply, new RegExp(`Form file: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(reply, /opened and begins as a PDF/);
+      assert.match(reply, /not marked verified beyond that/);
+      assert.match(reply, /Nothing was invented/);
+      assert.doesNotMatch(reply, /not downloaded|verified official|investor-report|plan-change|empire\.ca|wikipedia/);
+    } finally {
+      if (previous === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previous;
+    }
+  });
+
+  it("reports an access failure for the matching file instead of unrelated downloads", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const request = "Manulife Canada individual life insurance beneficiary designation form";
+    const file = "https://advisor.manulife.ca/content/dam/manulife-advisor-portal/documents/en/forms/insurance/policy-service/manulife-insurance-beneficiary-designation-nn1001e.pdf";
+    const investor = "https://www.manulife.com/content/dam/investor/manulife-investor-report.pdf";
+    const plan = "https://www.manulife.com/content/dam/forms/plan-change-form.pdf";
+    try {
+      const reply = await searchOpenWeb(request, (async (url: string | URL) => {
+        const href = String(url);
+        if (href.includes("api.x.ai")) {
+          return new Response(JSON.stringify({
+            output: [{ content: [{ annotations: [investor, plan, file].map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
+      }) as typeof fetch);
+      assert.match(reply, /access failure, not a missing form/);
+      assert.match(reply, new RegExp(`Candidate: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(reply, /Nothing was invented/);
+      assert.match(reply, /was not saved/);
+      assert.doesNotMatch(reply, /Form file:|not downloaded|investor-report|plan-change|save this form in Dropbox/);
+    } finally {
+      if (previous === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previous;
+    }
   });
 });
 

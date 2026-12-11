@@ -9,6 +9,7 @@ import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import { emptySocial, renderNewsletter } from "../newsletter.ts";
 import { letterClosingName, stationeryContact } from "../eletter.ts";
 import { campaignNameKey } from "../drips.ts";
+import { FORM_WEB_ASK, formWebPrompt } from "../form-lookup.ts";
 import { asksForSavedMeetingRecord } from "./meeting-approval.ts";
 import { previewCanSend } from "../chat-previews.ts";
 import { composedEmailDraft, emailBodyRevision, findMessagesBySubject, savedEmailDraftRead } from "../mailbox-read.ts";
@@ -1085,6 +1086,92 @@ describe("useful link then authorized search", () => {
       assert.match(answer.reply, /CI-C-0050-TransferOfOwnership-EN-web\.pdf/);
       assert.doesNotMatch(answer.reply, /Should I search official/);
       assert.match(answer.reply, /save this form in Dropbox/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("asks once for a useful-links instruction and resumes that form on yes", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const instruction = "Use Useful Links only. Find the Manulife Canada individual life insurance beneficiary designation form. Do not search the web. If the library is empty, say so and ask permission before any online search. Search official websites only after I agree. Do not send anything.";
+    const expected = "Manulife Canada individual life insurance beneficiary designation form";
+    const file = "https://advisor.manulife.ca/content/dam/manulife-advisor-portal/documents/en/forms/insurance/policy-service/manulife-insurance-beneficiary-designation-nn1001e.pdf";
+    const queries: string[] = [];
+    const web: string[] = [];
+    const desk = {
+      ...ports(null),
+      async searchForms(query: string) {
+        queries.push(query);
+        return formWebPrompt(query);
+      },
+      async searchWeb(query: string) {
+        web.push(query);
+        return `Provenance: public web search just now for “${query}”.\nForm file: ${file}\nThe form file opened and begins as a PDF. It was not marked verified beyond that.\nNothing was invented. Nothing was sent.`;
+      },
+    };
+    const answer = (payload: unknown) => new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
+    try {
+      let step = 0;
+      const first = await runWrittenDesk({
+        text: instruction,
+        history: [
+          { role: "user", content: "Revise email draft 17. Do not send." },
+          { role: "assistant", content: "Revised reply draft for email 17. This revised fictional test needs no action." },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return answer({
+              id: "form-tool",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 10, completion_tokens: 4 },
+              choices: [{ message: { content: "", tool_calls: [{ id: "form1", type: "function", function: { name: "search_provider_forms", arguments: JSON.stringify({ query: instruction }) } }] } }],
+            });
+          }
+          return answer({
+            id: "form-final",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 12, completion_tokens: 6 },
+            choices: [{ message: { content: `The Useful Links library is empty.\nMay I search official Manulife websites?\nForm requested: ${instruction.slice(0, 180)}` } }],
+          });
+        },
+      });
+      assert.deepEqual(queries, [expected]);
+      assert.equal((first.reply.match(/Form requested:/g) || []).length, 1);
+      assert.equal((first.reply.match(new RegExp(FORM_WEB_ASK.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) || []).length, 1);
+      assert.match(first.reply, new RegExp(`Form requested: ${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(first.reply, /library is empty/);
+      assert.doesNotMatch(first.reply, /May I search|Use Useful Links only|Revised reply draft/);
+      web.length = 0;
+      const resumed = await runWrittenDesk({
+        text: "Yes, search official websites only. Do not use any other source.",
+        history: [
+          { role: "user", content: "Revise email draft 17. Do not send." },
+          { role: "assistant", content: "Revised reply draft for email 17. This revised fictional test needs no action." },
+          { role: "user", content: instruction },
+          { role: "assistant", content: first.reply },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => answer({
+          id: "form-yes",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 8, completion_tokens: 4 },
+          choices: [{ message: { content: "I updated email draft 17 instead." } }],
+        }),
+      });
+      assert.deepEqual(web, [expected]);
+      assert.equal(resumed.tools[0]?.name, "search_web");
+      assert.equal((resumed.tools[0]?.arguments as { query?: string }).query, expected);
+      assert.match(resumed.reply, /beneficiary-designation-nn1001e\.pdf/);
+      assert.match(resumed.reply, /begins as a PDF/);
+      assert.doesNotMatch(resumed.reply, /I updated email draft 17|investor|plan-change|not downloaded/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
