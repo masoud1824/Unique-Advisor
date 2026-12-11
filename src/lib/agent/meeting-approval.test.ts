@@ -919,6 +919,7 @@ describe("saved meeting reads ignore stale history and verify receipts", () => {
     assert.equal(asksForProviderReceipt(APPROVAL), false);
     assert.equal(asksForSavedMeetingRecord(APPROVAL), false);
     assert.equal(asksForSavedMeetingRecord("Do not send it, check the calendar, or book anything."), false);
+    assert.equal(asksForSavedMeetingRecord("Preview the existing Birthday Wishes card for Quinn Sample. Show the saved wording and tell me whether Quinn is eligible to receive it based on the saved subscription status. Do not send, schedule, enroll, or change anything."), false);
     assert.equal(asksForProviderReceipt("Do not check the calendar."), false);
     assert.equal(meetingCancelOnly(SAVED_READ), false);
     assert.equal(meetingCancelOnly(VERIFY), false);

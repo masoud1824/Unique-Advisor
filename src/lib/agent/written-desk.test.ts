@@ -28,6 +28,7 @@ import {
   letterRevisionRequest,
   meetingCancelOnly,
   dripPreviewAsk,
+  cardPreviewAsk,
   runWrittenDesk,
   narrowedFormQuery,
   sendNotAuthorized,
@@ -2214,6 +2215,74 @@ describe("acceptance routing", () => {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
     }
+  });
+
+  it("previews Quinn's card and subscription status instead of a completed meeting", async () => {
+    const exact = "Preview the existing Birthday Wishes card for Quinn Sample. Show the saved wording and tell me whether Quinn is eligible to receive it based on the saved subscription status. Do not send, schedule, enroll, or change anything.";
+    const paraphrase = "Show Quinn Sample the Birthday Wishes card, including the saved wording, and say if the subscription status makes Quinn eligible to receive it. Do not send, schedule, or enroll.";
+    const afterHistory = "Open the existing Birthday Wishes card for Quinn Sample and report eligibility from the saved subscription status. Do not change anything or send it.";
+    assert.equal(cardPreviewAsk(exact)?.cardTitle, "Birthday Wishes");
+    assert.equal(cardPreviewAsk(exact)?.recipient, "Quinn Sample");
+    assert.equal(cardPreviewAsk(paraphrase)?.cardTitle, "Birthday Wishes");
+    assert.equal(cardPreviewAsk(paraphrase)?.recipient, "Quinn Sample");
+    assert.equal(cardPreviewAsk(afterHistory)?.cardTitle, "Birthday Wishes");
+    assert.equal(cardPreviewAsk(afterHistory)?.recipient, "Quinn Sample");
+    assert.equal(asksForSavedMeetingRecord(exact), false);
+    assert.equal(asksForSavedMeetingRecord(paraphrase), false);
+    const meeting = "Meeting record:\nMeeting #8 version 1 is done.\nZoom 81649146737 was created. Join link: https://zoom.example/j/81649146737\nOutlook event AA99.";
+    let reads = 0;
+    const desk = {
+      ...ports(),
+      async readZoomMeeting() {
+        reads += 1;
+        throw new Error("a card preview must not read Zoom");
+      },
+      meetingDesk: {
+        advisorId: 1,
+        async latest() {
+          reads += 1;
+          throw new Error("a card preview must not read the saved meeting");
+        },
+        async withdraw() { throw new Error("a card preview must not withdraw a meeting"); },
+        async save() { throw new Error("a card preview must not save a meeting"); },
+        async saveReceipts() { throw new Error("a card preview must not change receipts"); },
+        async claim() { throw new Error("a card preview must not claim a meeting"); },
+        async release() { throw new Error("a card preview must not release a meeting"); },
+        async capabilities() { throw new Error("a card preview must not check meeting grants"); },
+        async createZoom() { throw new Error("a card preview must not create Zoom"); },
+        async createOutlook() { throw new Error("a card preview must not create Outlook"); },
+      },
+    };
+    const expectCard = (result: Awaited<ReturnType<typeof dispatchTypedAdvisor>>) => {
+      assert.equal(result.calledModel, false);
+      assert.equal(result.actions[0]?.kind, "card-preview");
+      assert.match(result.reply, /Birthday Wishes/);
+      assert.match(result.reply, /Dear Quinn Sample/);
+      assert.match(result.reply, /Wishing you a good year ahead/);
+      assert.match(result.reply, /unsubscribed/i);
+      assert.match(result.reply, /not eligible to receive it/);
+      assert.match(result.reply, /Nothing can be sent/);
+      assert.match(result.reply, /Nothing was sent/);
+      assert.doesNotMatch(result.reply, /Meeting record|81649146737|Outlook event|enrolled|started the campaign/i);
+    };
+    expectCard(await dispatchTypedAdvisor({
+      text: exact,
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not answer a card preview"); },
+    }));
+    expectCard(await dispatchTypedAdvisor({
+      text: paraphrase,
+      history: [{ role: "assistant", content: meeting }, { role: "user", content: "What is the weather?" }, { role: "assistant", content: "I did not look that up." }],
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not answer a card preview"); },
+    }));
+    expectCard(await dispatchTypedAdvisor({
+      text: afterHistory,
+      history: [{ role: "assistant", content: meeting }],
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not answer a card preview"); },
+    }));
+    assert.equal(reads, 0);
   });
 });
 

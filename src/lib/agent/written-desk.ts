@@ -862,6 +862,34 @@ export function requestedCardShows(userText: string) {
   return found.slice(0, 6);
 }
 
+/** One existing card to preview. Several cards, or a request to send, stay on the model path. */
+export function cardPreviewAsk(text: string): { cardTitle: string; recipient: string } | null {
+  const allowed = textOutsideNegation(text);
+  if (!/\bcards?\b/i.test(allowed) || !/\b(?:preview|show|open|read|display|look)\b/i.test(allowed)) return null;
+  if (/\b(?:send|enroll|schedule|start)\b/i.test(allowed)) return null;
+  const shows = requestedCardShows(allowed);
+  if (shows.length > 1) return null;
+  if (shows.length === 1) return shows[0];
+  if ((allowed.match(/\bcards?\b/gi) || []).length > 1) return null;
+  const shownTo = allowed.match(/\b(?:[Pp]review|[Ss]how|[Oo]pen|[Rr]ead|[Dd]isplay)\s+([A-Z][\p{L}'’-]+\s+[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+)?)\s+(?:(?:the|an?|existing)\s+)*([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})\s+cards?\b/u);
+  if (shownTo) {
+    const recipient = shownTo[1].replace(/[.,;:]+$/g, "").trim();
+    const cardTitle = shownTo[2].replace(/[.,;:]+$/g, "").trim();
+    if (recipient && cardTitle && recipient.toLowerCase() !== cardTitle.toLowerCase()) return { cardTitle, recipient };
+  }
+  const titled = allowed.match(/([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})\s+cards?\b/u)?.[1]?.trim() || "";
+  if (titled.length < 2) return null;
+  const lead = /^(?:Preview|Show|Open|Read|Display|Look|Tell|Please|Give|Report|Check|Confirm|Include|Select|Using|From)\s+/;
+  const names = [...allowed.matchAll(/\b([A-Z][\p{L}'’-]+\s+[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+)?)\b/gu)].map((match) => {
+    let name = match[1];
+    while (lead.test(name)) name = name.replace(lead, "");
+    return name.replace(/[.,;:]+$/g, "").trim();
+  });
+  const recipient = names.find((name) => name.split(/\s+/).length >= 2 && name.toLowerCase() !== titled.toLowerCase() && !titled.toLowerCase().startsWith(name.toLowerCase())) || "";
+  if (!recipient) return null;
+  return { cardTitle: titled, recipient };
+}
+
 function cardPreviewCovers(preview: WrittenPreview, pair: { cardTitle: string; recipient: string }) {
   if (preview.kind !== "card-preview") return false;
   const summary = String(preview.summary || "");
@@ -886,7 +914,7 @@ export function matchWrittenContact(people: Array<{ name: string }>, recipient: 
 function recipientLimit(person: { name: string; email?: string; tags?: string } | undefined) {
   if (!person?.name) return "";
   if (/\bunsubscribed\b|opt-?out|do not (?:email|contact)/i.test(String(person.tags || ""))) {
-    return `${person.name} is unsubscribed. The name can be shown in a preview. Nothing can be sent.`;
+    return `${person.name} is unsubscribed. The saved subscription status means ${person.name} is not eligible to receive it. The name can be shown in a preview. Nothing can be sent.`;
   }
   if (!String(person.email || "").trim()) return `${person.name} has no email on file. The name can be shown in a preview. Nothing can be sent.`;
   return "";
@@ -2212,6 +2240,23 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  const cardAsk = cardPreviewAsk(input.text);
+  if (cardAsk) {
+    const done = await executeWrittenTool(input.ports, "preview_card", { cardTitle: cardAsk.cardTitle, recipient: cardAsk.recipient }, input.text);
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: done.text,
+      actions: done.preview ? [done.preview] : [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "preview_card", arguments: { cardTitle: cardAsk.cardTitle, recipient: cardAsk.recipient }, result: done.text }],
       inputTokens: null,
       outputTokens: null,
     };

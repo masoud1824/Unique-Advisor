@@ -298,13 +298,16 @@ function inspectionRefusesWrite(text: string) {
   return /\b(?:do not|don't|never)\s+(?:retry|resend|repeat|recreate)\b[^.]{0,100}\b(?:edit|cancel|approve|book)\b/i.test(text);
 }
 
-/** Show the stored proposal when this request does not itself state a clock. An email draft is not a meeting. */
+/** Show the stored proposal when this request does not itself state a clock. An email draft, a card, or another library is not a meeting. */
 export function asksForSavedMeetingRecord(text: string) {
   const tidy = String(text || "");
   if (emailDraftNotMeeting(tidy)) return false;
   if (statedInterval(tidy) || calendarReadForbidden(tidy) || !inspectionRefusesWrite(tidy)) return false;
+  const meeting = /\b(?:meetings?|appointments?|zoom|outlook|calendars?|proposals?)\b/i.test(tidy);
+  if (!meeting && /\b(?:cards?|newsletters?|e-?letters?|drips?|campaigns?)\b/i.test(tidy)) return false;
   const names = /\bpending meeting #\d+\b/i.test(tidy)
-    || /\b(?:saved|stored)\b[^.]{0,60}\b(?:title|recipient|interval|proposal|meeting|status)\b/i.test(tidy);
+    || /\b(?:saved|stored)\b[^.]{0,60}\b(?:meetings?|appointments?|proposals?|intervals?)\b/i.test(tidy)
+    || (meeting && /\b(?:saved|stored)\b[^.]{0,80}\b(?:title|recipient|status|when|date|time)\b/i.test(tidy));
   return names && /\b(?:show|confirm|report|check|read|verify|look)\b/i.test(tidy);
 }
 
