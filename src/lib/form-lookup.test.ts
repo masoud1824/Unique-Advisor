@@ -36,6 +36,7 @@ import {
   pickLinkedForm,
   isJunkResult,
   searchOpenWeb,
+  inspectCitedForm,
   pickReportedLinks,
   withDropboxSaveAsk,
   formFolderRequest,
@@ -521,6 +522,67 @@ describe("official provider search", () => {
       assert.match(reply, /Individual life/);
       assert.match(reply, /Retail/);
       assert.doesNotMatch(reply, /Form file:|save this form in Dropbox/);
+    } finally {
+      if (previous === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previous;
+    }
+  });
+
+  it("reads the opened file and does not call a registered-account form an individual life form", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const { PDFDocument, StandardFonts } = await import("pdf-lib");
+    const doc = await PDFDocument.create();
+    const page = doc.addPage();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    ["Beneficiary and Successor Holder/Annuitant Designation", "AB0805E (09/2018)", "TFSA RRSP RRIF"].forEach((line, index) => {
+      page.drawText(line, { x: 48, y: 720 - index * 22, size: 12, font });
+    });
+    const bytes = new Uint8Array(await doc.save());
+    const request = "Manulife Canada individual life insurance beneficiary designation form";
+    const bank = "https://www.manulifebank.ca/documents/general/manulife-bank-beneficiary-and-successor-holder-annuitant-designation-ab0805e.pdf";
+    const source = "https://www.manulife.com/ca/en/personal/support/faq/how-to-change-a-beneficiary";
+    const life = "https://www.manulife.com/content/dam/consumer-portal/documents/en/forms/retail/NN0283.pdf";
+    const fetchImpl = (async (url: string | URL) => {
+      const href = String(url);
+      if (href.includes("api.x.ai")) {
+        return new Response(JSON.stringify({
+          output: [{ content: [{ annotations: [source, bank, life].map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (href === source) return new Response(`<html><p>Individual life insurance. Retail beneficiary options.</p><a href="${bank}">Bank form</a><a href="${life}">Life form</a></html>`, { status: 200, headers: { "content-type": "text/html" } });
+      if (href === bank) return new Response(bytes, { status: 200, headers: { "content-type": "application/pdf" } });
+      if (href === life) return new Response("%PDF-1.4\nNN0283E (09/2025)\nLife policies except Synergy\nChange of Beneficiary\n", { status: 200, headers: { "content-type": "application/pdf" } });
+      return new Response("no", { status: 404 });
+    }) as typeof fetch;
+    try {
+      const reply = await searchOpenWeb(request, fetchImpl);
+      assert.match(reply, new RegExp(`Form file: ${life.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(reply, /Form number: NN0283E \(09\/2025\)/);
+      assert.match(reply, /Product scope: Life policies except Synergy/);
+      assert.doesNotMatch(reply, /AB0805|manulifebank|M405|TFSA/);
+      const onlyBank = await searchOpenWeb(request, (async (url: string | URL) => {
+        const href = String(url);
+        if (href.includes("api.x.ai")) {
+          return new Response(JSON.stringify({
+            output: [{ content: [{ annotations: [source, bank].map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (href === source) return new Response(`<html><p>Individual life insurance retail page.</p><a href="${bank}">Bank form</a></html>`, { status: 200, headers: { "content-type": "text/html" } });
+        if (href === bank) return new Response(bytes, { status: 200, headers: { "content-type": "application/pdf" } });
+        return new Response("no", { status: 404 });
+      }) as typeof fetch);
+      assert.match(onlyBank, /Beneficiary and Successor Holder\/Annuitant Designation/);
+      assert.match(onlyBank, /Form number: AB0805E \(09\/2018\)/);
+      assert.match(onlyBank, /TFSA, RRSP, RRIF/);
+      assert.match(onlyBank, /not called the individual life form/);
+      assert.match(onlyBank, /Opened file:/);
+      assert.doesNotMatch(onlyBank, /Form file:|M405|Product scope: retail|Product scope: individual life|save this form in Dropbox/i);
+      const checked = await inspectCitedForm(bank, (async () => new Response(bytes, { status: 200, headers: { "content-type": "application/pdf" } })) as typeof fetch);
+      assert.match(checked, /AB0805E \(09\/2018\)/);
+      assert.match(checked, /Beneficiary and Successor Holder\/Annuitant Designation/);
+      assert.match(checked, /TFSA, RRSP, RRIF/);
+      assert.doesNotMatch(checked, /M405|not in the file/);
     } finally {
       if (previous === undefined) delete process.env.XAI_API_KEY;
       else process.env.XAI_API_KEY = previous;

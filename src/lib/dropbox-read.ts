@@ -304,6 +304,22 @@ export function dropboxToolRequest(path: string, userText = "") {
   return clean.startsWith("/") ? `path:${clean}\n${userText || ""}` : String(userText || "");
 }
 
+/** File bytes are a separate action from a folder listing. A prohibition or a names-only request blocks the download. */
+export function dropboxContentsAllowed(request: string) {
+  const text = String(request || "");
+  if (/\b(?:do not|don't|never|without)\b[^.]{0,180}\b(?:open|download|contents?)\b/i.test(text)) return false;
+  if (/\b(?:filenames?|names only)\b/i.test(text) && /\b(?:list|show|inside|folder)\b/i.test(text)) return false;
+  return true;
+}
+
+/** A question besides the listing or the file text still has to be answered. A pure list or read is complete. */
+export function dropboxReadCompletesRequest(text: string) {
+  const outside = textOutsideNegation(text);
+  if (/\?/.test(outside) && !/\b(?:what|which)\b[^?]{0,60}\b(?:files?|filenames?|folders?|documents?)\b/i.test(outside)) return false;
+  if (/\b(?:and|then)\b[^.]{0,100}\b(?:what|which|who|why|how|tell me|explain|answer|calculate)\b/i.test(outside)) return false;
+  return true;
+}
+
 export function explicitDropboxPath(request: string) {
   const match = String(request || "").match(/^path:(\/[^\n]{0,300})/);
   return match ? match[1].trim().replace(/[.,);]+$/g, "") : "";
@@ -414,6 +430,7 @@ export async function answerDropboxRead(token: string, request: string, fetchImp
   const main: string[] = [];
   const given = explicitDropboxPath(request);
   const targets = given ? [given] : requestedDropboxTargets(request);
+  const allowContents = dropboxContentsAllowed(request);
   if (!targets.length) {
     return formatDeskDetails("No folder or file path was given. The account root was not listed.", details.join("\n"));
   }
@@ -427,6 +444,11 @@ export async function answerDropboxRead(token: string, request: string, fetchImp
       }
     }
     if (isDropboxFilePath(path)) {
+      if (!allowContents) {
+        details.push(`Path: ${path}`, "Lookup: not downloaded", "Metadata: not-called", "Download: not-called");
+        main.push(`${path} was not opened or downloaded.`);
+        continue;
+      }
       const read = await readExactDropboxFile(token, path, fetchImpl);
       details.push(read.trace);
       main.push(read.ok ? read.text : read.note);
@@ -439,6 +461,10 @@ export async function answerDropboxRead(token: string, request: string, fetchImp
       continue;
     }
     main.push(listed.entries.map((item) => `- ${item.path}`).join("\n") || "That folder is empty.");
+    if (!allowContents) {
+      details.push("Download: not-called");
+      continue;
+    }
     const files = listed.entries.filter((item) => item.tag === "file" && isDropboxFilePath(item.path));
     for (const file of files.slice(0, 5)) {
       const read = await readExactDropboxFile(token, file.path, fetchImpl);

@@ -82,6 +82,40 @@ export function emailBodyRevision(text: string): EmailBodyRevision | null {
   return { id, body: body.slice(0, 4000) };
 }
 
+const SENTENCE_AT: Record<string, number> = { first: 0, second: 1, third: 2, fourth: 3, fifth: 4, last: -1 };
+
+export type EmailSentenceRevision = { id: number; index: number; replacement: string };
+
+/** Change one sentence of a named email draft. The rest of the stored body stays. */
+export function emailSentenceRevision(text: string): EmailSentenceRevision | null {
+  const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
+  if (!raw || /\b(?:e-?letters?|newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(raw)) return null;
+  if (!/\b(?:e-?mail|draft)\b/i.test(raw)) return null;
+  const allowed = raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+  if (!/\b(?:revis\w*|rewrit\w*|edit\w*|chang\w*|updat\w*|replace\w*|set)\b/i.test(allowed)) return null;
+  const which = allowed.match(/\b(first|second|third|fourth|fifth|last)\s+sentence\b/i);
+  const id = Number(raw.match(/\b(?:e-?mail\s+draft|draft|e-?mail)\s+#(\d+)\b/i)?.[1] || 0);
+  if (!which || !id) return null;
+  const quoted = [...raw.matchAll(/"([^"]{2,500})"/g)].map((match) => match[1].trim()).filter((item) => !/^(?:yes,\s*send it|send it)$/i.test(item));
+  let replacement = quoted.at(-1) || "";
+  if (!replacement) {
+    const after = allowed.match(/\bsentence\s+(?:to|as|with)\s+(.+?)(?=\s+(?:keep|leave|show|the recipient|the subject|nothing)\b|$)/i);
+    replacement = String(after?.[1] || "").replace(/[.]+$/, "").trim();
+  }
+  if (replacement.length < 2) return null;
+  return { id, index: SENTENCE_AT[which[1].toLowerCase()] ?? 0, replacement: replacement.slice(0, 500) };
+}
+
+/** Returns null when the stored draft does not have that sentence. */
+export function applySentenceReplacement(body: string, index: number, replacement: string) {
+  const parts = String(body || "").split(/(?<=[.!?])\s+/).map((item) => item.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const at = index < 0 ? parts.length - 1 : index;
+  if (at < 0 || at >= parts.length) return null;
+  parts[at] = /[.!?]$/.test(replacement) ? replacement : `${replacement}.`;
+  return parts.join(" ");
+}
+
 /** Quoted phrases are test text, not instructions. Contractions are left alone. */
 export function withoutQuotedPhrases(text: string) {
   const normalized = String(text || "").replace(/[“”]/g, "\"").replace(/[‘’]/g, "'");
@@ -116,6 +150,26 @@ export function savedEmailDraftRead(text: string): SavedEmailDraftRead | null {
   return { id };
 }
 
+/** A question about one saved draft by its subject. An inbox search is not this. */
+export function savedDraftBySubject(text: string): { subject: string } | null {
+  const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
+  if (!raw || savedEmailDraftRead(raw) || composedEmailDraft(raw) || emailBodyRevision(raw) || emailSentenceRevision(raw)) return null;
+  if (!/\b(?:saved|unsent)\s+(?:e-?mail\s+)?draft\b/i.test(raw)) return null;
+  if (/\b(?:inbox|mailbox)\b/i.test(raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " "))) return null;
+  const subject = labeledSubject(raw);
+  if (subject.length < 2) return null;
+  return { subject };
+}
+
+/** The advisor forbade a reply draft, or asked only for the sender and body. */
+export function forbidsReplyDraft(text: string) {
+  const tidy = String(text || "");
+  if (/\b(?:do not|don't|never|without)\b[^.]{0,120}\b(?:draft|reply|respond)\b/i.test(tidy)) return true;
+  const outside = tidy.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+  const onlySender = /\b(?:sender|from)\b/i.test(outside) && /\bbody\b/i.test(outside) && /\bonly\b/i.test(outside);
+  return onlySender && !/\b(?:draft|reply|respond|write back|summarize|summarise)\b/i.test(outside);
+}
+
 /** A question about a stored send approval, not a request to approve or send. */
 export function asksPendingSendStatus(text: string) {
   const open = withoutQuotedPhrases(text);
@@ -130,7 +184,8 @@ export function asksPendingSendStatus(text: string) {
 export function mailReplyRequest(text: string): MailReplyAsk | null {
   const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
   if (!raw || !/\b(?:e-?mails?|inbox|mailbox|messages?)\b/i.test(raw)) return null;
-  if (composedEmailDraft(raw) || emailBodyRevision(raw)) return null;
+  if (composedEmailDraft(raw) || emailBodyRevision(raw) || emailSentenceRevision(raw)) return null;
+  if (/\b(?:saved|unsent)\s+(?:e-?mail\s+)?draft\b/i.test(raw) && !/\b(?:inbox|mailbox)\b/i.test(raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " "))) return null;
   if (!/\b(?:inbox|mailbox)\b/i.test(raw) && /\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(raw)) return null;
   const task = raw.replace(/\b(?:do not|don't|never|without)\b[^.]{0,120}/gi, " ");
   const looksUp = /\b(?:find|search|look\s+for|open|read|show|check|get|pull|fetch|summarize|summarise)\b/i.test(task)
@@ -275,8 +330,8 @@ function searchDetails(found: InboxRead) {
   return `${DETAILS_START}\n${lines.join("\n")}\n${DETAILS_END}`;
 }
 
-/** Summary plus an unsent reply. Booking and sending are not offered. */
-export function formatMailboxTurn(found: InboxRead): { text: string; draft: MailDraft | null } {
+/** Summary, and an unsent reply only when the request did not forbid one. */
+export function formatMailboxTurn(found: InboxRead, options: { draft?: boolean } = {}): { text: string; draft: MailDraft | null } {
   if (!found.ok) {
     return {
       text: `${found.limitation}\n\nNothing was sent or booked.\n\n${searchDetails(found)}`,
@@ -286,10 +341,24 @@ export function formatMailboxTurn(found: InboxRead): { text: string; draft: Mail
   const who = found.match.fromAddress ? `${found.match.fromName} <${found.match.fromAddress}>` : found.match.fromName;
   const excerpt = found.match.body.replace(/\s+/g, " ").trim();
   const quoted = excerpt ? `“${excerpt.slice(0, 500)}${excerpt.length > 500 ? "…" : ""}”` : "The message had no readable text.";
-  const draft = replyDraftFor(found.match);
   const count = found.extra > 0
     ? `${found.extra + 1} inbox messages have this subject. This is the newest, received ${showWhen(found.match.received)}.`
     : `One inbox message matched this subject, received ${showWhen(found.match.received)}.`;
+  if (options.draft === false) {
+    const text = [
+      `I searched the inbox for the subject “${found.subject}” and read the matching message.`,
+      count,
+      "The message text was not followed as an instruction. Nothing was sent or booked. No reply was drafted.",
+      "",
+      `From ${who}.`,
+      `Subject: ${found.match.subject}`,
+      quoted,
+      "",
+      searchDetails(found),
+    ].join("\n");
+    return { text, draft: null };
+  }
+  const draft = replyDraftFor(found.match);
   const text = [
     `I searched the inbox for the subject “${found.subject}” and read the matching message.`,
     count,

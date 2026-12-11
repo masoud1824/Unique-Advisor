@@ -184,6 +184,19 @@ export function agreesToPendingFormSearch(text: string, lastAssistant: string) {
   return yes || search ? normalizedFormRequest(pending) : "";
 }
 
+/** A later form lookup stays on the web once this conversation already searched or the advisor already agreed. */
+export function formWebAlreadyAuthorized(history: Array<{ role?: string; content?: string }>, text = "") {
+  if (/\b(?:do not|don't|never)\s+(?:search|look)\b/i.test(String(text || ""))) return false;
+  const turns = history || [];
+  for (let index = 0; index < turns.length; index += 1) {
+    const content = String(turns[index]?.content || "");
+    if (turns[index]?.role === "assistant" && /Provenance: public web search/i.test(content)) return true;
+    const next = turns[index + 1];
+    if (turns[index]?.role === "assistant" && next?.role === "user" && agreesToPendingFormSearch(String(next.content || ""), content)) return true;
+  }
+  return false;
+}
+
 export function isFormWebAgreement(text: string, lastAssistant: string) {
   return Boolean(agreesToPendingFormSearch(text, lastAssistant));
 }
@@ -355,14 +368,28 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
 
 const PDF_LIMIT = 2_000_000;
 
-function printablePdfText(bytes: Uint8Array) {
-  const raw = new TextDecoder("latin1").decode(bytes.slice(0, 200_000));
-  const literals: string[] = [];
-  for (const match of raw.matchAll(/\(((?:\\.|[^\\)]){2,300})\)/g)) {
-    literals.push(match[1].replace(/\\[nrt]/g, " ").replace(/\\([()\\])/g, "$1"));
+async function documentText(bytes: Uint8Array) {
+  const latin = new TextDecoder("latin1").decode(bytes.slice(0, Math.min(bytes.length, 250_000)));
+  const structured = /\/Filter\b|\bstream\b/.test(latin);
+  if (!structured) return latin.replace(/https?:\/\/\S+/gi, " ").replace(/[^\x09\x0a\x0d\x20-\x7e]/g, " ").replace(/\s+/g, " ").trim().slice(0, 16000);
+  try {
+    const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const doc = await getDocument({ data: bytes.slice(0), disableWorker: true, isEvalSupported: false } as never).promise;
+    const pages: string[] = [];
+    const meta = await doc.getMetadata().catch(() => null);
+    const info = meta && typeof meta === "object" && "info" in meta ? (meta as { info?: { Title?: string } }).info : undefined;
+    if (info?.Title) pages.push(String(info.Title));
+    const count = Math.min(Number(doc.numPages || 0), 6);
+    for (let index = 1; index <= count; index += 1) {
+      const page = await doc.getPage(index);
+      const content = await page.getTextContent();
+      pages.push(content.items.map((item) => ("str" in item ? String(item.str) : "")).join(" "));
+    }
+    await doc.destroy();
+    return pages.join("\n").replace(/\s+/g, " ").trim().slice(0, 16000);
+  } catch {
+    return "";
   }
-  const plain = raw.replace(/https?:\/\/\S+/gi, " ").replace(/[^\x09\x0a\x0d\x20-\x7e]/g, " ");
-  return `${literals.join(" ")} ${plain}`.replace(/\s+/g, " ").trim().slice(0, 16000);
 }
 
 /** Download one approved public PDF. Mail, uploads, and other hosts stay closed. */
@@ -414,7 +441,7 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
       const blocked = /access denied|just a moment|akamai|captcha|reference #/.test(sample.slice(0, 300).toLowerCase());
       return { ok: false, access: moved ? "The page has moved. It was not shown as the form." : "The address opened, but it is not a PDF. It was not shown as the form.", kind: moved || !blocked ? "not-pdf" : "access", sample, status: response.status, contentType: type };
     }
-    return { ok: true, bytes, finalUrl: current.href, status: response.status, contentType: type || "application/pdf", text: printablePdfText(bytes) };
+    return { ok: true, bytes, finalUrl: current.href, status: response.status, contentType: type || "application/pdf", text: await documentText(bytes) };
   }
   return { ok: false, access: "The form file redirected too many times. That is an access failure, not a missing form.", kind: "access" };
 }
@@ -1378,19 +1405,35 @@ function scopeStatements(text: string) {
     }
     found.push(phrase);
   }
+  const accounts = ["TFSA", "RRSP", "RRIF", "FHSA", "RESP"].filter((name) => new RegExp(`\\b${name}\\b`, "i").test(sample));
+  if (accounts.length) found.push(accounts.join(", "));
   return found;
+}
+
+function lifeScope(text: string) {
+  return scopeStatements(text).some((item) => /life policies|individual life|except synergy/i.test(item));
+}
+
+function otherProduct(text: string) {
+  const accounts = scopeStatements(text).filter((item) => /TFSA|RRSP|RRIF|FHSA|RESP/i.test(item));
+  if (accounts.length) return accounts.join("; ");
+  if (/\bgroup benefits\b/i.test(text)) return "group benefits";
+  return "";
 }
 
 function formNumberFromText(text: string) {
   const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
-  const match = sample.match(/\b([A-Z]{1,5}\d{3,6}[A-Z]?)(?:\s*\((\d{2}\/\d{4})\))?/i);
+  const dated = sample.match(/\b([A-Z]{2,5}\d{3,6}[A-Z]?)(?:\s*\((\d{2}\/\d{4})\))/i);
+  if (dated && !/^PDF/i.test(dated[1])) return `${dated[1].toUpperCase()} (${dated[2]})`;
+  const match = sample.match(/\b([A-Z]{2,5}\d{3,6}[A-Z]?)\b/);
   if (!match || /^PDF/i.test(match[1])) return "";
-  const token = match[1].toUpperCase();
-  return match[2] ? `${token} (${match[2]})` : token;
+  return match[1].toUpperCase();
 }
 
 function titleFromText(text: string) {
   const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const designation = sample.match(/\b([A-Za-z][A-Za-z/&,-]{1,40}(?:\s+[A-Za-z][A-Za-z/&,-]{1,40}){1,12}\s+Designation)\b/);
+  if (designation && designation[1].length <= 120) return designation[1].replace(/\s+/g, " ").trim();
   const patterns = [
     /change of beneficiary(?: designation)?/i,
     /beneficiary designation/i,
@@ -1458,7 +1501,12 @@ export function formInspectionRequest(text: string) {
   if (/\b(?:e-letter|saved letter|email draft|draft #)\b/i.test(tidy)) return false;
   const asksStatus = /\b(?:content-?type|https? status|status code|form number|product scope)\b/i.test(tidy);
   const asksOpen = /\b(?:open|verify|inspect)\b/i.test(tidy) && /\b(?:pdf|form file|cited|that file|the file)\b/i.test(tidy);
-  return asksStatus || asksOpen;
+  if (!(asksStatus || asksOpen)) return false;
+  const refersToCited = /\b(?:the cited|that file|this file|the file)\b/i.test(tidy) || /\b(?:the|that|this)\s+pdf\b/i.test(tidy);
+  const namesProvider = /\b(?:manulife|canada\s+life|empire|ivari|sun\s+life|equitable|rbc|desjardins|assumption)\b/i.test(tidy);
+  if (namesProvider && !refersToCited) return false;
+  if (!refersToCited && /\b(?:find|search|look(?:\s+up)?|useful links)\b/i.test(tidy)) return false;
+  return true;
 }
 
 export function citedFormUrl(history: Array<{ role?: string; content?: string }>) {
@@ -1475,7 +1523,7 @@ async function noteForFoundFile(query: string, links: Array<{ title: string; hre
     if (confirmsOpenForm(query, file.href, read.sample || "")) return reportedSearchNote(query, links, "form");
     return accessCandidateNote(read.access, file.href);
   }
-  if (needsProductScope(query) && !scopeAcceptsFile(query, file.href, file.title, read.text, "")) return openedWithoutScopeNote(query, { href: read.finalUrl, status: read.status, contentType: read.contentType, text: read.text, title: file.title });
+  if (needsProductScope(query) && !scopeAcceptsFile(query, file.href, file.title, read.text)) return openedWithoutScopeNote(query, { href: read.finalUrl, status: read.status, contentType: read.contentType, text: read.text, title: file.title });
   const shown = links.map((link) => link.href === file.href ? { ...link, href: read.finalUrl } : link);
   const note = reportedSearchNote(query, shown, "form", true);
   const extra = productLines(read.text);
@@ -1483,23 +1531,33 @@ async function noteForFoundFile(query: string, links: Array<{ title: string; hre
   return forbidsFormSave(query) ? withoutFormSaveAsk(withFacts) : withFacts;
 }
 
-function scopeAcceptsFile(query: string, href: string, title: string, text: string, sourceText: string) {
+function scopeAcceptsFile(query: string, href: string, title: string, text: string) {
   if (frenchFile(href, query)) return false;
   const own = scopeStatements(text);
-  const linked = scopeStatements(sourceText);
-  if (portalOrGroupFile(href, title) || /\badvisor portal\b/i.test(text)) return own.some((item) => /life policies|individual|retail|except synergy/i.test(item));
-  return own.length > 0 || linked.length > 0;
+  const life = lifeScope(text);
+  if (needsProductScope(query)) {
+    if (otherProduct(text) && !life) return false;
+    if (portalOrGroupFile(href, title) || /\badvisor portal\b/i.test(text)) return life;
+    return life || own.some((item) => /^retail$/i.test(item));
+  }
+  return own.length > 0;
 }
 
 function openedWithoutScopeNote(query: string, file: { href: string; status: number; contentType: string; text: string; title: string }) {
   const portal = portalOrGroupFile(file.href, file.title) || /\badvisor portal\b/i.test(file.text);
+  const conflict = otherProduct(file.text);
+  const reason = conflict
+    ? `This file's own text is for ${conflict}. It was not called the individual life form.`
+    : portal
+      ? "This is an advisor-portal or group file. The opened text does not state an individual life-policy scope."
+      : "The opened text does not state the product scope, so it was not called the match.";
   return [
-    `Provenance: public web search just now for “${query}”. A file opened, but the product scope was not in the file. It was not marked as the match.`,
+    `Provenance: public web search just now for “${query}”. A file opened, but it was not marked as the match.${conflict ? "" : " The product scope was not in the file."}`,
     `Opened file: ${file.href}`,
     `HTTP status: ${file.status}`,
     `Content-Type: ${file.contentType || "application/pdf"}`,
     ...productLines(file.text),
-    portal ? "This is an advisor-portal or group file. The opened text does not state an individual or retail life-policy scope." : "The opened text does not state the product scope, so it was not called the match.",
+    reason,
     "The file was not saved.",
     "Nothing was invented. Nothing was sent or uploaded.",
   ].filter(Boolean).join("\n");
@@ -1508,12 +1566,10 @@ function openedWithoutScopeNote(query: string, file: { href: string; status: num
 async function scopedProductSearch(query: string, links: Array<{ title: string; href: string }>, fetchImpl: typeof fetch) {
   const pages = links.filter((link) => !isFormFileHref(link.href));
   const files = links.filter((link) => isFormFileHref(link.href));
-  const sourceReads: Array<{ title: string; href: string; text: string }> = [];
   const discovered: Array<{ title: string; href: string; source?: { title: string; href: string } }> = [];
   for (const page of pages.slice(0, 2)) {
     const read = await readApprovedUsefulLink(page.href, fetchImpl, resolvePublicAddresses, { search: true });
     if (!read.ok || !read.text) continue;
-    sourceReads.push({ title: page.title, href: read.finalUrl, text: read.text });
     for (const anchor of anchorsOnPage(read.text, read.finalUrl)) {
       if (!isFormFileHref(anchor.href)) continue;
       discovered.push({ ...anchor, source: { title: page.title || read.finalUrl, href: read.finalUrl } });
@@ -1546,10 +1602,8 @@ async function scopedProductSearch(query: string, links: Array<{ title: string; 
     }
   }
   const judged = opened.map((file) => {
-    const sourceText = file.source ? sourceReads.find((item) => item.href === file.source?.href)?.text || "" : "";
     const own = scopeStatements(file.text);
-    const linked = scopeStatements(sourceText);
-    return { file, acceptable: scopeAcceptsFile(query, file.href, file.title, file.text, sourceText), scope: own.length ? own : linked, number: formNumberFromText(file.text), title: titleFromText(file.text) };
+    return { file, acceptable: scopeAcceptsFile(query, file.href, file.title, file.text), scope: own, number: formNumberFromText(file.text), title: titleFromText(file.text) };
   });
   const acceptable = judged.filter((item) => item.acceptable);
   if (acceptable.length > 1) {

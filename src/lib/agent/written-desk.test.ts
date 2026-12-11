@@ -1288,6 +1288,76 @@ describe("useful link then authorized search", () => {
       assert.equal(missing.calledModel, false);
       assert.match(missing.reply, /nothing to open/i);
       assert.equal(searched, 0);
+      const discovery = await runWrittenDesk({
+        text: "Find the Manulife Canada individual life insurance beneficiary designation form and verify the title, form number, product scope, HTTP status, and content-type. Do not save.",
+        history: [],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "discover-form",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 4, completion_tokens: 4 },
+          choices: [{ message: { content: "I could not find this form in Useful Links. Would you like me to search online?\nForm requested: Manulife Canada individual life insurance beneficiary designation form" } }],
+        }), { headers: { "Content-Type": "application/json" } }),
+      });
+      assert.equal(discovery.calledModel, true);
+      assert.doesNotMatch(discovery.reply, /nothing to open/i);
+      assert.match(discovery.reply, /Form requested:/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("does not ask for web permission again after this conversation already searched", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const queries: string[] = [];
+    const desk = {
+      ...ports(null),
+      async searchForms() {
+        return `${FORM_WEB_ASK}\nForm requested: Canada Life individual life beneficiary form`;
+      },
+      async searchWeb(query: string) {
+        queries.push(query);
+        return `Provenance: public web search just now for “${query}”. No official source page was returned. No form URL was invented. Nothing was saved or sent.`;
+      },
+    };
+    let step = 0;
+    try {
+      const result = await runWrittenDesk({
+        text: "Find the Canada Life individual life beneficiary form and verify the title, form number, and product scope. Do not save.",
+        history: [
+          { role: "assistant", content: `Provenance: public web search just now.\nForm file: ${formFile}\nSource page: ${source}` },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return new Response(JSON.stringify({
+              id: "canada-tool",
+              model: "grok-4.7",
+              usage: { prompt_tokens: 4, completion_tokens: 4 },
+              choices: [{ message: { content: "", tool_calls: [{ id: "c-life", type: "function", function: { name: "search_provider_forms", arguments: JSON.stringify({ query: "Canada Life" }) } }] } }],
+            }), { headers: { "Content-Type": "application/json" } });
+          }
+          return new Response(JSON.stringify({
+            id: "canada-ask",
+            model: "grok-4.7",
+            usage: { prompt_tokens: 4, completion_tokens: 4 },
+            choices: [{ message: { content: "Would you like me to search online for Canada Life?" } }],
+          }), { headers: { "Content-Type": "application/json" } });
+        },
+      });
+      assert.equal(queries.length, 1);
+      assert.match(queries[0] || "", /Canada Life individual life beneficiary form/);
+      assert.match(result.reply, /Provenance: public web search/);
+      assert.match(result.reply, /No form URL was invented/);
+      assert.doesNotMatch(result.reply, /Would you like me to search online|nothing to open/i);
+      assert.doesNotMatch(result.reply, /save this form in Dropbox/);
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
@@ -1419,6 +1489,79 @@ describe("mailbox reply through the typed desk", () => {
       assert.match(result.actions[0]?.preview || "", /Thank you for your email/);
       assert.doesNotMatch(result.actions[0]?.preview || "", /book a meeting|send this email/i);
       assert.equal(previewCanSend({ kind: "email-reply-preview", status: "pending" }), false);
+    }
+  });
+
+  it("returns the sender and body without an editable reply when drafting is forbidden", async () => {
+    let drafted = 0;
+    const result = await dispatchTypedAdvisor({
+      text: "Read the inbox message with subject \"Unique Advisor Pilot Test 2\" and show the sender and body only. DO NOT DRAFT.",
+      ports: {
+        ...ports(null),
+        async readInboxSubject(subject) {
+          assert.equal(subject, "Unique Advisor Pilot Test 2");
+          return {
+            ok: true as const,
+            subject,
+            requestUrl: "https://graph.microsoft.com/v1.0/me/mailFolders/inbox/messages",
+            status: 200,
+            extra: 0,
+            match: {
+              id: "m-2",
+              subject,
+              fromName: "Avery Sample",
+              fromAddress: "avery@example.invalid",
+              received: "2026-12-11T15:00:00Z",
+              body: "The stored note is ready.",
+            },
+          };
+        },
+        async recordPreview() {
+          drafted += 1;
+          return 99;
+        },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(drafted, 0);
+    assert.equal(result.actions.length, 0);
+    assert.match(result.reply, /Avery Sample/);
+    assert.match(result.reply, /avery@example\.invalid/);
+    assert.match(result.reply, /The stored note is ready/);
+    assert.match(result.reply, /No reply was drafted/);
+    assert.doesNotMatch(result.reply, /Reply draft \(editable, not sent\)/);
+  });
+
+  it("answers a question about a Dropbox file instead of stopping at the extracted text", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    let reads = 0;
+    try {
+      const result = await runWrittenDesk({
+        text: "Read /Pilot Tests/Notes.docx and what color does it mention?",
+        ports: {
+          ...ports(null),
+          async readService() {
+            reads += 1;
+            return "The folder note says the cover is blue.";
+          },
+        },
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "color",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 4, completion_tokens: 4 },
+          choices: [{ message: { content: "The note says the cover is blue." } }],
+        }), { headers: { "Content-Type": "application/json" } }),
+      });
+      assert.equal(reads, 1);
+      assert.equal(result.calledModel, true);
+      assert.match(result.reply, /blue/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
     }
   });
 
@@ -2081,6 +2224,63 @@ describe("acceptance routing", () => {
     assert.equal(meetingCancelOnly(BODY_EDIT), false);
     assert.equal(emailBodyRevision(EMAIL), null);
     assert.equal(composedEmailDraft(EMAIL)?.keepPrevious, true);
+  });
+
+  it("stores a one-sentence edit on that draft and reads the same row back", async () => {
+    const drafts = [
+      { id: 17, to: "keep@example.com", subject: "Evidence 17", body: "Leave this evidence body alone. It stays." },
+      { id: 35, to: "masoudz@outlook.com", subject: "UA Pilot Draft Verification 1211-C", body: "This is a fictional acceptance test. Please reply whenever convenient." },
+    ];
+    const desk = {
+      ...ports(null),
+      async readReplyDraft(id: number) {
+        const row = drafts.find((item) => item.id === id);
+        return row ? { ...row } : null;
+      },
+      async reviseReplyDraft(next: { id?: number; to: string; subject: string; body: string }) {
+        const row = drafts.find((item) => item.id === next.id);
+        if (!row) return { id: 0, to: next.to, subject: next.subject, body: next.body };
+        if (next.to) row.to = next.to;
+        if (next.subject) row.subject = next.subject;
+        if (next.body) row.body = next.body;
+        return { ...row };
+      },
+      async findReplyDrafts(subject: string) {
+        return drafts.filter((item) => item.subject.toLowerCase() === subject.toLowerCase()).map((item) => ({ ...item }));
+      },
+      async readInboxSubject() {
+        throw new Error("the inbox must not be searched");
+      },
+    };
+    const edited = await dispatchTypedAdvisor({
+      text: "Edit email draft #35 only. Change the second sentence to \"No action is needed.\" Do not change the first sentence, the recipient, or the subject. Do not send.",
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(edited.calledModel, false);
+    assert.equal(drafts[1].body, "This is a fictional acceptance test. No action is needed.");
+    assert.equal(drafts[1].to, "masoudz@outlook.com");
+    assert.equal(drafts[1].subject, "UA Pilot Draft Verification 1211-C");
+    assert.equal(drafts[0].body, "Leave this evidence body alone. It stays.");
+    assert.match(edited.reply, /Updated draft #35/);
+    assert.match(edited.reply, /This is a fictional acceptance test\. No action is needed\./);
+    const fresh = await dispatchTypedAdvisor({
+      text: "Read saved email draft #35 only. Show its stored recipient, subject and full body. Do not edit, create, approve or send anything.",
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.match(fresh.reply, /Saved email draft #35/);
+    assert.match(fresh.reply, /No action is needed/);
+    assert.doesNotMatch(fresh.reply, /Please reply whenever convenient/);
+    const bySubject = await dispatchTypedAdvisor({
+      text: "What is stored for the saved email draft with subject \"UA Pilot Draft Verification 1211-C\"? Do not search the inbox.",
+      ports: desk,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(bySubject.calledModel, false);
+    assert.match(bySubject.reply, /Saved email draft #35/);
+    assert.match(bySubject.reply, /inbox was not searched/i);
+    assert.doesNotMatch(bySubject.reply, /Graph:/);
   });
 
   it("cancels a pending meeting without changing the email draft", async () => {

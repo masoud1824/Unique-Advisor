@@ -765,3 +765,44 @@ describe("negated dropbox mention", () => {
     assert.equal(dropboxReadLocation("Open /Pilot Tests/Pilot Test Text.docx and read it. Do not search the web.")?.path, "/Pilot Tests/Pilot Test Text.docx");
   });
 });
+
+describe("folder names without file contents", () => {
+  it("lists filenames and does not download when the request forbids opening files", async () => {
+    const previousHost = process.env.UA_HOST_ENV;
+    const previousRelease = process.env.UA_RELEASE_ENV;
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    const calls: string[] = [];
+    const fetchImpl = (async (url: string) => {
+      const address = String(url);
+      if (address.endsWith("/users/get_current_account")) {
+        return new Response(JSON.stringify({ root_info: { root_namespace_id: "1", home_namespace_id: "1" } }));
+      }
+      if (address.endsWith("/files/list_folder")) {
+        calls.push("list");
+        return new Response(JSON.stringify({
+          entries: [
+            { ".tag": "file", name: "Notes.docx", path_display: "/Pilot Tests/Notes.docx" },
+            { ".tag": "folder", name: "Nested", path_display: "/Pilot Tests/Nested" },
+          ],
+          has_more: false,
+        }));
+      }
+      calls.push(address);
+      return new Response("should not download", { status: 500 });
+    }) as typeof fetch;
+    try {
+      const reply = await answerDropboxRead("token", "List filenames directly inside Dropbox folder /Pilot Tests only. Do not open or download any file contents, recurse into subfolders, search other folders, or change anything.", fetchImpl);
+      assert.deepEqual(calls, ["list"]);
+      assert.match(reply, /\/Pilot Tests\/Notes\.docx/);
+      assert.match(reply, /\/Pilot Tests\/Nested/);
+      assert.doesNotMatch(reply, /should not download|Download: 200/);
+      assert.match(reply, /Download: not-called/);
+    } finally {
+      if (previousHost === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previousHost;
+      if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previousRelease;
+    }
+  });
+});

@@ -8,7 +8,7 @@ import { asksExplicitWebFormSearch } from "../delivery-audience.ts";
 import { collapseSavedFormNotes, declinedSavedLink, fileFormInDropbox, formWebPrompt, inspectSavedFormPage, libraryKey, preferredSavedFormLinks, searchOpenWeb } from "../form-lookup.ts";
 import { accessToken, listAdvisorLinkRows, readCalendars } from "../advisor-links.ts";
 import { connectionSetupBlocked, ISOLATED_EXTERNAL_BLOCK } from "../isolated-test-desk.ts";
-import { findMessagesBySubject } from "../mailbox-read.ts";
+import { findMessagesBySubject, sameMailSubject } from "../mailbox-read.ts";
 import { accessTokenForAdvisor } from "../microsoft-mail.ts";
 import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
@@ -19,6 +19,16 @@ import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
 import { sqlMeetingDesk } from "./meeting-store.ts";
 import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities, readOutlookEventById, readZoomMeetingById } from "./meeting-booking.ts";
+
+function replyDraftFromRow(row: { id: number; payload: string } | undefined) {
+  if (!row) return null;
+  try {
+    const parsed = (typeof row.payload === "object" && row.payload) ? row.payload as { to?: string; subject?: string; body?: string; preview?: string } : JSON.parse(String(row.payload || "{}")) as { to?: string; subject?: string; body?: string; preview?: string };
+    return { id: Number(row.id), to: String(parsed.to || ""), subject: String(parsed.subject || ""), body: String(parsed.body || parsed.preview || "") };
+  } catch {
+    return null;
+  }
+}
 
 function savedLetterFields(row: { id: number; title: string; body: string }, keepUnreadable = false) {
   const letter = unpackEletter(String(row.body || ""));
@@ -297,14 +307,15 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     async readReplyDraft(id) {
       const sql = await getSql();
       const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where id = ${Number(id)} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' limit 1`.catch(() => []);
-      const row = rows[0];
-      if (!row) return null;
-      try {
-        const parsed = JSON.parse(String(row.payload || "{}")) as { to?: string; subject?: string; body?: string; preview?: string };
-        return { id: Number(row.id), to: String(parsed.to || ""), subject: String(parsed.subject || ""), body: String(parsed.body || parsed.preview || "") };
-      } catch {
-        return null;
-      }
+      return replyDraftFromRow(rows[0]);
+    },
+    async findReplyDrafts(subject) {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' order by id desc limit 40`.catch(() => []);
+      return rows.flatMap((row) => {
+        const draft = replyDraftFromRow(row);
+        return draft && sameMailSubject(draft.subject, subject) ? [draft] : [];
+      });
     },
     async insertReplyDraft(next) {
       const sql = await getSql();
@@ -338,8 +349,11 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const summary = `To ${to} · ${subject} · not sent`.slice(0, 180);
       const payload = JSON.stringify({ to, subject, body, preview: body, sourceSubject: subject });
       if (current?.id) {
-        await sql`update assistant_actions set summary = ${summary}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending'`;
-        return { id: current.id, to, subject, body };
+        const updated = await sql<{ id: number }>`update assistant_actions set summary = ${summary}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' returning id`.catch(() => []);
+        if (!updated[0]) return { id: 0, to: current.to, subject: current.subject, body: current.body };
+        const stored = await this.readReplyDraft(current.id);
+        if (!stored || stored.body !== body) return { id: 0, to: current.to, subject: current.subject, body: current.body };
+        return stored;
       }
       if (next.id) return { id: 0, to, subject, body };
       const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'email-reply-preview', ${summary}, ${payload}, 'pending') returning id`.catch(() => []);

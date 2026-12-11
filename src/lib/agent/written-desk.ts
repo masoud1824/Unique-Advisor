@@ -1,7 +1,7 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
-import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, inspectCitedForm, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
-import { dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
-import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, type InboxRead } from "../mailbox-read.ts";
+import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, formWebAlreadyAuthorized, inspectCitedForm, pendingFormRequest, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
+import { dropboxReadCompletesRequest, dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
+import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, emailSentenceRevision, applySentenceReplacement, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, savedDraftBySubject, forbidsReplyDraft, type InboxRead } from "../mailbox-read.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
@@ -104,6 +104,7 @@ export type WrittenPorts = {
   saveEmail?(subject: string, body: string): Promise<string>;
   getReplyDraft?(): Promise<OpenReplyDraft | null>;
   readReplyDraft?(id: number): Promise<OpenReplyDraft | null>;
+  findReplyDrafts?(subject: string): Promise<OpenReplyDraft[]>;
   reviseReplyDraft?(next: OpenReplyDraft): Promise<OpenReplyDraft>;
   insertReplyDraft?(next: OpenReplyDraft): Promise<OpenReplyDraft>;
   withdrawSendApprovals?(): Promise<number>;
@@ -1957,13 +1958,16 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const kind = String(args.kind || "").trim().toLowerCase();
     if (!["inbox", "calendar", "zoom", "dropbox"].includes(kind)) return { text: "Say inbox, calendar, zoom, or dropbox. Nothing was read or sent." };
     if (kind === "inbox") {
+      if (savedDraftBySubject(userText) || savedEmailDraftRead(userText)) {
+        return { text: "This asks about a saved draft, not the inbox. The inbox was not searched. Nothing was sent.", arguments: { kind: "inbox", subject: "" } };
+      }
       if (composedEmailDraft(userText) || letterCompose(userText) || negatedMention(userText, /\b(?:inbox|mailbox)\b/i)) {
         return { text: "The inbox was not searched. This request does not ask to find an existing message. Nothing was sent.", arguments: { kind: "inbox", subject: "" } };
       }
       const subject = String(args.subject || "").trim() || mailReplyRequest(userText)?.subject || "";
       if (subject && ports.readInboxSubject) {
         const found = await ports.readInboxSubject(subject);
-        const formatted = formatMailboxTurn(found);
+        const formatted = formatMailboxTurn(found, { draft: !forbidsReplyDraft(userText) });
         const preview = formatted.draft ? await emailReplyPreview(ports, formatted.draft, subject) : undefined;
         return { text: formatted.text, preview, arguments: { kind: "inbox", subject } };
       }
@@ -2141,7 +2145,7 @@ async function mailboxSubjectReply(input: {
     const detail = error instanceof Error ? error.message : "The mailbox could not be searched.";
     found = { ok: false, subject, requestUrl: "", limitation: detail.slice(0, 240) };
   }
-  const formatted = formatMailboxTurn(found);
+  const formatted = formatMailboxTurn(found, { draft: !forbidsReplyDraft(input.text) });
   const preview = formatted.draft ? await emailReplyPreview(input.ports, formatted.draft, subject) : undefined;
   return {
     ok: true,
@@ -2199,6 +2203,49 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [{ name: "draft_email", arguments: { to: composed.to, subject: composed.subject }, result: clip(reply, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  const sentenceRevision = emailSentenceRevision(input.text);
+  if (sentenceRevision) {
+    const current = input.ports.readReplyDraft
+      ? await input.ports.readReplyDraft(sentenceRevision.id).catch(() => null)
+      : null;
+    const row = current && Number(current.id) === sentenceRevision.id ? current : null;
+    const nextBody = row ? applySentenceReplacement(row.body, sentenceRevision.index, sentenceRevision.replacement) : null;
+    const saved = row && nextBody && input.ports.reviseReplyDraft
+      ? await input.ports.reviseReplyDraft({ id: row.id, to: row.to, subject: row.subject, body: nextBody })
+      : null;
+    const stored = saved && Number(saved.id) === sentenceRevision.id && input.ports.readReplyDraft
+      ? await input.ports.readReplyDraft(sentenceRevision.id).catch(() => null)
+      : saved;
+    const persisted = Boolean(stored && Number(stored.id) === sentenceRevision.id && stored.body === nextBody);
+    const reply = !row
+      ? `Draft #${sentenceRevision.id} was not found. No draft was changed. Nothing was sent.`
+      : !nextBody
+        ? `Draft #${sentenceRevision.id} does not have that sentence. No draft was changed. Nothing was sent.`
+        : persisted && stored
+          ? [
+            `Updated draft #${stored.id}. The recipient and subject were not changed. No other draft was replaced.`,
+            `To: ${stored.to}`,
+            `Subject: ${stored.subject}`,
+            "",
+            stored.body,
+            "",
+            "Nothing was sent. Nothing was booked or approved.",
+          ].join("\n")
+          : `Draft #${sentenceRevision.id} was not stored with that change. No other draft was replaced. Nothing was sent.`;
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "draft_email", arguments: { id: sentenceRevision.id, body: persisted && stored ? stored.body : "" }, result: clip(reply, 1200) }],
       inputTokens: null,
       outputTokens: null,
     };
@@ -2575,23 +2622,52 @@ export async function runWrittenDesk(input: {
     };
   }
   const mailAsk = mailReplyRequest(input.text);
-  if (mailAsk) return mailboxSubjectReply(input, mailAsk.subject, requestedModel);
-  const namedDropbox = dropboxReadLocation(input.text, input.history || []);
-  if (namedDropbox?.path && input.ports.readService) {
-    const text = await input.ports.readService("dropbox", dropboxToolRequest(namedDropbox.path, input.text));
+  const subjectAsk = savedDraftBySubject(input.text);
+  if (subjectAsk) {
+    let rows: OpenReplyDraft[] = [];
+    if (input.ports.findReplyDrafts) {
+      try { rows = await input.ports.findReplyDrafts(subjectAsk.subject); } catch { rows = []; }
+    }
+    const reply = !input.ports.findReplyDrafts
+      ? "Saved drafts could not be listed. The inbox was not searched. Nothing was changed or sent."
+      : rows.length
+        ? `${rows.map((row) => [`Saved email draft #${row.id}. The recipient, subject, and body are shown as stored.`, `To: ${row.to}`, `Subject: ${row.subject}`, "", row.body].join("\n")).join("\n\n")}\n\nThe inbox was not searched. Nothing was changed or sent.`
+        : `No saved email draft has the subject “${subjectAsk.subject}”. The inbox was not searched. Nothing was changed or sent.`;
     return {
       ok: true,
       keywordFallback: false,
-      reply: text,
+      reply,
       actions: [],
       calledModel: false,
       requestedModel,
       returnedModel: "",
       requestId: "",
-      tools: [{ name: "read_service", arguments: { kind: "dropbox", folder: namedDropbox.folder, file: namedDropbox.file, path: namedDropbox.path }, result: clip(text, 1200) }],
+      tools: [{ name: "draft_email", arguments: { subject: subjectAsk.subject }, result: clip(reply, 1200) }],
       inputTokens: null,
       outputTokens: null,
     };
+  }
+  if (mailAsk) return mailboxSubjectReply(input, mailAsk.subject, requestedModel);
+  const namedDropbox = dropboxReadLocation(input.text, input.history || []);
+  let prefetchedDropbox = "";
+  if (namedDropbox?.path && input.ports.readService) {
+    const text = await input.ports.readService("dropbox", dropboxToolRequest(namedDropbox.path, input.text));
+    if (dropboxReadCompletesRequest(input.text)) {
+      return {
+        ok: true,
+        keywordFallback: false,
+        reply: text,
+        actions: [],
+        calledModel: false,
+        requestedModel,
+        returnedModel: "",
+        requestId: "",
+        tools: [{ name: "read_service", arguments: { kind: "dropbox", folder: namedDropbox.folder, file: namedDropbox.file, path: namedDropbox.path }, result: clip(text, 1200) }],
+        inputTokens: null,
+        outputTokens: null,
+      };
+    }
+    prefetchedDropbox = text;
   }
   const held = writtenCardSendReply(input.text, input.history || []);
   if (held) {
@@ -2691,7 +2767,24 @@ export async function runWrittenDesk(input: {
     inputTokens: null,
     outputTokens: null,
   });
-  if (!transport.ok) return empty(`${transport.reason} No keyword reply was used.`, false);
+  if (!transport.ok) {
+    if (prefetchedDropbox) {
+      return {
+        ok: true,
+        keywordFallback: false,
+        reply: `${prefetchedDropbox}\n\nThe rest of the question was not answered because the model is unavailable. Nothing else was downloaded.`,
+        actions: [],
+        calledModel: false,
+        requestedModel,
+        returnedModel: "",
+        requestId: "",
+        tools: [{ name: "read_service", arguments: { kind: "dropbox" }, result: clip(prefetchedDropbox, 1200) }],
+        inputTokens: null,
+        outputTokens: null,
+      };
+    }
+    return empty(`${transport.reason} No keyword reply was used.`, false);
+  }
   const apiKey = String(input.apiKey || grokEnvKey()).trim();
   if (!apiKey) return empty(`${MODEL_OFF} The Grok key is not configured. No keyword reply was used.`, false);
   const fetchImpl = input.fetchImpl || fetch;
@@ -2774,7 +2867,13 @@ export async function runWrittenDesk(input: {
     ...history,
     { role: "user", content: input.text.slice(0, 2000) },
   ];
+  if (prefetchedDropbox) {
+    messages.push({ role: "user", content: `Dropbox result already retrieved. Answer the question from this result. Do not download again.\n\n${prefetchedDropbox.slice(0, 6000)}` });
+  }
   const tools: ToolTrace[] = [];
+  if (prefetchedDropbox && namedDropbox) {
+    tools.push({ name: "read_service", arguments: { kind: "dropbox", folder: namedDropbox.folder, file: namedDropbox.file, path: namedDropbox.path }, result: clip(prefetchedDropbox, 1200) });
+  }
   const searchBodies: string[] = [];
   const previews: WrittenPreview[] = [];
   let inputTokens = 0;
@@ -2791,6 +2890,8 @@ export async function runWrittenDesk(input: {
       const searched = searchBodies.find((text) => /Provenance:|access failure|was not searched|did not open|Web search is not connected|No form URL was invented|public search/i.test(text)) || "";
       if (searched) return finish(withDropboxSaveAsk(shownReply(searched, previews)));
     }
+    const searched = searchBodies.find((text) => /Provenance:|No form URL was invented|access failure/i.test(text)) || "";
+    if (searched) return finish(withDropboxSaveAsk(shownReply(searched, previews)));
     return finish(withDropboxSaveAsk(withPendingForm(withSearchUrls(shownReply(message, previews), searchBodies), searchBodies)));
   };
   const ensureAuthorizedSearch = async () => {
@@ -2964,6 +3065,18 @@ export async function runWrittenDesk(input: {
           traceArgs = { query: agreedPending };
         }
       }
+      if (name === "search_provider_forms" && !didAuthorizedSearch && formWebAlreadyAuthorized(input.history || [], input.text) && /Form requested:/i.test(done.text) && !/Form file:/i.test(done.text) && input.ports.searchWeb) {
+        const query = pendingFormRequest(done.text) || formRequestText(input.text, String(args.query || ""));
+        didAuthorizedSearch = true;
+        try {
+          done = { text: await input.ports.searchWeb(query) };
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : "failed";
+          done = { text: `The public search did not open (${detail.slice(0, 120)}). That is an access failure, not a missing form. Nothing was invented or sent.` };
+        }
+        traceName = "search_web";
+        traceArgs = { query };
+      }
       if (done.arguments) traceArgs = done.arguments;
       if (done.preview) previews.push(done.preview);
       if (traceName === "search_web" || name === "search_web" || name === "search_provider_forms") searchBodies.push(done.text);
@@ -3017,7 +3130,7 @@ export async function runWrittenDesk(input: {
         outputTokens,
       };
     }
-    if (calendarReply || meetingReply || dropboxReply || inboxReply) {
+    if (calendarReply || meetingReply || inboxReply || (dropboxReply && dropboxReadCompletesRequest(input.text))) {
       return {
         ok: true,
         keywordFallback: false,
