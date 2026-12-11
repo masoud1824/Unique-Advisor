@@ -1,7 +1,7 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, formWebAlreadyAuthorized, inspectCitedForm, pendingFormRequest, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
 import { dropboxFetchEndsTurn, dropboxReadCompletesRequest, dropboxReadLocation, dropboxToolRequest, openedFileReady, resolveDropboxToolArgs } from "../dropbox-read.ts";
-import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, emailSentenceRevision, applySentenceReplacement, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, savedDraftBySubject, forbidsReplyDraft, type InboxRead } from "../mailbox-read.ts";
+import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, emailSentenceRevision, applySentenceReplacement, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, savedEmailDraftReads, savedDraftBySubject, forbidsReplyDraft, type InboxRead } from "../mailbox-read.ts";
 import { mailStatusRequest } from "../mail-evidence.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
@@ -1036,7 +1036,14 @@ export function matchWrittenCard(cards: Array<{ title?: unknown }>, title: strin
   });
   const exact = named.filter((card) => card.title.toLowerCase() === wanted);
   if (exact.length === 1) return { ok: true as const, title: exact[0].title };
-  const includes = named.filter((card) => card.title.toLowerCase().includes(wanted) || wanted.includes(card.title.toLowerCase()));
+  const includes = named.filter((card) => {
+    const title = card.title.toLowerCase();
+    if (!(title.includes(wanted) || wanted.includes(title))) return false;
+    const nums = cardLabelKey(wanted).split(" ").filter((word) => /\d/.test(word));
+    if (!nums.length) return true;
+    const got = cardLabelKey(card.title).split(" ");
+    return nums.every((word) => got.includes(word));
+  });
   if (includes.length === 1) return { ok: true as const, title: includes[0].title };
   const ranked = matchCardByName(title, named.map((card) => ({ id: card.title, title: card.title })));
   if (ranked && "card" in ranked) return { ok: true as const, title: ranked.card.title };
@@ -1060,11 +1067,12 @@ export function requestedCardShows(userText: string) {
     found.push({ cardTitle: title, recipient: who });
   };
   const text = String(userText || "");
-  const titledFor = /\b((?:[A-Za-z][A-Za-z'-]*\s+){1,6})cards?\s+for\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/gu;
+  const titleWords = "[A-Z][\\p{L}'’&-]*(?:\\s+[A-Z][\\p{L}'’&-]*){0,5}(?:\\s+\\d{1,4})?";
+  const titledFor = new RegExp(`\\b(${titleWords})\\s+cards?\\s+for\\s+([A-Z][\\p{L}'’-]+(?:\\s+[A-Z][\\p{L}'’-]+){0,2})`, "gu");
   for (const match of text.matchAll(titledFor)) add(match[1], match[2]);
-  const namedTitle = /\b([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,4})\s+cards?\s+for\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/gu;
-  for (const match of text.matchAll(namedTitle)) add(match[1], match[2]);
-  const personFirst = /\b([A-Z][\p{L}'’-]+\s+[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+)?)\s+(?:the\s+|an?\s+|existing\s+)*([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,4})\s+cards?\b/gu;
+  const looseTitle = /\b((?:[A-Za-z][A-Za-z'-]*\s+){1,6})cards?\s+for\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/gu;
+  for (const match of text.matchAll(looseTitle)) add(match[1], match[2]);
+  const personFirst = new RegExp(`\\b([A-Z][\\p{L}'’-]+\\s+[A-Z][\\p{L}'’-]+(?:\\s+[A-Z][\\p{L}'’-]+)?)\\s+(?:the\\s+|an?\\s+|existing\\s+)*(${titleWords})\\s+cards?\\b`, "gu");
   const commandLead = /^(?:Show|Preview|Open|Read|Display|Look|Select|Please|Give|Report)\s+/;
   for (const match of text.matchAll(personFirst)) {
     let who = match[1].trim();
@@ -1090,7 +1098,7 @@ export function cardPreviewAsk(text: string): { cardTitle: string; recipient: st
     const cardTitle = shownTo[2].replace(/[.,;:]+$/g, "").trim();
     if (recipient && cardTitle && recipient.toLowerCase() !== cardTitle.toLowerCase()) return { cardTitle, recipient };
   }
-  const titledFromCard = allowed.match(/([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3})\s+cards?\b/u)?.[1]?.trim() || "";
+  const titledFromCard = allowed.match(/([A-Z][\p{L}'’&-]*(?:\s+[A-Z][\p{L}'’&-]*){0,5}(?:\s+\d{1,4})?)\s+cards?\b/u)?.[1]?.trim() || "";
   const labeledTitle = allowed.match(/\b(?:titled|called|named|title(?:\s+is)?)\s+[“"']?([A-Z0-9][\p{L}\p{N}'’&/-]*(?:\s+[A-Z0-9][\p{L}\p{N}'’&/-]*){0,5})/u)?.[1]?.replace(/\s+cards?$/i, "").replace(/[.,;:]+$/g, "").trim() || "";
   const titled = titledFromCard.length >= 2 ? titledFromCard : labeledTitle;
   if (titled.length < 2) return null;
@@ -1113,6 +1121,8 @@ function cardPreviewCovers(preview: WrittenPreview, pair: { cardTitle: string; r
   const title = summary.split("·")[0] || "";
   const wanted = cardLabelKey(pair.cardTitle);
   const got = cardLabelKey(title);
+  const wantedNums = wanted.split(" ").filter((word) => /\d/.test(word));
+  if (wantedNums.some((word) => !got.split(" ").includes(word))) return false;
   return Boolean(wanted && got && (got.includes(wanted) || wanted.includes(got)));
 }
 
@@ -1316,7 +1326,28 @@ export function savedLetterChoice(userText: string, lastAssistant: string) {
   return null;
 }
 
-export type LetterRevision = { title: string; id: number | null; sentence: string; makeCopy: boolean; replaceBody: boolean };
+export type LetterRevision = { title: string; id: number | null; sentence: string; makeCopy: boolean; replaceBody: boolean; replaceGreeting: boolean };
+
+function letterGreetingReplacement(plain: string) {
+  const text = plain.replace(/\s+/g, " ");
+  if (!/\b(?:salutation|greeting|opening)\b/i.test(text)) return "";
+  const quoted = text.match(/\b(?:salutation|greeting|opening)\b[^"“”]{0,180}["“]([^"”]{2,80})["”]/i)?.[1]
+    || text.match(/\b(?:salutation|greeting|opening)\b[^']{0,180}'([^']{2,80})'/i)?.[1]
+    || "";
+  if (quoted.trim()) return quoted.trim().slice(0, 80);
+  const dear = text.match(/\b(?:salutation|greeting|opening)\b[^.]{0,180}?\b(?:to|as|with|reads?)\s+(?:exact(?:ly)?\s*:?\s*)?(Dear\s+[^,.\n]{1,40},?)/i)?.[1] || "";
+  return dear.trim().slice(0, 80);
+}
+
+function replaceStoredGreeting(body: string, greeting: string) {
+  const next = greeting.replace(/\s+/g, " ").trim();
+  if (!next) return String(body || "");
+  const lines = String(body || "").replace(/\r/g, "").split("\n");
+  const index = lines.findIndex((line) => /^dear\b/i.test(line.trim()));
+  if (index >= 0) lines[index] = next;
+  else lines.unshift(next);
+  return lines.join("\n");
+}
 
 function plainLetterText(text: string) {
   return String(text || "").replace(/[‘’]/g, "'").replace(/[“”]/g, "\"");
@@ -1349,24 +1380,36 @@ function letterBodyReplacement(plain: string) {
   return marked.split(/\s+(?:Do not|Don't|Keep|Leave|Show|The email|Nothing)\b/i)[0].replace(/^["']+|["']+$/g, "").trim().slice(0, 4000);
 }
 
+function editConstraintOnly(text: string) {
+  const allowed = textOutsideNegation(plainLetterText(text))
+    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ");
+  const remaining = /\b(?:read|show|display|inspect|report|what|which|list|preview|open|find|search|cancel|withdraw|write|compose|prepare|save|turn|use|make|copy|send|book|approv\w*|creat\w*|chang\w*|edit\w*|revis\w*|replac\w*|updat\w*)\b/i.test(allowed);
+  const banned = /\bno\s+edits?\b/i.test(text) || /\b(?:do not|don't|never)\s+(?:edit|change|create|revise)\b/i.test(text);
+  return banned && !remaining;
+}
+
 /** A change to one saved e-letter. A new letter, or an explicit copy, is not an in-place edit. */
 export function letterRevisionRequest(text: string): LetterRevision | null {
   const plain = plainLetterText(text);
   const allowed = textOutsideNegation(plain);
   if (!/\be-?letters?\b/i.test(allowed) || /\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(allowed)) return null;
   if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return null;
-  const verbSource = allowed.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
-  if (!/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|set)\b/i.test(verbSource)) return null;
+  const verbSource = allowed
+    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ")
+    .replace(/\b(?:chang\w*|edit\w*|revis\w*|rewrit\w*|updat\w*|creat\w*|delet\w*|send\w*|approv\w*|book\w*|enroll\w*|insert\w*|replac\w*|add(?:ing)?)\s+(?:nothing|anything)\b/gi, " ");
+  const greeting = letterGreetingReplacement(allowed);
+  const writing = /\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|set)\b/i.test(verbSource);
+  if (!writing) return null;
   const makeCopy = /\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed);
   const id = Number(allowed.match(/\b(?:e-?letters?|letters?|copies)\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
   const title = (allowed.match(/\be-?letters?,\s+([^,]{2,120}?),\s+keep(?:ing)?\b/i)?.[1]
     || allowed.match(/\b(?:titled|called|named)\s+([^:.?\n;]{2,120}?)(?=\s+by\s+(?:adding|inserting)\b|\s+(?:and|keep|add|on|before)\b|[?.:;]|$)/i)?.[1]
     || "").replace(/^(?:the|that|saved|my|existing)\s+/i, "").replace(/[.:?]+$/g, "").trim();
-  const replacement = letterBodyReplacement(plain);
-  const sentence = replacement || letterSentence(allowed);
-  if (!title && !id) return null;
-  if (!sentence && !/\b(?:saved|existing|titled|called|named)\b/i.test(allowed) && !id) return null;
-  return { title: title.slice(0, 120), id, sentence: sentence.slice(0, 4000), makeCopy, replaceBody: Boolean(replacement) };
+  const replacement = greeting ? "" : letterBodyReplacement(plain);
+  const sentence = greeting || replacement || letterSentence(allowed);
+  if (!title && !id && !greeting) return null;
+  if (!sentence && !greeting && !/\b(?:saved|existing|titled|called|named)\b/i.test(allowed) && !id) return null;
+  return { title: title.slice(0, 120), id, sentence: sentence.slice(0, 4000), makeCopy, replaceBody: Boolean(replacement), replaceGreeting: Boolean(greeting) };
 }
 
 export type SavedLetterRead = { id: number | null; title: string };
@@ -1379,7 +1422,9 @@ export function savedLetterRead(text: string): SavedLetterRead | null {
   if (!/\be-?letters?\b/i.test(positive)) return null;
   if (/\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(positive)) return null;
   if (!/\b(?:read|show|display|inspect|open|report|which|list|identify|what)\b/i.test(positive)) return null;
-  const task = positive.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
+  const task = positive
+    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ")
+    .replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
   if (/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|creat\w*|approv\w*|send\w*|book\w*|enroll\w*)\b/i.test(task)) return null;
   const id = Number(task.match(/\b(?:e-?letters?|letters?)\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
   const title = (task.match(/\b(?:titled|called|named)\s+([^:.?\n;]{2,120}?)(?=\s+(?:and|if|show|read|do|keep|only|including|list|before|which)\b|[?.:;]|$)/i)?.[1] || "")
@@ -1965,6 +2010,7 @@ export async function resolveLetterRevision(ports: WrittenPorts, text: string, l
     refusal = `E-letter #${letterEdit.id} is titled “${byId?.title}”, not “${letterEdit.title}”. Nothing was changed or created.`;
   } else if (!target && titled.length === 1) target = titled[0];
   else if (!target && titled.length > 1) refusal = `There are ${titled.length} saved e-letters titled “${letterEdit.title}”: ${savedLetterChoices(titled)}. Tell me which one. Nothing was changed or created. The email draft was not changed.`;
+  else if (!target && letterEdit.replaceGreeting && !letterEdit.id && !letterEdit.title) refusal = "Which saved e-letter should keep that salutation? Nothing was changed or created.";
   else if (!target) refusal = `No saved e-letter${letterEdit.title ? ` is titled “${letterEdit.title}”` : ` #${letterEdit.id}`} was found. Nothing was created. The email draft was not changed.`;
   const namedDesign = ELETTER_DESIGNS.find((item) => text.toLowerCase().includes(item.name.toLowerCase()));
   if (!refusal && target && namedDesign && target.design !== namedDesign.id) {
@@ -1980,7 +2026,9 @@ export async function resolveLetterRevision(ports: WrittenPorts, text: string, l
   if (!String(letterEdit.sentence || "").trim()) {
     return { text: `Saved e-letter #${target.id}, “${target.title}”, is the only match. No exact wording was given, so nothing was written. Nothing was changed or created. The email draft was not changed.` };
   }
-  const body = letterEdit.replaceBody
+  const body = letterEdit.replaceGreeting
+    ? replaceStoredGreeting(target.body, letterEdit.sentence)
+    : letterEdit.replaceBody
     ? String(letterEdit.sentence).trim().slice(0, 4000)
     : insertBeforeSignature(target.body, letterEdit.sentence);
   const letter = { id: target.id, recipient: target.recipient, title: target.title, body, design: target.design };
@@ -2857,6 +2905,37 @@ export async function runWrittenDesk(input: {
     };
   }
   const draftRead = savedEmailDraftRead(input.text);
+  const draftReads = savedEmailDraftReads(input.text);
+  if (draftReads) {
+    const shown: string[] = [];
+    const missing: number[] = [];
+    for (const id of draftReads) {
+      let row: OpenReplyDraft | null = null;
+      if (input.ports.readReplyDraft) {
+        try { row = await input.ports.readReplyDraft(id); } catch { row = null; }
+      }
+      if (!row || Number(row.id) !== id) missing.push(id);
+      else shown.push([`Saved email draft #${row.id}. Requested saved draft #${id}.`, `To: ${row.to}`, `Subject: ${row.subject}`, "", row.body].join("\n"));
+    }
+    const reply = [
+      ...shown,
+      missing.length ? `Saved email draft #${missing.join(" and #")} was not found. Nothing was invented.` : "",
+      "The inbox was not searched. Nothing was changed, sent, or approved.",
+    ].filter(Boolean).join("\n\n");
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: draftReads.map((id) => ({ name: "draft_email", arguments: { id, read: true }, result: clip(reply, 1200) })),
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   if (draftRead) {
     let row: OpenReplyDraft | null = null;
     if (input.ports.readReplyDraft) {
@@ -3145,6 +3224,22 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [{ name: "inspect_form", arguments: { href }, result: clip(reply, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  if (editConstraintOnly(input.text)) {
+    const reply = "Nothing was changed, created, approved, or sent. The saved record was not revised.";
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "save_letter", arguments: { read: true, updated: false }, result: reply }],
       inputTokens: null,
       outputTokens: null,
     };

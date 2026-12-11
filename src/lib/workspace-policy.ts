@@ -20,7 +20,8 @@ export function withoutNegatedDelivery(text: string) {
     .trim();
 }
 
-const POSITIVE_CONTINUATION = /^[,;]\s+(?:and\s+|then\s+|but\s+)?(?:please\s+)?(?:list|show|tell|say|write|create|compose|prepare|preview|read|open|report|confirm|check|explain|identify|using|use|from|who|what|whether|which|how|give|name|include|answer|describe)\b/i;
+const POSITIVE_CONTINUATION = /^[,;]\s+(?:(?:and|then|but)\s+(?:please\s+)?)?(?:list|show|tell|say|preview|read|open|report|confirm|check|explain|identify|using|use|from|who|what|whether|which|how|give|name|include|answer|describe)\b|^[,;]\s+(?:and|then|but)\s+(?:please\s+)?(?:write|create|compose|prepare|change|edit|revise|update|replace)\b/i;
+const WITHOUT_CONTINUATION = /^[,;]\s+(?:(?:and|then|but)\s+(?:please\s+)?)?(?:list|show|tell|say|preview|read|open|report|confirm|check|explain|identify|using|use|from|who|what|whether|which|how|give|name|include|answer|describe|write|create|compose|prepare|change|edit|revise|update|replace)\b/i;
 
 /**
  * Drop a negated clause, including a comma-separated prohibition list.
@@ -34,6 +35,8 @@ export function textOutsideNegation(text: string) {
   let match: RegExpExecArray | null;
   while ((match = start.exec(raw))) {
     if (match.index < cursor) continue;
+    const starter = match[0].toLowerCase();
+    const continuation = starter === "without" ? WITHOUT_CONTINUATION : POSITIVE_CONTINUATION;
     out += raw.slice(cursor, match.index);
     let index = match.index + match[0].length;
     while (index < raw.length) {
@@ -42,7 +45,7 @@ export function textOutsideNegation(text: string) {
         index += 1;
         break;
       }
-      if ((char === "," || char === ";") && POSITIVE_CONTINUATION.test(raw.slice(index))) {
+      if ((char === "," || char === ";") && continuation.test(raw.slice(index))) {
         index += 1;
         while (raw[index] === " " || raw[index] === "\t") index += 1;
         break;

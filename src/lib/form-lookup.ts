@@ -1607,10 +1607,13 @@ export function formInspectionRequest(text: string) {
   const asksStatus = /\b(?:content-?type|https? status|status code|form number|product scope)\b/i.test(tidy);
   const asksOpen = /\b(?:open|verify|inspect)\b/i.test(tidy) && /\b(?:pdf|form file|cited|that file|the file)\b/i.test(tidy);
   if (!(asksStatus || asksOpen)) return false;
-  const refersToCited = /\b(?:the cited|that file|this file|the file)\b/i.test(tidy) || /\b(?:the|that|this)\s+pdf\b/i.test(tidy);
+  const discovering = /\b(?:find|search|look(?:\s+up)?|useful\s+links?)\b/i.test(tidy);
+  const alreadyCited = /\b(?:the cited|already cited|you opened|you found)\b/i.test(tidy);
+  if (discovering && !alreadyCited) return false;
+  const refersToCited = alreadyCited || /\b(?:that file|this file|the file)\b/i.test(tidy) || /\b(?:the|that|this)\s+pdf\b/i.test(tidy);
   const namesProvider = /\b(?:manulife|canada\s+life|empire|ivari|sun\s+life|equitable|rbc|desjardins|assumption)\b/i.test(tidy);
   if (namesProvider && !refersToCited) return false;
-  if (!refersToCited && /\b(?:find|search|look(?:\s+up)?|useful links)\b/i.test(tidy)) return false;
+  if (!refersToCited && discovering) return false;
   return true;
 }
 

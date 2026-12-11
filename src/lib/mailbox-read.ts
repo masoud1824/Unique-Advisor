@@ -39,7 +39,7 @@ export function cleanMailSubject(value: string) {
 function labeledSubject(text: string) {
   const quoted = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)(?:\s+(?:is|was|reads))?\s+["'`]([^"'`]{2,180})["'`]/i);
   if (quoted) return cleanMailSubject(quoted[1]);
-  const bare = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)(?:\s+(?:is|was|reads))?\s+([^"'`?.!]{2,160})/i);
+  const bare = text.match(/\b(?:titled|title|subject(?:\s+line)?|called|named)(?:\s+(?:is|was|reads))?\s+(?!(?:and|or|plus)\b)(?!(?:exact|complete|full|stored|recipient|body|subject)\b)([^"'`?.!]{2,160})/i);
   return bare ? cleanMailSubject(bare[1]) : "";
 }
 
@@ -141,28 +141,65 @@ export function withoutQuotedPhrases(text: string) {
 export function emailDraftNotMeeting(text: string) {
   const open = withoutQuotedPhrases(text);
   if (/\b(?:meetings?|appointments?|zoom|outlook|calendar|proposals?)\b/i.test(open)) return false;
-  if (/\b(?:e-?mail\s+draft|draft|e-?mail)\s+(?:#|number\s+|no\.?\s+)?(\d+)\b/i.test(open)) return true;
+  if (/\b(?:e-?mail\s+drafts?|drafts?|e-?mails?)\s+(?:#|numbers?(?:ed)?\s+|nos?\.?\s+|ids?\s+)?(\d+)\b/i.test(open)) return true;
   return /\b(?:e-?mail|draft)\b/i.test(open) && /\b(?:subject|body)\b/i.test(open);
 }
 
 export type SavedEmailDraftRead = { id: number };
 
-/** Show one stored email draft. A revision, a new email, or a meeting read is not this. */
-export function savedEmailDraftRead(text: string): SavedEmailDraftRead | null {
+function idsAfterDraftNoun(window: string) {
+  const ids: number[] = [];
+  let rest = window;
+  const first = rest.match(/^\s*(?:#|numbers?(?:ed)?\s+|nos?\.?\s+|ids?\s+)?(\d+)\b/i);
+  if (!first || first.index == null) return ids;
+  ids.push(Number(first[1]));
+  rest = rest.slice(first.index + first[0].length);
+  while (rest) {
+    const next = rest.match(/^\s*(?:,|and|or|&)\s*(?:#\s*)?(\d+)\b/i);
+    if (!next || next.index == null) break;
+    ids.push(Number(next[1]));
+    rest = rest.slice(next.index + next[0].length);
+  }
+  return ids.filter((id) => id > 0);
+}
+
+function draftRecordIds(text: string) {
+  const ids: number[] = [];
+  const noun = /\b(?:e-?mail\s+drafts?|drafts?)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = noun.exec(text))) {
+    ids.push(...idsAfterDraftNoun(text.slice(match.index + match[0].length, match.index + match[0].length + 64)));
+  }
+  return [...new Set(ids)];
+}
+
+function savedDraftReadIds(text: string) {
   const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
-  if (!raw || composedEmailDraft(raw) || emailBodyRevision(raw) || !emailDraftNotMeeting(raw)) return null;
+  if (!raw || composedEmailDraft(raw) || emailBodyRevision(raw) || emailSentenceRevision(raw) || !emailDraftNotMeeting(raw)) return [];
   const open = withoutQuotedPhrases(raw).replace(/\s+/g, " ").trim();
-  if (!/\b(?:show|read|display|report|tell|give|what|inspect|check)\b/i.test(open)) return null;
-  if (!/\b(?:recipient|subject|body)\b/i.test(open)) return null;
+  if (!/\b(?:show|read|display|report|tell|give|what|inspect|check)\b/i.test(open)) return [];
+  if (!/\b(?:recipient|subject|body|to)\b/i.test(open)) return [];
   const allowed = open
     .replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ")
+    .replace(/\bno\s+(?:edits?|changes?|revisions?|updates?|copies|approvals?)\b/gi, " ")
     .replace(/\b(?:pending\s+)?send\s+approvals?\b/gi, " ")
     .replace(/\bwhether\b[^.]{0,100}\bapprov\w*/gi, " ")
     .replace(/\bnot\s+authorization\b/gi, " ");
-  if (/\b(?:send|revis\w*|rewrit\w*|edit|change|update|create|modify|approve)\b/i.test(allowed)) return null;
-  const id = Number(open.match(/\b(?:e-?mail\s+draft|draft|e-?mail)\s+(?:#|number\s+|no\.?\s+|id\s+)?(\d+)\b/i)?.[1] || 0);
-  if (!id) return null;
-  return { id };
+  if (/\b(?:send|revis\w*|rewrit\w*|edit|change|update|create|modify|approve)\b/i.test(allowed)) return [];
+  return draftRecordIds(open);
+}
+
+/** Show one stored email draft. A revision, a new email, or a meeting read is not this. */
+export function savedEmailDraftRead(text: string): SavedEmailDraftRead | null {
+  const ids = savedDraftReadIds(text);
+  if (ids.length !== 1) return null;
+  return { id: ids[0] };
+}
+
+/** Show two or more stored email drafts. An inbox subject is not one of these ids. */
+export function savedEmailDraftReads(text: string): number[] | null {
+  const ids = savedDraftReadIds(text);
+  return ids.length >= 2 ? ids : null;
 }
 
 /** A question about one saved draft by its subject. An inbox search is not this. */
@@ -199,8 +236,8 @@ export function asksPendingSendStatus(text: string) {
 export function mailReplyRequest(text: string): MailReplyAsk | null {
   const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
   if (!raw || !/\b(?:e-?mails?|inbox|mailbox|messages?)\b/i.test(raw)) return null;
-  if (composedEmailDraft(raw) || emailBodyRevision(raw) || emailSentenceRevision(raw)) return null;
-  if (/\b(?:saved|unsent)\s+(?:e-?mail\s+)?draft\b/i.test(raw) && !/\b(?:inbox|mailbox)\b/i.test(raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " "))) return null;
+  if (composedEmailDraft(raw) || emailBodyRevision(raw) || emailSentenceRevision(raw) || savedEmailDraftRead(raw) || savedEmailDraftReads(raw)) return null;
+  if (/\b(?:saved|unsent)\s+(?:e-?mail\s+)?drafts?\b/i.test(raw) && !/\b(?:inbox|mailbox)\b/i.test(raw.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " "))) return null;
   if (!/\b(?:inbox|mailbox)\b/i.test(raw) && /\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(raw)) return null;
   const task = raw.replace(/\b(?:do not|don't|never|without)\b[^.]{0,120}/gi, " ");
   if (/\bcards?\b/i.test(raw) && /\b(?:preview|show|open|read|display|design|wording|stationery)\b/i.test(raw) && !/\b(?:inbox|mailbox)\b/i.test(task)) return null;

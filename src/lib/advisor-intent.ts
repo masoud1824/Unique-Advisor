@@ -542,7 +542,7 @@ export function cardLabelKey(value: string) {
     .split(/\s+/)
     .map((word) => foldToken(word))
     .map((word) => (word === "seasonal" ? "season" : word))
-    .filter((word) => word.length > 1 && !CARD_FILLER.has(word))
+    .filter((word) => (word.length > 1 || /\d/.test(word)) && !CARD_FILLER.has(word))
     .join(" ");
 }
 
@@ -558,6 +558,8 @@ export function matchCardByName(text: string, cards: CardPick[]): { card: CardPi
     if (!key) return { card, score: 0 };
     if (key === query) return { card, score: 100 };
     const titleWords = key.split(" ");
+    const queryNums = queryWords.filter((word) => /\d/.test(word));
+    if (queryNums.some((word) => !titleWords.includes(word))) return { card, score: 0 };
     const titleInQuery = titleWords.every((word) => querySet.has(word));
     const queryInTitle = queryWords.every((word) => titleWords.includes(word));
     if (queryInTitle && titleInQuery) return { card, score: 96 };
