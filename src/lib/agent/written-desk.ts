@@ -1412,6 +1412,29 @@ export function savedNewsletterPreview(text: string): SavedNewsletterPreview | n
   return { id, design: namedNewsletterDesign(task) };
 }
 
+export type SavedLibraryCompare = { newsletterId: number; letterId: number };
+
+function letterLibraryId(text: string) {
+  const direct = text.match(/\be-?letters?\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1]
+    || text.match(/\b(\d+)(?:st|nd|rd|th)?\s+(?:saved\s+|stored\s+)?e-?letters?\b/i)?.[1]
+    || "";
+  return Number(direct) || null;
+}
+
+/** Read-only comparison of one saved newsletter and one saved e-letter. A write is not this. */
+export function savedLibraryCompare(text: string): SavedLibraryCompare | null {
+  const plain = plainLetterText(text);
+  const positive = textOutsideNegation(plain);
+  if (!/\bnewsletters?\b/i.test(positive) || !/\be-?letters?\b/i.test(positive)) return null;
+  if (!/\b(?:compar(?:e|ing|ison)|contrast(?:ing)?|versus|vs\.?|both|differ(?:s|ent|ence|ences)?|alongside|side\s+by\s+side)\b/i.test(positive)) return null;
+  const task = positive.replace(/\b(?:chang\w*|send\w*|approv\w*|book\w*|enroll\w*|creat\w*|edit\w*|delet\w*|updat\w*|revis\w*)\s+(?:nothing|anything)\b/gi, " ");
+  if (/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|creat\w*|delet\w*|send\w*|book\w*|enroll\w*|approv\w*)\b/i.test(task)) return null;
+  const newsletterId = newsletterLibraryId(positive);
+  const letterId = letterLibraryId(positive);
+  if (!newsletterId || !letterId) return null;
+  return { newsletterId, letterId };
+}
+
 /** Revise intent that must not fall through to a new-letter insert. A copy or a brand-new letter is not this. */
 export function asksToReviseSavedLetter(text: string) {
   if (letterRevisionRequest(text)?.makeCopy) return false;
@@ -2427,7 +2450,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
   return [
     "You are the written assistant for one signed-in advisor.",
     "The conversation, the open draft, and the tools are your context. You decide whether this is an edit, a new draft, a search, or a schedule. Do not let one word choose the workflow.",
-    "You decide the action from the conversation and the tools. Do not guess a missing template, contact, link, or appointment. If a tool does not return it, say it was not returned. Do not say a Dropbox file was missing unless the Dropbox tool result says the download failed. Do not switch the advisor to a different library.",
+    "You decide the action from the conversation and the tools. Do not guess a missing template, contact, link, or appointment. Do not say a record was not returned unless that record's own tool was called and reported it missing or failed. An omitted tool is not evidence that the record is missing. Do not say a Dropbox file was missing unless the Dropbox tool result says the download failed. Do not switch the advisor to a different library.",
     "Newsletter designs, greeting cards, e-letter templates, and drip campaigns are four different libraries. Never say a library is missing when it is listed below. Never offer a greeting card when the advisor asked for a letter template.",
     "Creating or sending a card, newsletter, letter, or drip campaign means showing it on that library's template. Use preview_card, save_newsletter, save_letter or apply_eletter_template, or preview_campaign. Do not answer with an unformatted note. Do not invent a template name or a card message.",
     "A letter uses save_letter, which places it on an e-letter template. Putting that letter on another template uses apply_eletter_template. Keep the same recipient and wording. list_templates can show any library.",
@@ -2813,6 +2836,78 @@ export async function runWrittenDesk(input: {
     };
   }
   const priorForChoice = [...(input.history || [])].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  const compared = savedLibraryCompare(input.text);
+  if (compared) {
+    const newsletterAt = input.text.toLowerCase().search(/\bnewsletters?\b/);
+    const letterAt = input.text.toLowerCase().search(/\be-?letters?\b/);
+    const newsFirst = newsletterAt >= 0 && newsletterAt <= letterAt;
+    const readNewsletter = async () => {
+      if (!input.ports.readSavedNewsletter) return { text: `Saved newsletter #${compared.newsletterId}. The newsletter library is not connected on this turn, so it was not looked up. It is not reported as missing.`, called: false };
+      try {
+        const draft = await input.ports.readSavedNewsletter(compared.newsletterId);
+        if (!draft) return { text: `Saved newsletter #${compared.newsletterId}. The newsletter library was read. It is not in this library. Nothing was invented.`, called: true };
+        const sections = draft.sections.map((section, index) => `${index + 1}. ${section.title}: ${section.body}`).join("\n");
+        return {
+          text: [`Saved newsletter #${draft.letterId || compared.newsletterId}. Retrieved from the newsletter library.`, `Title: ${draft.title || "(no title stored)"}`, `Design: ${draft.design || "not stored"}`, sections || "No sections are stored."].join("\n"),
+          called: true,
+        };
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "failed";
+        return { text: `Saved newsletter #${compared.newsletterId}. The newsletter library was asked and the read failed (${detail.slice(0, 160)}). This is not a missing record.`, called: true };
+      }
+    };
+    const readLetter = async () => {
+      if (!input.ports.readSavedLetter && !input.ports.listSavedLetters) return { text: `Saved e-letter #${compared.letterId}. The e-letter library is not connected on this turn, so it was not looked up. It is not reported as missing.`, called: false };
+      try {
+        const row = input.ports.readSavedLetter
+          ? await input.ports.readSavedLetter(compared.letterId)
+          : (await input.ports.listSavedLetters?.())?.find((item) => item.id === compared.letterId) || null;
+        if (!row) return { text: `Saved e-letter #${compared.letterId}. The e-letter library was read. It is not in this library. Nothing was invented.`, called: true };
+        const known = ELETTER_DESIGNS.find((item) => item.id === row.design);
+        return {
+          text: [`Saved e-letter #${row.id}. Retrieved from the e-letter library.`, `Title: ${row.title || "(no title stored)"}`, `Recipient: ${row.recipient || "not stored separately"}`, `Template: ${known ? known.name : (row.design || "not stored")}`, "", row.body || "The stored body is not an e-letter pack, so the wording was not invented."].join("\n"),
+          called: true,
+        };
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "failed";
+        return { text: `Saved e-letter #${compared.letterId}. The e-letter library was asked and the read failed (${detail.slice(0, 160)}). This is not a missing record.`, called: true };
+      }
+    };
+    let newsletterRead: { text: string; called: boolean };
+    let letterRead: { text: string; called: boolean };
+    if (newsFirst) {
+      newsletterRead = await readNewsletter();
+      letterRead = await readLetter();
+    } else {
+      letterRead = await readLetter();
+      newsletterRead = await readNewsletter();
+    }
+    const ordered = newsFirst ? [newsletterRead, letterRead] : [letterRead, newsletterRead];
+    const reply = [
+      ordered[0].text,
+      "",
+      ordered[1].text,
+      "",
+      "Both requested records were handled before this comparison. An uncalled library is not a missing record. Nothing was changed, created, approved, or sent.",
+    ].join("\n");
+    const tools = [
+      newsletterRead.called ? { name: "read_saved_newsletter", arguments: { id: compared.newsletterId }, result: clip(newsletterRead.text, 1200) } : null,
+      letterRead.called ? { name: "read_saved_letter", arguments: { id: compared.letterId }, result: clip(letterRead.text, 1200) } : null,
+    ].filter((item): item is { name: string; arguments: { id: number }; result: string } => Boolean(item));
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools,
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const chosenLetterId = savedLetterChoice(input.text, priorForChoice);
   const letterRead = savedLetterRead(input.text) || (chosenLetterId ? { id: chosenLetterId, title: "" } : null);
   if (letterRead) {

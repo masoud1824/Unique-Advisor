@@ -29,6 +29,7 @@ import {
   letterRevisionRequest,
   savedLetterRead,
   savedNewsletterPreview,
+  savedLibraryCompare,
   meetingCancelOnly,
   dripPreviewAsk,
   editorStationeryName,
@@ -3925,6 +3926,162 @@ describe("acceptance routing", () => {
     }, modelDropped);
     assert.match(restored.savedDraft?.sections[2].body || "", /phone conversation would be easier/);
     assert.match(restored.savedDraft?.sections[2].body || "", /Warm regards,\nMasoud Zangeneh/);
+  });
+
+  it("reads both a saved newsletter and a saved e-letter before comparing them", async () => {
+    const ask = "Compare saved newsletter 6 with saved e-letter 11. Do not change either.";
+    const reversed = "Please contrast saved e-letter number 11 with the saved newsletter numbered 6. Leave both unchanged and send nothing.";
+    const alone = "Read saved e-letter 11 only. Show its stored title, recipient, template and exact full body. Do not edit, create, approve or send anything.";
+    assert.deepEqual(savedLibraryCompare(ask), { newsletterId: 6, letterId: 11 });
+    assert.deepEqual(savedLibraryCompare(reversed), { newsletterId: 6, letterId: 11 });
+    assert.equal(savedLibraryCompare(alone), null);
+    assert.equal(savedLibraryCompare("Preview newsletter number 6. Do not save or send."), null);
+    assert.deepEqual(savedLetterRead(alone), { id: 11, title: "" });
+    const newsletter = {
+      title: "Fictional Notes",
+      design: "pine",
+      letterId: 6,
+      sections: [{ title: "Desk", body: "A fictional newsletter sentence." }],
+    };
+    const letter = {
+      id: 11,
+      title: "Fictional Acceptance",
+      recipient: "Casey Sample",
+      design: "azure",
+      body: "Dear Casey Sample,\n\nA fictional acceptance sentence.",
+    };
+    const history = [
+      { role: "user" as const, content: "Read saved newsletter 2 and saved e-letter 99." },
+      { role: "assistant" as const, content: "Saved newsletter #2 Other Notes. Saved e-letter #99 Other Letter. The e-letter was not returned." },
+    ];
+    const desk = (letterMode: "found" | "missing" | "failed" | "unconnected") => {
+      const calls: string[] = [];
+      let writes = 0;
+      return {
+        calls,
+        writes: () => writes,
+        ports: {
+          ...ports(),
+          async readSavedNewsletter(id: number) {
+            calls.push(`newsletter:${id}`);
+            if (id === 6) return { ...newsletter, sections: newsletter.sections.map((section) => ({ ...section })) };
+            return null;
+          },
+          async readSavedLetter(id: number) {
+            calls.push(`letter:${id}`);
+            if (letterMode === "failed") throw new Error("socket closed");
+            if (letterMode === "missing" || id !== 11) return null;
+            return { ...letter };
+          },
+          async listSavedLetters() {
+            calls.push("list-letters");
+            return [{ ...letter }];
+          },
+          async saveLetter() { writes += 1; throw new Error("a comparison must not save a letter"); },
+          async updateLetter() { writes += 1; throw new Error("a comparison must not update a letter"); },
+          async saveDraft() { writes += 1; throw new Error("a comparison must not save a newsletter"); },
+          async reviseReplyDraft() { writes += 1; throw new Error("a comparison must not revise a draft"); },
+          async insertReplyDraft() { writes += 1; throw new Error("a comparison must not insert a draft"); },
+        },
+      };
+    };
+    const expectBoth = (result: Awaited<ReturnType<typeof dispatchTypedAdvisor>>, calls: string[]) => {
+      assert.equal(result.calledModel, false);
+      assert.deepEqual(calls, calls[0]?.startsWith("newsletter") ? ["newsletter:6", "letter:11"] : ["letter:11", "newsletter:6"]);
+      assert.deepEqual(result.tools.map((item) => item.name), ["read_saved_newsletter", "read_saved_letter"]);
+      assert.equal(result.tools[0]?.arguments.id, 6);
+      assert.equal(result.tools[1]?.arguments.id, 11);
+      assert.match(result.reply, /Retrieved from the newsletter library/);
+      assert.match(result.reply, /Retrieved from the e-letter library/);
+      assert.match(result.reply, /Fictional Notes/);
+      assert.match(result.reply, /A fictional newsletter sentence/);
+      assert.match(result.reply, /Fictional Acceptance/);
+      assert.match(result.reply, /Casey Sample/);
+      assert.match(result.reply, /A fictional acceptance sentence/);
+      assert.match(result.reply, /An uncalled library is not a missing record/);
+      assert.doesNotMatch(result.reply, /was not returned|Other Notes|Other Letter|#2\b|#99\b/);
+      assert.equal(result.actions.length, 0);
+    };
+    const first = desk("found");
+    expectBoth(await dispatchTypedAdvisor({
+      text: ask,
+      history,
+      ports: first.ports,
+      fetchImpl: async () => { throw new Error("a library comparison must not call the model"); },
+    }), first.calls);
+    assert.equal(first.writes(), 0);
+    assert.match((await dispatchTypedAdvisor({
+      text: ask,
+      history,
+      ports: first.ports,
+      fetchImpl: async () => { throw new Error("a library comparison must not call the model"); },
+    })).reply, /Retrieved from the newsletter library[\s\S]*Retrieved from the e-letter library/);
+    const fresh = desk("found");
+    const reversedResult = await dispatchTypedAdvisor({
+      text: reversed,
+      history: [],
+      ports: fresh.ports,
+      fetchImpl: async () => { throw new Error("a fresh reversed comparison must not call the model"); },
+    });
+    expectBoth(reversedResult, fresh.calls);
+    assert.match(reversedResult.reply, /Retrieved from the e-letter library[\s\S]*Retrieved from the newsletter library/);
+    assert.equal(fresh.writes(), 0);
+    const missing = desk("missing");
+    const missingResult = await dispatchTypedAdvisor({
+      text: ask,
+      history: [],
+      ports: missing.ports,
+      fetchImpl: async () => { throw new Error("a missing letter must not call the model"); },
+    });
+    assert.equal(missingResult.calledModel, false);
+    assert.deepEqual(missing.calls, ["newsletter:6", "letter:11"]);
+    assert.match(missingResult.reply, /Retrieved from the newsletter library/);
+    assert.match(missingResult.reply, /The e-letter library was read/);
+    assert.match(missingResult.reply, /not in this library/);
+    assert.doesNotMatch(missingResult.reply, /was not returned|Fictional Acceptance/);
+    assert.equal(missing.writes(), 0);
+    const failed = desk("failed");
+    const failedResult = await dispatchTypedAdvisor({
+      text: reversed,
+      history,
+      ports: failed.ports,
+      fetchImpl: async () => { throw new Error("a failed letter read must not call the model"); },
+    });
+    assert.equal(failedResult.calledModel, false);
+    assert.deepEqual(failed.calls, ["letter:11", "newsletter:6"]);
+    assert.match(failedResult.reply, /read failed \(socket closed\)/);
+    assert.match(failedResult.reply, /not a missing record/);
+    assert.match(failedResult.reply, /Retrieved from the newsletter library/);
+    assert.doesNotMatch(failedResult.reply, /was not returned|not in this library|Other Letter/);
+    assert.equal(failed.writes(), 0);
+    const unconnected = desk("unconnected");
+    delete (unconnected.ports as { readSavedLetter?: unknown }).readSavedLetter;
+    delete (unconnected.ports as { listSavedLetters?: unknown }).listSavedLetters;
+    const omitted = await dispatchTypedAdvisor({
+      text: ask,
+      history: [],
+      ports: unconnected.ports,
+      fetchImpl: async () => { throw new Error("an omitted letter tool must not call the model"); },
+    });
+    assert.equal(omitted.calledModel, false);
+    assert.deepEqual(omitted.tools.map((item) => item.name), ["read_saved_newsletter"]);
+    assert.match(omitted.reply, /Retrieved from the newsletter library/);
+    assert.match(omitted.reply, /not looked up/);
+    assert.match(omitted.reply, /not reported as missing/);
+    assert.doesNotMatch(omitted.reply, /was not returned|not in this library/);
+    const single = desk("found");
+    const onlyLetter = await dispatchTypedAdvisor({
+      text: alone,
+      history,
+      ports: single.ports,
+      fetchImpl: async () => { throw new Error("a single letter read must not call the model"); },
+    });
+    assert.equal(onlyLetter.calledModel, false);
+    assert.deepEqual(single.calls, ["letter:11"]);
+    assert.match(onlyLetter.reply, /Saved e-letter #11/);
+    assert.match(onlyLetter.reply, /Fictional Acceptance/);
+    assert.doesNotMatch(onlyLetter.reply, /Retrieved from the newsletter library|was not returned|Other Letter/);
+    assert.equal(single.writes(), 0);
   });
 });
 

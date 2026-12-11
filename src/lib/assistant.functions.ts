@@ -21,7 +21,7 @@ import { websiteButtonHtml } from "@/lib/advisor-website";
 import { ASSISTANT_LOCK, assistantGate, decideAction, decideSend, parseAssistantSettings } from "@/lib/assistant-policy";
 import { loadClientBook, readDefaultRules, readRules, runAdvisorMorning, sourceClientReport, writeDefaultRules, writeRules } from "@/lib/assistant-work";
 import { CARDS, personalize } from "@/lib/catalog";
-import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard, setDailyBirthdayCards, reportContactBirthdays } from "@/lib/birthday-desk";
+import { readBirthdayDesk, nextBirthdayCard, birthdayCardPool, differentBirthdayCard, setDailyBirthdayCards, reportContactBirthdays, birthdayControlReport } from "@/lib/birthday-desk";
 import { birthdayCardsToSend, birthdayRequestReply, claimKey, personHasBirthday, planBirthdayRun, yesterday, zonedParts, type BirthdayClaim, type BirthdayPerson } from "@/lib/birthday-job";
 import { configuredModelId, grokEnvKey, XAI_BASE } from "@/lib/agent/model-config.ts";
 import { dispatchTypedAdvisor, modelWrittenTurn } from "@/lib/agent/written-desk.ts";
@@ -2809,7 +2809,7 @@ async function birthdaySettingsReply(advisorId: number) {
     lastRun = "";
   }
   const lines = [
-    `Daily birthday cards are ${desk.storedEnabled ? "on" : "off"}.`,
+    birthdayControlReport({ preference: desk.storedEnabled, execution: "unknown" }),
     `The check is at 9:00 in ${desk.timezone}.`,
     desk.feb29 === "march1" ? "A February 29 birthday is observed on March 1." : "A February 29 birthday is skipped when the year is not a leap year.",
     desk.cardTitle.trim() ? `The saved card is ${desk.cardTitle.trim()}.` : "No single card is locked. A birthday card is chosen from the library.",

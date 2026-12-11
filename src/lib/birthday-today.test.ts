@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { birthdayCardReport, birthdayCardsToSend, birthdayRequestReply, claimKey, todaysBirthdayReport, type BirthdayPerson } from "./birthday-job.ts";
-import { nextBirthdayCard, differentBirthdayCard, reportContactBirthdays } from "./birthday-desk.ts";
+import { nextBirthdayCard, differentBirthdayCard, reportContactBirthdays, birthdayControlReport, birthdayTodayDeskReply } from "./birthday-desk.ts";
 
 describe("today's birthday report", () => {
   it("uses the advisor date and a real claim, and does not guess a send", async () => {
@@ -104,5 +104,50 @@ describe("today's birthday report", () => {
     assert.match(listed, /Nastaran Sample: not sent/);
     assert.doesNotMatch(listed, /Other Sample/);
     assert.doesNotMatch(listed, /No birthday record was loaded/);
+    assert.match(listed, /Advisor preference: off/);
+    assert.match(listed, /Effective server-job status: unknown/);
+    assert.doesNotMatch(listed, /At 9:00 the saved card is sent/);
+  });
+
+  it("keeps a stored on preference separate from an unknown job and does not write", async () => {
+    const on = birthdayControlReport({ preference: true, execution: "unknown" });
+    assert.match(on, /Advisor preference: on/);
+    assert.match(on, /stored dashboard switch, not a running job/);
+    assert.match(on, /Effective server-job status: unknown/);
+    assert.match(on, /No server-job status was read/);
+    assert.match(on, /preference was not treated as execution/);
+    assert.match(on, /No job was run and the setting was not changed/);
+    assert.doesNotMatch(on, /At 9:00|sent once|job is running|will be sent/i);
+    const off = birthdayControlReport({ preference: false, execution: "unknown" });
+    assert.match(off, /Advisor preference: off/);
+    assert.match(off, /Effective server-job status: unknown/);
+    const unread = birthdayControlReport({ preference: null });
+    assert.match(unread, /Advisor preference: unknown/);
+    assert.match(unread, /dashboard switch was not read/);
+    const shown = birthdayTodayDeskReply({ names: ["Nastaran Sample"], daily: "on", mailBlocked: true });
+    assert.match(shown, /Nastaran Sample has a birthday today/);
+    assert.match(shown, /Advisor preference: on/);
+    assert.match(shown, /Effective server-job status: unknown/);
+    assert.match(shown, /no card was emailed/);
+    assert.doesNotMatch(shown, /At 9:00 the saved card/);
+    const writes: string[] = [];
+    const sql = {
+      async query(text: string) {
+        if (/^\s*(insert|update|delete)\b/i.test(text)) writes.push(text);
+        if (text.includes("from birthday_settings")) return [{ timezone: "America/Toronto", feb29: "skip", enabled: true, template_version: 1, confirmed_version: 1, card_title: "Birthday Wishes", source: "desk" }];
+        if (text.includes("from contacts")) return [{ id: 4, full_name: "Nastaran Sample", email: "n@example.invalid", birthday: "1990-12-06", tags: "" }];
+        if (text.includes("from saved_cards")) return [{ id: 1, title: "Birthday Wishes", message: "Happy birthday." }];
+        if (text.includes("from birthday_notices")) return [];
+        if (text.includes("from messages")) return [];
+        if (text.startsWith("select advisor_id")) return [{ advisor_id: 7 }];
+        return [];
+      },
+    };
+    const listed = await reportContactBirthdays(sql, 7, "today", new Date("2026-12-06T18:00:00Z"));
+    assert.match(listed, /Nastaran Sample: not sent/);
+    assert.match(listed, /Advisor preference: on/);
+    assert.match(listed, /Effective server-job status: unknown/);
+    assert.doesNotMatch(listed, /At 9:00 the saved card is sent|job is running/);
+    assert.deepEqual(writes, []);
   });
 });

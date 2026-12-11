@@ -125,7 +125,8 @@ export async function reportContactBirthdays(sql: BirthdaySql, advisorId: number
   const [year, month, day] = date.split("-");
   const due = people.filter((person) => personHasBirthday(person, { year, month, day, hour: "12", minute: "00", date }, desk.feb29));
   const label = when === "yesterday" ? "Yesterday's birthdays" : "Today's birthdays";
-  if (!due.length) return when === "yesterday" ? "Nobody in your contacts had a birthday yesterday. Nothing was sent." : "Nobody in your contacts has a birthday today. Nothing was sent.";
+  const control = `\n\n${birthdayControlReport({ preference: desk.storedEnabled, execution: "unknown" })}`;
+  if (!due.length) return `${when === "yesterday" ? "Nobody in your contacts had a birthday yesterday. Nothing was sent." : "Nobody in your contacts has a birthday today. Nothing was sent."}${control}`;
   const birthdayTitles = new Set(birthdayCardPool(desk.cards).map((card) => card.title.trim().toLowerCase()).filter(Boolean));
   let mailed: Array<Record<string, unknown>> = [];
   try {
@@ -144,7 +145,7 @@ export async function reportContactBirthdays(sql: BirthdaySql, advisorId: number
     }))];
     return sent.length ? `${person.name}: ${sent.join(", ")} sent` : `${person.name}: not sent`;
   });
-  return `${label}, ${date}:\n\n${lines.join("\n")}`;
+  return `${label}, ${date}:\n\n${lines.join("\n")}${control}`;
 }
 
 export async function saveBirthdaySettings(
@@ -218,17 +219,29 @@ export async function pauseBirthdayCheck(sql: BirthdaySql, advisorId: number) {
   return { ok: true as const, ...desk, sent: false as const };
 }
 
+export function birthdayControlReport(input: { preference: boolean | null; execution?: "armed" | "not-armed" | "unknown" | null }) {
+  const preference = input.preference === null
+    ? "Advisor preference: unknown. The dashboard switch was not read."
+    : input.preference
+      ? "Advisor preference: on. This is the stored dashboard switch, not a running job."
+      : "Advisor preference: off. This is the stored dashboard switch, not a running job.";
+  const execution = input.execution === "armed"
+    ? "Effective server-job status: armed. No job was run from this reply."
+    : input.execution === "not-armed"
+      ? "Effective server-job status: not armed. No job was run from this reply."
+      : "Effective server-job status: unknown. No server-job status was read. The preference was not treated as execution. No job was run and the setting was not changed.";
+  return `${preference}\n${execution}`;
+}
+
 export function birthdayTodayDeskReply(input: { names: string[]; daily: "on" | "off"; mailBlocked: boolean }) {
   const people = input.names.length === 0
     ? "Nobody in your contacts has a birthday today."
     : input.names.length === 1
       ? `${input.names[0]} has a birthday today.`
       : `${input.names.join(", ")} have a birthday today.`;
-  const control = input.daily === "on"
-    ? "Daily birthday cards are on. At 9:00 the saved card goes to each of those contacts once and is not sent again that year."
-    : "Daily birthday cards are off. The dashboard button turns them on. This message did not turn them on.";
+  const control = birthdayControlReport({ preference: input.daily === "on", execution: "unknown" });
   const mail = input.mailBlocked ? "This desk does not send mail, so no card was emailed." : "Nothing was sent from this message.";
-  return `${people} ${control} ${mail}`;
+  return `${people}\n${control}\n${mail}`;
 }
 
 export function birthdaySwitchOn(value: unknown) {

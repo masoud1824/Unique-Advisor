@@ -127,13 +127,12 @@ export function TodayBirthdays({ slug, code }: { slug: string; code: string; onS
   }
 
   const on = report?.daily === "on";
+  const preference = on
+    ? "Advisor preference: on. This is the stored dashboard switch, not a running job."
+    : "Advisor preference: off. This is the stored dashboard switch, not a running job.";
   const status = !report
     ? ""
-    : on
-      ? report.mailBlocked
-        ? "Daily birthday cards are on. At 9:00 this desk looks. Mail is not sent from this copy, and a card is not marked sent twice."
-        : "Daily birthday cards are on. At 9:00 the saved card is sent once. It is not sent again that year."
-      : "Daily birthday cards are off. Nothing is sent until you turn them on.";
+    : `${preference} Effective server-job status: unknown. No server-job status was read. The preference was not treated as execution.`;
 
   return (
     <section className="ua-panel mb-6 p-6" data-todays-birthdays>
