@@ -1,4 +1,5 @@
 import { explicitSendRefusal, stripRetryLimits } from "./send-refusal.ts";
+import { calendarReadForbidden } from "../advisor-intent.ts";
 import { zonedInstant } from "../meeting-time.ts";
 
 export type MeetingPayload = {
@@ -156,7 +157,7 @@ export function zonedLocalToUtc(local: string, timeZone: string) {
   return instant ? instant.toISOString().replace(".000Z", "Z") : "";
 }
 
-export type CalendarWindowEvent = { title: string; start: string; end: string; source?: string };
+export type CalendarWindowEvent = { title: string; start: string; end: string; source?: string; id?: string; join?: string; attendees?: string[] };
 
 export type CalendarWindowRead = {
   connected: boolean;
@@ -232,6 +233,131 @@ export function capabilityStatusText(status: StoredCapabilityStatus) {
       : "Zoom meeting write is not visible on the stored token, so it is unconfirmed.";
   const blocked = status.writesBlocked ? "Write calls are blocked." : "";
   return [microsoft, zoom, blocked, "No token is shown. Nothing was created, sent, or changed."].filter(Boolean).join(" ");
+}
+
+export type ZoomMeetingRead = {
+  found: boolean;
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  join: string;
+  error: string;
+};
+
+/** A Zoom meeting id written in this request. A short proposal number is not one. */
+export function namedZoomMeetingId(text: string) {
+  return String(text || "").match(/\bzoom(?:\s+meeting)?\s+#?(\d{6,})\b/i)?.[1] || "";
+}
+
+function inspectionRefusesWrite(text: string) {
+  if (refusesMeetingWrite(text)) return true;
+  const stripped = stripRetryLimits(text);
+  if (/\b(?:do not|don't|never)\b[^.]{0,80}\b(?:approve|create|send|edit|cancel|resend|book)\b/i.test(stripped)) return true;
+  return /\b(?:do not|don't|never)\s+(?:retry|resend|repeat|recreate)\b[^.]{0,100}\b(?:edit|cancel|approve|book)\b/i.test(text);
+}
+
+/** Show the stored proposal when this request does not itself state a clock. */
+export function asksForSavedMeetingRecord(text: string) {
+  const tidy = String(text || "");
+  if (statedInterval(tidy) || calendarReadForbidden(tidy) || !inspectionRefusesWrite(tidy)) return false;
+  const names = /\bpending meeting #\d+\b/i.test(tidy)
+    || /\b(?:saved|stored)\b[^.]{0,60}\b(?:title|recipient|interval|proposal|meeting|status)\b/i.test(tidy);
+  return names && /\b(?:show|confirm|report|check|read|verify|look)\b/i.test(tidy);
+}
+
+/** Read a provider object already named or already stored. Not a create. */
+export function asksForProviderReceipt(text: string) {
+  const tidy = String(text || "");
+  const zoomId = namedZoomMeetingId(tidy);
+  if ((calendarReadForbidden(tidy) && !zoomId) || !inspectionRefusesWrite(tidy)) return false;
+  const asks = /\b(?:read|verify|confirm|check|report|show|look)\b/i.test(tidy);
+  const target = Boolean(zoomId)
+    || /\b(?:attendees?|join\s+link|already\s+created|how\s+many)\b/i.test(tidy)
+    || /\b(?:completed|finished)\b[^.]{0,40}\bmeetings?\b/i.test(tidy);
+  return asks && target;
+}
+
+function statusSentence(row: StoredMeeting) {
+  if (row.status === "pending") return `Pending meeting #${row.id} version ${row.version} was not changed.`;
+  return `Meeting #${row.id} version ${row.version} is ${row.status}. It was not changed.`;
+}
+
+/** Saved row and this turn's reads. Earlier chat is not a source. */
+export function providerReadReport(input: {
+  row: StoredMeeting | null;
+  userText: string;
+  interval: StatedInterval | null;
+  window: CalendarWindowRead | null;
+  zoom: ZoomMeetingRead | null;
+  capabilities: StoredCapabilityStatus | null;
+  destinationLine: string;
+  readCalendar: boolean;
+}) {
+  const lines = ["Meeting record:", "This result is from the saved meeting and the current read. It is not taken from an earlier message."];
+  const namedId = String(input.userText || "").match(/\bmeeting\s+#(\d+)\b/i);
+  const namedVersion = String(input.userText || "").match(/\bversion\s+(\d+)\b/i);
+  if (!input.row) {
+    lines.push("No saved meeting was found for this advisor. The date was not taken from an earlier message.");
+  } else {
+    const row = input.row;
+    lines.push(statusSentence(row));
+    lines.push(`Title: ${row.payload.title}`);
+    lines.push(`Recipient: ${row.payload.recipient}`);
+    lines.push(`When: ${row.payload.startLocal} to ${row.payload.endLocal} ${row.payload.timeZone}`);
+    lines.push(`Status: ${row.status}`);
+    if (namedId && (Number(namedId[1]) !== row.id || (namedVersion && Number(namedVersion[1]) !== row.version))) {
+      lines.push(`Meeting #${namedId[1]}${namedVersion ? ` version ${namedVersion[1]}` : ""} is not the saved proposal (#${row.id} version ${row.version}). It was not executed. The saved proposal was not changed.`);
+    }
+    const zoomId = String(row.receipts.zoomId || "");
+    const join = String(row.receipts.join || "");
+    const outlookId = String(row.receipts.outlookId || "");
+    if (zoomId || outlookId) {
+      const parts = [
+        "Stored receipts:",
+        zoomId ? `Zoom ${zoomId}.` : "No Zoom id.",
+        join ? `Join link: ${join}.` : "",
+        outlookId ? `Outlook event ${outlookId}.` : "No Outlook event id.",
+        "No separate email was sent.",
+      ];
+      lines.push(parts.filter(Boolean).join(" "));
+    } else {
+      lines.push("Stored receipts: no Zoom id and no Outlook event id. This check did not create either one.");
+    }
+  }
+  if (input.readCalendar) {
+    if (!input.interval) {
+      lines.push("The saved interval was not available, so Outlook was not checked. Availability was not inferred.");
+    } else {
+      lines.push(calendarConflictReport({
+        interval: input.interval,
+        window: input.window,
+        pending: input.row?.status === "pending" ? { id: input.row.id, version: input.row.version } : null,
+      }));
+      const startUtc = Date.parse(zonedLocalToUtc(input.interval.startLocal, input.interval.timeZone));
+      const endUtc = Date.parse(zonedLocalToUtc(input.interval.endLocal, input.interval.timeZone));
+      const overlaps = input.window && Number.isFinite(startUtc) && Number.isFinite(endUtc)
+        ? input.window.events.filter((event) => eventOverlaps(event, startUtc, endUtc))
+        : [];
+      lines.push(`Matching Outlook events for this exact interval: ${overlaps.length}.`);
+      for (const event of overlaps) {
+        const people = (event.attendees || []).filter(Boolean).join(", ");
+        if (people) lines.push(`Attendees: ${people}.`);
+        if (event.join) lines.push(`Join link on the Outlook event: ${event.join}`);
+      }
+    }
+  }
+  if (input.zoom) {
+    if (input.zoom.found) {
+      lines.push(`Zoom read ${input.zoom.id}: title ${input.zoom.title || "not returned"}, start ${input.zoom.start || "not returned"}, end ${input.zoom.end || "not returned"}, join link ${input.zoom.join || "not returned"}.`);
+    } else {
+      lines.push(`Zoom meeting ${input.zoom.id || "unnamed"} was not read. ${input.zoom.error} Nothing was changed.`);
+    }
+  }
+  if (input.capabilities) lines.push(capabilityStatusText(input.capabilities));
+  if (input.destinationLine) lines.push(input.destinationLine);
+  lines.push("Nothing was created, sent, edited, or cancelled on this check.");
+  return lines.join("\n");
 }
 
 export function graphCalendarEvent(payload: MeetingPayload, join: string) {

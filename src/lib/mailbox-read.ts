@@ -43,6 +43,21 @@ function labeledSubject(text: string) {
   return bare ? cleanMailSubject(bare[1]) : "";
 }
 
+export type ComposedEmail = { to: string; subject: string; body: string; keepPrevious: boolean };
+
+/** A new unsent email, with its own recipient, subject, and body. Not an inbox search. */
+export function composedEmailDraft(text: string): ComposedEmail | null {
+  const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
+  if (!/\b(?:create|write|compose|prepare)\b/i.test(raw) || !/\b(?:e-?mail|draft)\b/i.test(raw)) return null;
+  if (/\b(?:e-?letters?|newsletters?|drip|campaign|greeting\s+cards?)\b/i.test(raw)) return null;
+  if (/\b(?:inbox|mailbox|find|search|look\s+for)\b/i.test(raw)) return null;
+  const to = raw.match(/\bto\s+([a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i)?.[1]?.toLowerCase() || "";
+  const subject = cleanMailSubject(raw.match(/\bsubject\s*:?\s+(.+?)(?=\s+(?:exact\s+)?body\s*:|\s+show\s+the\b|\s+do\s+not\b|$)/i)?.[1] || "");
+  const body = String(raw.match(/\b(?:exact\s+)?body\s*:\s+(.+?)(?=\s+show\s+the\b|\s+do\s+not\b|$)/i)?.[1] || "").trim();
+  if (!to || subject.length < 2 || body.length < 2) return null;
+  return { to, subject, body, keepPrevious: /\b(?:do not|don't|never)\b[^.]{0,80}\breplace\b/i.test(raw) };
+}
+
 /**
  * A request to find or read one email by the subject the advisor wrote.
  * “Do not book a meeting” is a prohibition, not a meeting to schedule.
@@ -51,6 +66,8 @@ function labeledSubject(text: string) {
 export function mailReplyRequest(text: string): MailReplyAsk | null {
   const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
   if (!raw || !/\b(?:e-?mails?|inbox|mailbox|messages?)\b/i.test(raw)) return null;
+  if (composedEmailDraft(raw)) return null;
+  if (!/\b(?:inbox|mailbox)\b/i.test(raw) && /\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(raw)) return null;
   const task = raw.replace(/\b(?:do not|don't|never|without)\b[^.]{0,120}/gi, " ");
   const looksUp = /\b(?:find|search|look\s+for|open|read|show|check|get|pull|fetch|summarize|summarise)\b/i.test(task)
     || /\bdraft\b[^.]{0,40}\breply\b/i.test(task);

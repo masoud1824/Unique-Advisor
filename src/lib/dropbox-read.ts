@@ -1,6 +1,7 @@
 import { inflateRawSync } from "node:zlib";
 import { deskTraceLine } from "./desk-trace.ts";
 import { isPilot, pilotDropboxAllowed } from "./pilot-env.ts";
+import { textOutsideNegation } from "./workspace-policy.ts";
 
 const ACCOUNT_URL = "https://api.dropboxapi.com/2/users/get_current_account";
 const LIST_URL = "https://api.dropboxapi.com/2/files/list_folder";
@@ -249,18 +250,19 @@ export function requestedDropboxTargets(text: string) {
   return folder?.path ? [folder.path] : [];
 }
 
-/** Latest authorized path. A newsletter request is not a Dropbox read, even if an older turn named a file. */
+/** Latest authorized path. A newsletter request is not a Dropbox read, even if an older turn named a file. A negated mention is not a request. */
 export function dropboxReadLocation(text: string, history: Array<{ role?: string; content?: string }> = []): DropboxArgs | null {
-  if (/\b(?:upload|save|delete|move|rename)\b/i.test(text) && !/\b(?:read|open|show|download)\b/i.test(text)) return null;
-  if (/\b(?:newsletters?|e-?letters?|greeting cards?|campaigns?)\b/i.test(text) && !/\bdropbox\b/i.test(text)) return null;
-  const direct = locationFromText(text);
+  const allowed = textOutsideNegation(text);
+  if (/\b(?:upload|save|delete|move|rename)\b/i.test(allowed) && !/\b(?:read|open|show|download)\b/i.test(allowed)) return null;
+  if (/\b(?:newsletters?|e-?letters?|greeting cards?|campaigns?)\b/i.test(allowed) && !/\bdropbox\b/i.test(allowed)) return null;
+  const direct = locationFromText(allowed);
   if (direct?.path) return direct;
-  if (!/\b(?:dropbox|that file|the file|the folder|try again|read it|open it|same file)\b/i.test(text)) return null;
+  if (!/\b(?:dropbox|that file|the file|the folder|try again|read it|open it|same file)\b/i.test(allowed)) return null;
   for (const turn of [...history].reverse()) {
     const found = locationFromText(String(turn.content || ""));
     if (found?.path) return found;
   }
-  if (isPilot() && /\bdropbox\b/i.test(text)) return { folder: pilotFolder(), file: "", path: pilotFolder() };
+  if (isPilot() && /\bdropbox\b/i.test(allowed)) return { folder: pilotFolder(), file: "", path: pilotFolder() };
   return null;
 }
 

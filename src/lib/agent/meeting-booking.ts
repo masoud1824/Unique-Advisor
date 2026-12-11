@@ -16,6 +16,7 @@ import {
   type StoredGrant,
   type StoredCapabilityStatus,
   type ZoomCreateResult,
+  type ZoomMeetingRead,
 } from "./meeting-approval.ts";
 
 function providerWritesBlocked() {
@@ -138,6 +139,35 @@ export async function createApprovedOutlook(advisorId: number, payload: MeetingP
     return { ok: true, outlookId, invitation: "graph-invite" };
   } catch {
     return { ok: "uncertain", error: "Outlook did not confirm the event. It was not retried. No separate email was sent." };
+  }
+}
+
+/** Read one Zoom meeting. It does not create, change, or retry. The token is not returned. */
+export async function readZoomMeetingById(advisorId: number, meetingId: string): Promise<ZoomMeetingRead> {
+  const id = String(meetingId || "").replace(/\D/g, "");
+  const empty = (error: string): ZoomMeetingRead => ({ found: false, id, title: "", start: "", end: "", join: "", error });
+  if (!/^\d{6,}$/.test(id)) return empty("No Zoom meeting id was given.");
+  let token = "";
+  try {
+    token = (await zoomAccessGrant(advisorId))?.token || "";
+  } catch {
+    token = "";
+  }
+  if (!token) return empty("Zoom is not connected. The meeting was not read.");
+  try {
+    const response = await fetch(`https://api.zoom.us/v2/meetings/${id}`, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) return empty(`Zoom did not return meeting ${id} (${response.status}).`);
+    const json = await response.json() as { id?: unknown; topic?: string; start_time?: string; duration?: number; join_url?: string };
+    const start = String(json.start_time || "");
+    const minutes = Number(json.duration || 0);
+    const endDate = start && Number.isFinite(minutes) && minutes > 0 ? new Date(Date.parse(start) + minutes * 60000) : null;
+    const end = endDate && Number.isFinite(endDate.getTime()) ? endDate.toISOString().replace(".000Z", "Z") : "";
+    return { found: true, id: String(json.id || id), title: String(json.topic || ""), start, end, join: String(json.join_url || ""), error: "" };
+  } catch {
+    return empty("Zoom could not be read. The meeting was not changed.");
   }
 }
 

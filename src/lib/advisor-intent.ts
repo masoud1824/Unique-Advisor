@@ -771,10 +771,11 @@ export function meetingWriteForbidden(text: string) {
   return false;
 }
 
-/** A follow-up that edits the reply already on screen, not a new inbox search. */
+/** A positive edit of the open reply. “Do not change” is a prohibition, not that edit. */
 export function revisesOpenReply(text: string) {
-  const tidy = String(text || "");
-  if (!/\b(?:reply|draft|email)\b/i.test(tidy)) return false;
+  const tidy = String(text || "").replace(/\b(?:do not|don't|never|without)\b[^.]{0,80}/gi, " ");
+  if (!/\b(?:reply|e-?mail|draft)\b/i.test(tidy)) return false;
+  if (/\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(tidy) && !/\brepl(?:y|ies)\b/i.test(tidy)) return false;
   return /\b(?:revis|rewrit|reword|edit|change|update|shorten|sign)\b/i.test(tidy);
 }
 

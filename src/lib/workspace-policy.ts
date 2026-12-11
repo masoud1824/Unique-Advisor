@@ -20,6 +20,42 @@ export function withoutNegatedDelivery(text: string) {
     .trim();
 }
 
+const POSITIVE_CONTINUATION = /^[,;]\s+(?:and\s+|then\s+|but\s+)?(?:please\s+)?(?:list|show|tell|say|write|create|compose|prepare|preview|read|open|report|confirm|check|explain|identify|using|use|from|who|what|whether|which|how|give|name|include|answer|describe)\b/i;
+
+/**
+ * Drop a negated clause, including a comma-separated prohibition list.
+ * A later request in the same sentence stays. “Do not search Dropbox, and list contacts” keeps the list.
+ */
+export function textOutsideNegation(text: string) {
+  const raw = String(text || "");
+  let out = "";
+  let cursor = 0;
+  const start = /\b(?:do not|don't|never|without)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = start.exec(raw))) {
+    if (match.index < cursor) continue;
+    out += raw.slice(cursor, match.index);
+    let index = match.index + match[0].length;
+    while (index < raw.length) {
+      const char = raw[index];
+      if (char === "." || char === "!" || char === "?" || char === "\n") {
+        index += 1;
+        break;
+      }
+      if ((char === "," || char === ";") && POSITIVE_CONTINUATION.test(raw.slice(index))) {
+        index += 1;
+        while (raw[index] === " " || raw[index] === "\t") index += 1;
+        break;
+      }
+      index += 1;
+    }
+    cursor = index;
+    start.lastIndex = index;
+  }
+  out += raw.slice(cursor);
+  return out.replace(/\s+/g, " ").trim();
+}
+
 /** True only when this turn still asks to send, start, or book after negated clauses are removed. */
 export function deliveryRequested(text: string) {
   const allowed = withoutNegatedDelivery(text);

@@ -12,12 +12,12 @@ import { findMessagesBySubject } from "../mailbox-read.ts";
 import { accessTokenForAdvisor } from "../microsoft-mail.ts";
 import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
-import { unpackEletter } from "../eletter.ts";
+import { unpackEletter, packEletter, letterOnTemplate, ELETTER_DESIGNS, type EletterDesign } from "../eletter.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
 import { sqlMeetingDesk } from "./meeting-store.ts";
-import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities } from "./meeting-booking.ts";
+import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities, readZoomMeetingById } from "./meeting-booking.ts";
 
 function previewText(draft: WrittenDraft) {
   return draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
@@ -119,6 +119,17 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       } catch {
         return CARDS.map((card) => ({ title: card.title, message: card.message, image: card.image || "", saved: false }));
       }
+    },
+    async listContactFacts() {
+      const sql = await getSql();
+      const rows = await sql<{ full_name: string; email: string; tags: string; birthday: string; kyc_on: string }>`select full_name, email, tags, coalesce(birthday, '') as birthday, coalesce(kyc_on, '') as kyc_on from contacts where advisor_id = ${advisorId} order by full_name limit 200`.catch(() => []);
+      return rows.map((row) => ({
+        name: String(row.full_name || ""),
+        email: String(row.email || ""),
+        tags: String(row.tags || ""),
+        birthday: String(row.birthday || ""),
+        kycOn: String(row.kyc_on || ""),
+      }));
     },
     async listContacts(query) {
       try {
@@ -273,6 +284,16 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         return null;
       }
     },
+    async insertReplyDraft(next) {
+      const sql = await getSql();
+      const to = String(next.to || "").slice(0, 240);
+      const subject = String(next.subject || "Draft").slice(0, 180);
+      const body = String(next.body || "").slice(0, 4000);
+      const summary = `To ${to} · ${subject} · not sent`.slice(0, 180);
+      const payload = JSON.stringify({ to, subject, body, preview: body, sourceSubject: subject });
+      const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'email-reply-preview', ${summary}, ${payload}, 'pending') returning id`.catch(() => []);
+      return { id: Number(inserted[0]?.id || 0), to, subject, body };
+    },
     async reviseReplyDraft(next) {
       const sql = await getSql();
       const current = await this.getReplyDraft();
@@ -313,17 +334,14 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async saveLetter(letter) {
       const sql = await getSql();
-      await sql`update assistant_actions set status = 'discarded' where advisor_id = ${advisorId} and kind = 'eletter-preview' and status = 'pending'`.catch(() => undefined);
-      const stored = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'eletter-preview', ${`${letter.recipient} · not for sending`}, ${JSON.stringify(letter)}, 'pending') returning id`.catch(() => []);
-      const id = Number(stored[0]?.id || letter.id || 0);
-      return {
-        id,
-        letterId: id,
-        kind: "eletter-preview",
-        summary: `${letter.recipient} · not for sending`,
-        preview: letter.body,
-        previewHtml: "",
-      };
+      const design = (ELETTER_DESIGNS.some((item) => item.id === letter.design) ? letter.design : "plum") as EletterDesign;
+      const packed = letterOnTemplate({ template: null, design, title: letter.title || "A letter", body: letter.body, who: letter.recipient });
+      const body = packEletter({ ...packed, social: emptySocial() });
+      const inserted = await sql<{ id: number }>`insert into saved_letters (advisor_id, title, subject, body) values (${advisorId}, ${packed.title}, ${packed.subject}, ${body}) returning id`.catch(() => []);
+      const id = Number(inserted[0]?.id || 0);
+      if (!id) return { id: 0, letterId: 0, kind: "eletter-preview", summary: "not saved", preview: letter.body, previewHtml: "" };
+      await sql`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'eletter-preview', ${`Saved e-letter #${id}`}, ${JSON.stringify({ ...letter, letterId: id, design })}, 'pending')`.catch(() => undefined);
+      return { id, letterId: id, kind: "eletter-preview", summary: `Saved e-letter #${id}`, preview: packed.body, previewHtml: "" };
     },
     async listLetterTemplates() {
       const sql = await getSql();
@@ -336,11 +354,11 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async listCampaigns() {
       const sql = await getSql();
-      const rows = await sql<{ name: string; steps: string }>`select name, steps from drip_campaigns where advisor_id = ${advisorId} order by id desc limit 20`.catch(() => []);
+      const rows = await sql<{ name: string; steps: string; every_days: number | null; design: string | null }>`select name, steps, every_days, design from drip_campaigns where advisor_id = ${advisorId} order by id desc limit 20`.catch(() => []);
       return rows.map((row) => {
         let steps = 0;
         try { steps = Array.isArray(JSON.parse(String(row.steps || "[]"))) ? JSON.parse(String(row.steps || "[]")).length : 0; } catch { steps = 0; }
-        return { name: String(row.name || "Campaign"), steps };
+        return { name: String(row.name || "Campaign"), steps, everyDays: Number(row.every_days) || 0, design: String(row.design || "") };
       });
     },
     async listConnections() {
@@ -414,11 +432,17 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         start: item.start || "",
         end: item.end || "",
         source: item.source || "",
+        id: item.id || "",
+        join: item.join || "",
+        attendees: item.attendees || [],
       }));
       const truncated = Boolean(calendar.outlookTruncated);
       const error = calendar.error || "";
       const connected = Boolean(calendar.outlookConnected);
       return { connected, covered: connected && !error && !truncated, truncated, error, events };
+    },
+    async readZoomMeeting(id) {
+      return readZoomMeetingById(advisorId, id);
     },
     async readCapabilities() {
       return currentMeetingGrants(advisorId);

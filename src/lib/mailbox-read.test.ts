@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   cleanMailSubject,
+  composedEmailDraft,
   findMessagesBySubject,
   formatMailboxTurn,
   graphSubjectSearchUrl,
@@ -32,6 +33,12 @@ describe("mailbox subject search", () => {
     assert.equal(mailReplyRequest("Look only inside `/Pilot Tests` for `nonexistent-review-999.docx`."), null);
     assert.equal(mailReplyRequest("Draft an email to Avery about the review. Subject: Hello. Do not send."), null);
     assert.equal(mailReplyRequest("Do not find the email titled Secret Note."), null);
+    const fresh = "Create a NEW unsent email draft to masoudz@outlook.com. Subject: UA Pilot Cancellation Test 1210. Exact body: This is a fictional acceptance test. No action is required. Show the recipient, subject and full body. Do not send it and do not replace any previous draft.";
+    assert.equal(mailReplyRequest(fresh), null);
+    assert.equal(composedEmailDraft(fresh)?.to, "masoudz@outlook.com");
+    assert.equal(composedEmailDraft(fresh)?.subject, "UA Pilot Cancellation Test 1210");
+    assert.equal(composedEmailDraft(fresh)?.body, "This is a fictional acceptance test. No action is required.");
+    assert.equal(composedEmailDraft(fresh)?.keepPrevious, true);
     assert.equal(cleanMailSubject("  Unique Advisor Pilot Test. "), "Unique Advisor Pilot Test");
     assert.equal(sameMailSubject("Unique Advisor Pilot Test.", "unique advisor pilot test"), true);
   });

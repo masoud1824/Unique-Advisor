@@ -1110,7 +1110,7 @@ function QuestionChoices({ question, busy, onAnswer }: { question: string; busy:
   );
 }
 
-export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, hearing = false, freshChat = 0, voiceCue = 0, onVoice, onOpenSettings }: { code: string; desk: DeskData; spoken?: { id: number; text: string; page?: string } | null; assistFrom?: { page: string; id: number } | null; hearing?: boolean; freshChat?: number; voiceCue?: number; onVoice?: (status: { listening: boolean; speaking: boolean }) => void; onOpenSettings?: () => void }) {
+export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, hearing = false, freshChat = 0, voiceCue = 0, onVoice, onOpenSettings, onLibraryChange }: { code: string; desk: DeskData; spoken?: { id: number; text: string; page?: string } | null; assistFrom?: { page: string; id: number } | null; hearing?: boolean; freshChat?: number; voiceCue?: number; onVoice?: (status: { listening: boolean; speaking: boolean }) => void; onOpenSettings?: () => void; onLibraryChange?: () => void }) {
   const [turns, setTurns] = useState<Turn[]>([]);
   const [chats, setChats] = useState<Chat[]>([]);
   const [chatId, setChatId] = useState(0);
@@ -1838,6 +1838,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
             window.dispatchEvent(new CustomEvent("ua-active-draft", { detail: { kind: "newsletter", id: unique[0] } }));
           }
         }
+        if (result.actions?.some((item) => /newsletter|eletter/i.test(String(item.kind || ""))) || /Saved (?:e-letter|copy) #/i.test(reply)) onLibraryChange?.();
         const sendNow = /send now\?/i.test(result.reply);
         const bookingAsk = /shall i book it\?/i.test(result.reply);
         const cardAsk = /just to confirm:/i.test(result.reply);

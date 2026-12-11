@@ -568,7 +568,8 @@ function DeskApp({ code, desk, reload, signOut }: { code: string; desk: DeskData
 						desk,
 						spoken,
 						assistFrom,
-						onOpenSettings: () => setTab("settings")
+						onOpenSettings: () => setTab("settings"),
+						onLibraryChange: () => { void reload(); }
 					}),
 					tab === "assistant" && ai && deskDrawer && /* @__PURE__ */ jsx(DeskDrawer, {
 						label: deskDrawer === "signature" ? "Signature workflow preview" : "Document email preview",

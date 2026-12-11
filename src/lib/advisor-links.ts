@@ -678,7 +678,7 @@ async function deskSpan(advisorId: number, range = whenRange()) {
 async function readCalendars(advisorId: number, range?: { start?: string; end?: string }) {
   noteLookup("calendar");
   const window = whenRange(range);
-  const events: Array<{ source?: string; id?: string; title: string; start: string; end?: string; join?: string; location?: string }> = [];
+  const events: Array<{ source?: string; id?: string; title: string; start: string; end?: string; join?: string; location?: string; attendees?: string[] }> = [];
   let outlookTruncated = false;
   let googleTruncated = false;
   const outlookLink = await accessToken(advisorId, "outlook_calendar");
@@ -695,7 +695,7 @@ async function readCalendars(advisorId: number, range?: { start?: string; end?: 
     const url = new URL("https://graph.microsoft.com/v1.0/me/calendarView");
     url.searchParams.set("startDateTime", window.start);
     url.searchParams.set("endDateTime", window.end);
-    url.searchParams.set("$select", "id,subject,start,end,location,isOnlineMeeting,onlineMeeting");
+    url.searchParams.set("$select", "id,subject,start,end,location,isOnlineMeeting,onlineMeeting,attendees");
     url.searchParams.set("$top", "50");
     const response = await fetch(url, { headers: { Authorization: `Bearer ${outlook}`, Prefer: 'outlook.timezone="UTC"' } });
     if (!response.ok) outlookNote = "Microsoft is still signed in, but the calendar permission needs one more Sign in with Microsoft on the Calendar tab.";
@@ -707,7 +707,13 @@ async function readCalendars(advisorId: number, range?: { start?: string; end?: 
         const place = String(item.location?.displayName || "").trim();
         const meeting = String(item.onlineMeeting?.joinUrl || "").trim();
         const placeIsLink = /^https?:\/\//i.test(place);
-        events.push({ source: "Outlook", id: item.id || "", title: item.subject || "Busy", start: graphWhen(item.start?.dateTime), end: graphWhen(item.end?.dateTime), join: meeting || (placeIsLink ? place : ""), location: placeIsLink ? "" : place });
+        const attendees = Array.isArray(item.attendees)
+          ? item.attendees.flatMap((person: { emailAddress?: { address?: string } }) => {
+            const address = String(person?.emailAddress?.address || "").trim().toLowerCase();
+            return address.includes("@") ? [address] : [];
+          })
+          : [];
+        events.push({ source: "Outlook", id: item.id || "", title: item.subject || "Busy", start: graphWhen(item.start?.dateTime), end: graphWhen(item.end?.dateTime), join: meeting || (placeIsLink ? place : ""), location: placeIsLink ? "" : place, attendees });
       }
     }
   }

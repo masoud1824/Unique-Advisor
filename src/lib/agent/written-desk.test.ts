@@ -1457,6 +1457,311 @@ describe("draft-only reply revision", () => {
   });
 });
 
+describe("acceptance routing", () => {
+  const CONTACTS = "Using only my saved Unique Advisor contacts, list who is marked KYC Due, who has no recorded email, and who is unsubscribed. Separately say whether the records contain birthdays sufficient to identify tomorrow’s birthdays. Show the source and missing information. Do not send, draft, edit or search Dropbox or the web.";
+  const EMAIL = "Create a NEW unsent email draft to masoudz@outlook.com. Subject: UA Pilot Cancellation Test 1210. Exact body: This is a fictional acceptance test. No action is required. Show the recipient, subject and full body. Do not send it and do not replace any previous draft.";
+  const LETTER = "Write a new e-letter to Casey Sample inviting a friendly financial goals review. Put it on Azure Ribbon stationery, title it Pilot Acceptance Letter B, and sign Masoud Zangeneh. Save it as a draft and show me the preview. Do not send it.";
+
+  it("reads contacts when Dropbox is only named inside a prohibition", async () => {
+    let dropbox = 0;
+    const result = await dispatchTypedAdvisor({
+      text: CONTACTS,
+      history: [{ role: "assistant", content: "Opened /Pilot Tests/Pilot Test Text.docx and read its text." }],
+      ports: {
+        ...ports(),
+        async readService() {
+          dropbox += 1;
+          return "Pilot Test Text.docx";
+        },
+        async listContactFacts() {
+          return [
+            { name: "Avery Sample", email: "", tags: "", birthday: "", kycOn: "" },
+            { name: "Quinn Sample", email: "quinn@example.invalid", tags: "Unsubscribed", birthday: "", kycOn: "" },
+          ];
+        },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(dropbox, 0);
+    assert.match(result.reply, /Source: saved Unique Advisor contacts/);
+    assert.match(result.reply, /Avery Sample/);
+    assert.match(result.reply, /No email on file \(1\): Avery Sample/);
+    assert.match(result.reply, /Unsubscribed \(1\): Quinn Sample/);
+    assert.match(result.reply, /Tomorrow's birthdays cannot be identified/);
+    assert.doesNotMatch(result.reply, /Pilot Test Text\.docx/);
+  });
+
+  it("shows a new email draft without searching the inbox or replacing the previous draft", async () => {
+    const previous = { id: 4, to: "masoudzangeneh@hotmail.com", subject: "Re: Unique Advisor Pilot Test 2", body: "Old reply" };
+    let replaced = 0;
+    let inserted = 0;
+    let inbox = 0;
+    const result = await dispatchTypedAdvisor({
+      text: EMAIL,
+      ports: {
+        ...ports(),
+        async getReplyDraft() { return previous; },
+        async reviseReplyDraft() { replaced += 1; return previous; },
+        async insertReplyDraft(next) {
+          inserted += 1;
+          return { id: 90, to: next.to, subject: next.subject, body: next.body };
+        },
+        async readInboxSubject() { inbox += 1; return { ok: false as const, subject: "", requestUrl: "", limitation: "No inbox message has the subject." }; },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(inbox, 0);
+    assert.equal(replaced, 0);
+    assert.equal(inserted, 1);
+    assert.match(result.reply, /masoudz@outlook.com/);
+    assert.match(result.reply, /UA Pilot Cancellation Test 1210/);
+    assert.match(result.reply, /This is a fictional acceptance test\. No action is required\./);
+    assert.match(result.reply, /previous draft was not replaced/i);
+    assert.doesNotMatch(result.reply, /Unique Advisor Pilot Test 2/);
+  });
+
+  it("saves a new e-letter in the library and does not reuse the old reply subject", async () => {
+    let saved: { title?: string; design?: string; recipient?: string } | null = null;
+    const result = await dispatchTypedAdvisor({
+      text: LETTER,
+      ports: {
+        ...ports(),
+        async saveLetter(letter) {
+          saved = letter;
+          return { id: 55, letterId: 55, kind: "eletter-preview", summary: "Saved e-letter #55", preview: letter.body, previewHtml: "" };
+        },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(saved?.title, "Pilot Acceptance Letter B");
+    assert.equal(saved?.recipient, "Casey Sample");
+    assert.equal(saved?.design, "azure");
+    assert.match(result.reply, /Saved e-letter #55/);
+    assert.match(result.reply, /Azure Ribbon/);
+    assert.doesNotMatch(result.reply, /Unique Advisor Pilot Test 2|Revised reply draft|No inbox message/);
+  });
+
+  it("returns the newsletter tool receipt instead of the open reply draft", async () => {
+    let revised = 0;
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    try {
+      const result = await runWrittenDesk({
+        text: "Create a new Pine newsletter titled Pilot Acceptance Financial Check-In. Do not send or change anything.",
+        ports: {
+          ...ports(),
+          async reviseReplyDraft() { revised += 1; return { id: 4, to: "x", subject: "y", body: "z" }; },
+        },
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "req-news",
+          model: "grok-4.7",
+          choices: [{ message: { content: "", tool_calls: [
+            { id: "call-news", type: "function", function: { name: "save_newsletter", arguments: JSON.stringify({ mode: "create", title: "Pilot Acceptance Financial Check-In", design: "pine", sections: [{ title: "Check-in", body: "A short fictional note for the acceptance test." }] }) } },
+          ] } }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      });
+      assert.equal(revised, 0);
+      assert.doesNotMatch(result.reply, /Revised reply draft|Unique Advisor Pilot Test 2/);
+      assert.match(result.reply, /Pilot Acceptance Financial Check-In|newsletter template/i);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("previews every stored drip step and names the weekly default", async () => {
+    const desk = ports();
+    desk.getCampaign = async () => ({
+      name: "Welcome",
+      everyDays: 7,
+      design: "plum",
+      steps: [
+        { title: "First note", body: "Dear [Contact Name],\n\nThe first stored note." },
+        { title: "Second note", body: "Dear [Contact Name],\n\nThe second stored note." },
+      ],
+    });
+    const result = await executeWrittenTool(desk, "preview_campaign", {
+      name: "Welcome",
+      steps: [{ title: "Only the first", body: "Dear [Contact Name],\n\nShort." }],
+      recipient: "Avery Sample",
+    }, "Preview the welcome drip for Avery and show both messages. Do not start it.");
+    assert.match(result.text, /not started/i);
+    assert.match(result.text, /Every week is also the editor default/);
+    assert.match(result.text, /Avery Sample has no email on file/);
+    assert.match(result.text, /First note/);
+    assert.match(result.text, /Second note/);
+    assert.match(result.text, /Dear Avery Sample/);
+    assert.doesNotMatch(result.text, /Only the first|\[Contact Name\]/);
+  });
+
+  it("answers paraphrases and a later turn without the old reply or Dropbox", async () => {
+    const history = [
+      { role: "assistant", content: "Revised reply draft (editable, not sent)\nTo: masoudzangeneh@hotmail.com\nSubject: Re: Unique Advisor Pilot Test 2\n\nOld reply stays put." },
+      { role: "user", content: "Open /Pilot Tests/Pilot Test Text.docx" },
+      { role: "assistant", content: "Opened /Pilot Tests/Pilot Test Text.docx and read its text." },
+    ];
+    let dropbox = 0;
+    const previous = { id: 4, to: "masoudzangeneh@hotmail.com", subject: "Re: Unique Advisor Pilot Test 2", body: "Old reply stays put." };
+    const base = {
+      ...ports(),
+      async readService() {
+        dropbox += 1;
+        return "Pilot Test Text.docx";
+      },
+      async getReplyDraft() { return previous; },
+      async reviseReplyDraft() { throw new Error("the open reply must not be revised"); },
+      async listContactFacts() {
+        return [
+          { name: "Avery Sample", email: "", tags: "", birthday: "", kycOn: "" },
+          { name: "Quinn Sample", email: "quinn@example.invalid", tags: "Unsubscribed", birthday: "", kycOn: "2020-01-01" },
+        ];
+      },
+      async listUsefulLinks() { return "Saved Useful Links:\n- Pilot page: https://unique-advisor-pilot.example/links\nNothing was sent."; },
+      async getCampaign(name: string) {
+        return {
+          name,
+          everyDays: 7,
+          design: "plum",
+          steps: [
+            { title: "First note", body: "Dear [Contact Name],\n\nThe first stored note." },
+            { title: "Second note", body: "Dear [Contact Name],\n\nThe second stored note." },
+          ],
+        };
+      },
+    };
+    const contacts = await dispatchTypedAdvisor({
+      text: "Without searching Dropbox or the web, use only my saved contacts and say who is KYC due, who has no email, and who is unsubscribed. Also say if birthdays can identify tomorrow.",
+      history,
+      ports: base,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(contacts.calledModel, false);
+    assert.equal(dropbox, 0);
+    assert.match(contacts.reply, /Avery Sample/);
+    assert.match(contacts.reply, /Quinn Sample/);
+    assert.match(contacts.reply, /Tomorrow's birthdays cannot be identified/);
+    assert.doesNotMatch(contacts.reply, /Pilot Test Text|Revised reply draft|Unique Advisor Pilot Test 2/);
+
+    let inserted = 0;
+    let replaced = 0;
+    const email = await dispatchTypedAdvisor({
+      text: "Compose a new unsent email draft to info@zangenehlaw.ca. Subject: Pilot note 1210. Body: Please ignore this fictional note. Do not send it and do not replace any previous draft.",
+      history,
+      ports: {
+        ...base,
+        async insertReplyDraft(next) {
+          inserted += 1;
+          return { id: 91, to: next.to, subject: next.subject, body: next.body };
+        },
+        async reviseReplyDraft() { replaced += 1; return previous; },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(inserted, 1);
+    assert.equal(replaced, 0);
+    assert.match(email.reply, /info@zangenehlaw\.ca/);
+    assert.match(email.reply, /Pilot note 1210/);
+    assert.match(email.reply, /Please ignore this fictional note/);
+    assert.match(email.reply, /previous draft was not replaced/i);
+    assert.doesNotMatch(email.reply, /Unique Advisor Pilot Test 2/);
+
+    let letter: { title?: string; design?: string; recipient?: string; id?: number } | null = null;
+    const savedLetter = await dispatchTypedAdvisor({
+      text: "Without sending it, write a new e-letter for Casey Sample on Azure Ribbon. Title: Pilot Goals Note. Sign it as Masoud Zangeneh. Save the draft and show the preview.",
+      history,
+      ports: {
+        ...base,
+        async saveLetter(next) {
+          letter = next;
+          return { id: 56, letterId: 56, kind: "eletter-preview", summary: "Saved e-letter #56", preview: next.body, previewHtml: "" };
+        },
+      },
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(savedLetter.calledModel, false);
+    assert.equal(letter?.title, "Pilot Goals Note");
+    assert.equal(letter?.recipient, "Casey Sample");
+    assert.equal(letter?.design, "azure");
+    assert.match(savedLetter.reply, /Saved e-letter #56/);
+    assert.match(savedLetter.reply, /Azure Ribbon/);
+    assert.doesNotMatch(savedLetter.reply, /Unique Advisor Pilot Test 2|Revised reply draft|Editor Letter/);
+
+    const links = await dispatchTypedAdvisor({
+      text: "Show my saved useful links. Do not search the web and do not change the open reply.",
+      history,
+      ports: base,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(links.calledModel, false);
+    assert.match(links.reply, /Pilot page/);
+    assert.doesNotMatch(links.reply, /Revised reply draft|Unique Advisor Pilot Test 2|Pilot Test Text/);
+
+    const drip = await dispatchTypedAdvisor({
+      text: "Show both messages in the Royal Check drip for Avery Sample. Do not start or enroll it.",
+      history,
+      ports: base,
+      fetchImpl: async () => { throw new Error("the model must not run"); },
+    });
+    assert.equal(drip.calledModel, false);
+    assert.match(drip.reply, /not started/i);
+    assert.match(drip.reply, /Every week is also the editor default/);
+    assert.match(drip.reply, /First note/);
+    assert.match(drip.reply, /Second note/);
+    assert.match(drip.reply, /Dear Avery Sample/);
+    assert.match(drip.reply, /no email on file/i);
+    assert.doesNotMatch(drip.reply, /\[Contact Name\]|Revised reply draft|started the campaign/i);
+    assert.equal(dropbox, 0);
+  });
+
+  it("shows a card the model tried to cover with the stored reply", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    let step = 0;
+    try {
+      const result = await dispatchTypedAdvisor({
+        text: "Show the Birthday Wishes card for Avery Sample. Do not send or change that reply.",
+        history: [{ role: "assistant", content: "Revised reply draft (editable, not sent)\nTo: masoudzangeneh@hotmail.com\nSubject: Re: Unique Advisor Pilot Test 2\n\nOld reply stays put." }],
+        ports: {
+          ...ports(),
+          async getReplyDraft() {
+            return { id: 4, to: "masoudzangeneh@hotmail.com", subject: "Re: Unique Advisor Pilot Test 2", body: "Old reply stays put." };
+          },
+          async reviseReplyDraft() { throw new Error("the open reply must not be revised"); },
+        },
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          step += 1;
+          if (step === 1) {
+            return new Response(JSON.stringify({
+              id: "req-card",
+              model: "grok-4.7",
+              choices: [{ message: { content: "", tool_calls: [{ id: "call-card", type: "function", function: { name: "preview_card", arguments: JSON.stringify({ cardTitle: "Birthday Wishes", recipient: "Avery Sample" }) } }] } }],
+            }), { status: 200, headers: { "Content-Type": "application/json" } });
+          }
+          return new Response(JSON.stringify({
+            id: "req-echo",
+            model: "grok-4.7",
+            choices: [{ message: { content: "Revised reply draft (editable, not sent)\nTo: masoudzangeneh@hotmail.com\nSubject: Re: Unique Advisor Pilot Test 2\n\nOld reply stays put." } }],
+          }), { status: 200, headers: { "Content-Type": "application/json" } });
+        },
+      });
+      assert.equal(result.actions[0]?.kind, "card-preview");
+      assert.match(result.reply, /Avery Sample/);
+      assert.match(result.reply, /Nothing was sent/);
+      assert.doesNotMatch(result.reply, /Revised reply draft|Unique Advisor Pilot Test 2|Old reply stays put/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+});
+
 
 
 

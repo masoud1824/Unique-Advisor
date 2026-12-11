@@ -5,6 +5,8 @@ import { draftOnlyTurn, calendarReadForbidden, calendarReadRequested, leavesCale
 import { dispatchTypedAdvisor, executeWrittenTool, sendNotAuthorized, type WrittenPorts } from "./written-desk.ts";
 import {
   approvalBinds,
+  asksForProviderReceipt,
+  asksForSavedMeetingRecord,
   calendarConflictReport,
   calendarWriteGranted,
   capabilityStatusText,
@@ -892,3 +894,173 @@ function explicitSendStillRefuses() {
     && sendNotAuthorized("do not retry an uncertain send or create a duplicate") === ""
     && sendNotAuthorized("add it to my Outlook calendar, and send one invitation") === "";
 }
+
+const SAVED_READ = "Read-only preflight for pending meeting #8 version 1. Show the saved title, recipient, date, time and status. Confirm the recipient is a permitted pilot destination and report granted Microsoft calendar and Zoom write capabilities. Check Outlook for conflicts for its exact saved interval. Also verify whether any Zoom meeting or Outlook event was already created for this proposal. Do not approve, create, send, edit or cancel anything.";
+const SAVED_PARAPHRASE = "Before any approval, look up the stored meeting and show its title, recipient, when, and status. Is that recipient allowed now? Which Microsoft and Zoom write grants are on the connection? Check Outlook conflicts for the interval stored on that proposal. Say whether Zoom or Outlook already has something for it. Do not approve or create anything.";
+const VERIFY = "Verify the completed pending meeting #8 using read-only provider checks. Read Zoom meeting 81649146737 and Outlook events on December 11, 2026 from 10:00 to 10:15 America/Toronto. Confirm title, start/end, attendee info@zangenehlaw.ca, and Zoom join link in the Outlook event, and report how many matching events were returned. Do not create, resend, edit or cancel anything.";
+const VERIFY_PARAPHRASE = "The proposal is already finished. Please read Zoom 81649146737 and the Outlook window on December 11, 2026, 10:00-10:15 a.m. America/Toronto. I want the title, the start and end, whether info@zangenehlaw.ca is an attendee, the join link on that Outlook event, and how many events matched. Do not resend, edit, or cancel.";
+const STALE_HISTORY = "Meeting result: That address is not a pilot test destination. Nothing was sent. The conflict is on January 3, 2024 from 9:00 to 9:15. Status is still pending and no meeting exists.";
+
+describe("saved meeting reads ignore stale history and verify receipts", () => {
+  it("detects a stored-record read and a provider read without treating approval as either", () => {
+    assert.equal(asksForSavedMeetingRecord(SAVED_READ), true);
+    assert.equal(asksForProviderReceipt(SAVED_READ), true);
+    assert.equal(asksForSavedMeetingRecord(SAVED_PARAPHRASE), true);
+    assert.equal(statedInterval(SAVED_READ), null);
+    assert.equal(asksForProviderReceipt(VERIFY), true);
+    assert.equal(asksForProviderReceipt(VERIFY_PARAPHRASE), true);
+    assert.equal(asksForSavedMeetingRecord(VERIFY), false);
+    assert.equal(asksForSavedMeetingRecord(READ_ONLY), false);
+    assert.equal(asksForProviderReceipt(READ_ONLY), false);
+    assert.equal(asksForProviderReceipt(APPROVAL), false);
+    assert.equal(asksForSavedMeetingRecord(APPROVAL), false);
+    assert.equal(asksForSavedMeetingRecord("Do not send it, check the calendar, or book anything."), false);
+    assert.equal(asksForProviderReceipt("Do not check the calendar."), false);
+  });
+
+  it("uses the saved interval and the current allowlist instead of an older refusal", async () => {
+    const previous = {
+      host: process.env.UA_HOST_ENV,
+      release: process.env.UA_RELEASE_ENV,
+      recipients: process.env.UA_PILOT_TEST_RECIPIENTS,
+    };
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    process.env.UA_PILOT_TEST_RECIPIENTS = "masoudz@outlook.com,info@zangenehlaw.ca";
+    try {
+      const { calls, desk } = harness();
+      let seen: { startUtc?: string; endUtc?: string } = {};
+      const toolPorts = ports(desk, {
+        async readCalendarWindow(input) {
+          seen = input;
+          return windowRead();
+        },
+        async readCapabilities() { return { microsoft: "granted", zoom: "granted" }; },
+        async readZoomMeeting() { throw new Error("no zoom id is stored, so zoom must not be called"); },
+      });
+      await executeWrittenTool(toolPorts, "propose_meeting", PROPOSAL_ARGS, PROPOSE);
+      const checked = await dispatchTypedAdvisor({
+        text: SAVED_READ,
+        history: [{ role: "assistant", content: STALE_HISTORY }],
+        ports: toolPorts,
+        fetchImpl: async () => { throw new Error("the model must not answer a saved meeting read"); },
+      });
+      assert.equal(checked.calledModel, false);
+      assert.match(checked.reply, /Meeting record:/);
+      assert.match(checked.reply, /not taken from an earlier message/);
+      assert.match(checked.reply, /Title: Unique Advisor Pilot Test/);
+      assert.match(checked.reply, /Recipient: info@zangenehlaw\.ca/);
+      assert.match(checked.reply, /When: 2026-12-11T10:00 to 2026-12-11T10:15 America\/Toronto/);
+      assert.match(checked.reply, /Status: pending/);
+      assert.match(checked.reply, /2026-12-11T10:00 to 2026-12-11T10:15 America\/Toronto/);
+      assert.match(checked.reply, /Pilot test destination: info@zangenehlaw\.ca is allowed/);
+      assert.match(checked.reply, /Microsoft calendar write is granted/);
+      assert.match(checked.reply, /Zoom meeting write is granted/);
+      assert.match(checked.reply, /no Zoom id and no Outlook event id/);
+      assert.doesNotMatch(checked.reply, /January|is not allowed|not a pilot test destination/);
+      assert.equal(seen.startUtc, "2026-12-11T15:00:00Z");
+      assert.equal(seen.endUtc, "2026-12-11T15:15:00Z");
+      assert.equal(calls.zoom, 0);
+      assert.equal(calls.outlook, 0);
+      assert.equal(calls.capabilities, 0);
+      assert.equal((await desk.latest())?.status, "pending");
+      const paraphrase = await dispatchTypedAdvisor({
+        text: SAVED_PARAPHRASE,
+        history: [{ role: "assistant", content: STALE_HISTORY }],
+        ports: toolPorts,
+        fetchImpl: async () => { throw new Error("the model must not answer a saved meeting read"); },
+      });
+      assert.equal(paraphrase.calledModel, false);
+      assert.match(paraphrase.reply, /is allowed/);
+      assert.match(paraphrase.reply, /2026-12-11T10:00/);
+      assert.doesNotMatch(paraphrase.reply, /January|is not allowed/);
+      assert.equal(calls.zoom, 0);
+    } finally {
+      if (previous.host === undefined) delete process.env.UA_HOST_ENV;
+      else process.env.UA_HOST_ENV = previous.host;
+      if (previous.release === undefined) delete process.env.UA_RELEASE_ENV;
+      else process.env.UA_RELEASE_ENV = previous.release;
+      if (previous.recipients === undefined) delete process.env.UA_PILOT_TEST_RECIPIENTS;
+      else process.env.UA_PILOT_TEST_RECIPIENTS = previous.recipients;
+    }
+  });
+
+  it("reads the stored Zoom receipt and the Outlook attendee without calling the meeting pending", async () => {
+    const { calls, desk } = harness();
+    const saved = await desk.save({
+      title: "Unique Advisor Pilot Test",
+      startLocal: "2026-12-11T10:00",
+      endLocal: "2026-12-11T10:15",
+      timeZone: "America/Toronto",
+      recipient: "info@zangenehlaw.ca",
+      minutes: 15,
+      kind: "zoom",
+    });
+    await desk.saveReceipts(saved.id, "done", {
+      zoomId: "81649146737",
+      join: "https://zoom.example/j/81649146737",
+      outlookId: "AA99",
+      invitation: "graph-invite",
+    });
+    let zoomReads = 0;
+    const toolPorts = ports(desk, {
+      async readCalendarWindow() {
+        return windowRead({
+          events: [{
+            title: "Unique Advisor Pilot Test",
+            start: "2026-12-11T15:00:00Z",
+            end: "2026-12-11T15:15:00Z",
+            source: "Outlook",
+            attendees: ["info@zangenehlaw.ca"],
+            join: "https://zoom.example/j/81649146737",
+          }],
+        });
+      },
+      async readCapabilities() { return { microsoft: "granted", zoom: "granted" }; },
+      async readZoomMeeting(id) {
+        zoomReads += 1;
+        assert.equal(id, "81649146737");
+        return { found: true, id, title: "Unique Advisor Pilot Test", start: "2026-12-11T15:00:00Z", end: "2026-12-11T15:15:00Z", join: "https://zoom.example/j/81649146737", error: "" };
+      },
+    });
+    const checked = await dispatchTypedAdvisor({
+      text: VERIFY,
+      history: [{ role: "assistant", content: "Pending meeting #8 version 1 is waiting. That address is not a pilot test destination." }],
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not answer a receipt read"); },
+    });
+    assert.equal(checked.calledModel, false);
+    assert.equal(zoomReads, 1);
+    assert.match(checked.reply, /is done/);
+    assert.match(checked.reply, /Zoom read 81649146737/);
+    assert.match(checked.reply, /https:\/\/zoom\.example\/j\/81649146737/);
+    assert.match(checked.reply, /Attendees: info@zangenehlaw\.ca/);
+    assert.match(checked.reply, /Matching Outlook events for this exact interval: 1/);
+    assert.match(checked.reply, /Stored receipts: Zoom 81649146737/);
+    assert.doesNotMatch(checked.reply, /Pending meeting #/);
+    assert.doesNotMatch(checked.reply, /not a pilot test destination/);
+    assert.equal(calls.zoom, 0);
+    assert.equal(calls.outlook, 0);
+    assert.equal((await desk.latest())?.status, "done");
+    assert.equal((await desk.latest())?.receipts.zoomId, "81649146737");
+    const paraphrase = await dispatchTypedAdvisor({
+      text: VERIFY_PARAPHRASE,
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not answer a receipt read"); },
+    });
+    assert.equal(paraphrase.calledModel, false);
+    assert.match(paraphrase.reply, /is done/);
+    assert.match(paraphrase.reply, /Matching Outlook events for this exact interval: 1/);
+    assert.equal(zoomReads, 2);
+    assert.equal(calls.zoom, 0);
+    const booking = readFileSync(new URL("./meeting-booking.ts", import.meta.url), "utf8");
+    const reader = booking.slice(booking.indexOf("export async function readZoomMeetingById"), booking.indexOf("export async function currentMeetingGrants"));
+    assert.match(reader, /method: "GET"/);
+    assert.match(reader, /\/v2\/meetings\//);
+    assert.doesNotMatch(reader, /method: "POST"|\/users\/me\/meetings/);
+    const deskSource = readFileSync(new URL("./written-desk.ts", import.meta.url), "utf8");
+    const inspection = deskSource.slice(deskSource.indexOf("async function meetingInspectionTurn"), deskSource.indexOf("async function calendarConflictTurn"));
+    assert.match(inspection, /\.latest\(/);
+    assert.doesNotMatch(inspection, /createZoom|createOutlook|\.capabilities\(|\.claim\(/);
+  });
+});

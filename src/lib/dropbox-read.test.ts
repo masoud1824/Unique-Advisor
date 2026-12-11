@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { describe, it } from "node:test";
-import { answerDropboxRead, docxPlainText, downloadDropboxText, findDropboxFolder, listDropboxPath, parseDropboxLocation } from "./dropbox-read.ts";
+import { answerDropboxRead, docxPlainText, downloadDropboxText, dropboxReadLocation, findDropboxFolder, listDropboxPath, parseDropboxLocation } from "./dropbox-read.ts";
 import { splitDeskDetails } from "./assistant-reply.ts";
 import { dispatchTypedAdvisor, executeWrittenTool, runWrittenDesk } from "./agent/written-desk.ts";
 import { spokenBrief } from "./voice-desk.ts";
@@ -752,5 +752,16 @@ describe("dropbox folder and filename are joined once", () => {
     } finally {
       restorePilot();
     }
+  });
+});
+
+describe("negated dropbox mention", () => {
+  it("does not open a file named only inside a prohibition", () => {
+    const text = "Using only my saved Unique Advisor contacts, list who is marked KYC Due. Do not send, draft, edit or search Dropbox or the web.";
+    const history = [{ role: "assistant", content: "Opened /Pilot Tests/Pilot Test Text.docx" }];
+    assert.equal(dropboxReadLocation(text, history), null);
+    assert.equal(dropboxReadLocation("Without searching Dropbox or the web, list who is KYC due from my saved contacts.", history), null);
+    assert.equal(dropboxReadLocation("Open /Pilot Tests/Pilot Test Text.docx and read it.")?.path, "/Pilot Tests/Pilot Test Text.docx");
+    assert.equal(dropboxReadLocation("Open /Pilot Tests/Pilot Test Text.docx and read it. Do not search the web.")?.path, "/Pilot Tests/Pilot Test Text.docx");
   });
 });
