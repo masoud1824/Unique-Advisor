@@ -28,6 +28,7 @@ import {
   requestedCardShows,
   letterRevisionRequest,
   savedLetterRead,
+  savedNewsletterPreview,
   meetingCancelOnly,
   dripPreviewAsk,
   editorStationeryName,
@@ -2664,11 +2665,12 @@ describe("acceptance routing", () => {
       fetchImpl: async () => { throw new Error("an ambiguous title must not call the model"); },
     });
     assert.equal(ambiguous.calledModel, false);
-    assert.match(ambiguous.reply, /#8, #9, #10|#8, #9, #10/);
-    assert.match(ambiguous.reply, /#8/);
-    assert.match(ambiguous.reply, /#9/);
-    assert.match(ambiguous.reply, /#10/);
-    assert.doesNotMatch(ambiguous.reply, /A friendly financial goals review|was not returned/);
+    assert.match(ambiguous.reply, /#8 — Casey Sample/);
+    assert.match(ambiguous.reply, /#9 — Casey Sample/);
+    assert.match(ambiguous.reply, /#10 — Casey Sample/);
+    assert.match(ambiguous.reply, /Which one should I read/);
+    assert.match(ambiguous.reply, /Nothing was changed or created/);
+    assert.doesNotMatch(ambiguous.reply, /A friendly financial goals review|was not returned|old invitation|second copy|third copy/);
     assert.equal(rows.find((row) => row.id === 9)?.body.includes("second copy"), true);
     assert.equal(rows.find((row) => row.id === 10)?.body.includes("third copy"), true);
     const missing = await dispatchTypedAdvisor({
@@ -2680,6 +2682,77 @@ describe("acceptance routing", () => {
     assert.match(missing.reply, /not in this library/);
     assert.doesNotMatch(missing.reply, /was not returned/);
     assert.equal(email.body, "This revised fictional test needs no action.");
+    const numbered = "Read the existing e-letter numbered 8 from saved work, including Casey, the design and every paragraph. This is inspection only. Do not modify any letter, newsletter or email draft and do not send anything.";
+    const whichTitle = "Which saved e-letter is titled Pilot Acceptance Letter C? If several share that title, list their IDs and recipients and ask me which one; do not choose or modify any of them. Do not read email or calendar, and do not send anything.";
+    const numberedNine = "Read the existing e-letter numbered 9 from saved work, including Casey, the design and every paragraph. This is inspection only. Do not modify any letter, newsletter or email draft and do not send anything.";
+    assert.deepEqual(savedLetterRead(numbered), { id: 8, title: "" });
+    assert.equal(letterRevisionRequest(numbered), null);
+    assert.equal(savedNewsletterPreview(numbered), null);
+    assert.deepEqual(savedLetterRead(whichTitle), { id: null, title: "Pilot Acceptance Letter C" });
+    assert.equal(letterRevisionRequest(whichTitle), null);
+    assert.deepEqual(savedLetterRead(numberedNine), { id: 9, title: "" });
+    assert.equal(savedLetterRead("Update the saved e-letter numbered 9. Add this sentence before the signature: The file note stays on this row."), null);
+    assert.equal(letterRevisionRequest("Update the saved e-letter numbered 9. Add this sentence before the signature: The file note stays on this row. Do not create a copy or send it.")?.id, 9);
+    const newsletterHistory = [
+      { role: "assistant" as const, content: "Saved newsletter #6 is open. The open letter #10 says the newest copy is still the longer invitation." },
+      { role: "assistant" as const, content: "Waiting for approval. v1 Unique Advisor Pilot Test info@zangenehlaw.ca 2026-12-11T10:00. Zoom 81649146737." },
+    ];
+    const fromNewsletter = await dispatchTypedAdvisor({
+      text: numbered,
+      history: newsletterHistory,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("a numbered letter read must not call the model"); },
+    });
+    assert.equal(fromNewsletter.calledModel, false);
+    assert.equal(fromNewsletter.actions.length, 0);
+    assert.match(fromNewsletter.reply, /Saved e-letter #8/);
+    assert.match(fromNewsletter.reply, /Casey Sample/);
+    assert.match(fromNewsletter.reply, /Azure Ribbon/);
+    assert.match(fromNewsletter.reply, /A friendly financial goals review can help us discuss what matters most to you\./);
+    assert.doesNotMatch(fromNewsletter.reply, /was not returned|newest copy|longer invitation|81649146737|newsletter #6/);
+    const freshTitle = await dispatchTypedAdvisor({
+      text: whichTitle,
+      history: [],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("a title question must not call the model"); },
+    });
+    assert.equal(freshTitle.calledModel, false);
+    assert.match(freshTitle.reply, /#8 — Casey Sample/);
+    assert.match(freshTitle.reply, /#9 — Casey Sample/);
+    assert.match(freshTitle.reply, /#10 — Casey Sample/);
+    assert.match(freshTitle.reply, /Which one should I read/);
+    assert.doesNotMatch(freshTitle.reply, /A friendly financial goals review|third copy|81649146737/);
+    const mixedTitle = await dispatchTypedAdvisor({
+      text: whichTitle,
+      history: newsletterHistory,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("a title question must not quote the open letter"); },
+    });
+    assert.equal(mixedTitle.calledModel, false);
+    assert.match(mixedTitle.reply, /#8 — Casey Sample/);
+    assert.doesNotMatch(mixedTitle.reply, /longer invitation|Waiting for approval/);
+    const ninth = await dispatchTypedAdvisor({
+      text: "Read saved e-letter ID 9 only. Show its stored title, recipient, template and exact full body. Do not edit, create, approve or send anything.",
+      history: [],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("letter 9 must be read without the model"); },
+    });
+    assert.match(ninth.reply, /Saved e-letter #9/);
+    assert.match(ninth.reply, /second copy stays/);
+    assert.doesNotMatch(ninth.reply, /third copy|old invitation|A friendly financial goals review/);
+    const ninthNumbered = await dispatchTypedAdvisor({
+      text: numberedNine,
+      history: newsletterHistory,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("numbered letter 9 must be read without the model"); },
+    });
+    assert.equal(ninthNumbered.calledModel, false);
+    assert.match(ninthNumbered.reply, /Saved e-letter #9/);
+    assert.match(ninthNumbered.reply, /second copy stays/);
+    assert.doesNotMatch(ninthNumbered.reply, /Saved e-letter #10|Saved e-letter #8|81649146737/);
+    assert.equal(rows.find((row) => row.id === 8)?.body.includes("A friendly financial goals review"), true);
+    assert.equal(rows.find((row) => row.id === 9)?.body.includes("second copy"), true);
+    assert.equal(rows.find((row) => row.id === 10)?.body.includes("third copy"), true);
   });
 
   it("reads a named email draft instead of a saved meeting, even when the history is that meeting", async () => {
@@ -3028,6 +3101,131 @@ describe("acceptance routing", () => {
       fetchImpl: async () => { throw new Error("the model must not answer a card preview"); },
     }));
     assert.equal(reads, 0);
+  });
+
+  it("renders a saved newsletter visual preview without saving the design", async () => {
+    const pine = "Show a visual preview of saved newsletter 6 on the Pine design. Do not change the stored design or send it.";
+    const numbered = "Open the existing newsletter numbered 6 and render the Pine design. Leave the saved copy unchanged. Do not send anything.";
+    const plain = "Preview newsletter number 6. This is a visual preview only. Do not save or send.";
+    const created = "Create a new Pine newsletter titled Pilot Check-In. Do not send it.";
+    assert.deepEqual(savedNewsletterPreview(pine), { id: 6, design: "pine" });
+    assert.deepEqual(savedNewsletterPreview(numbered), { id: 6, design: "pine" });
+    assert.deepEqual(savedNewsletterPreview(plain), { id: 6, design: "" });
+    assert.equal(savedNewsletterPreview(created), null);
+    assert.equal(savedNewsletterPreview("Read the existing e-letter numbered 8. Do not modify the newsletter."), null);
+    const stored = {
+      title: "Pilot Pine Check-In",
+      design: "navy",
+      letterId: 6,
+      sections: [{ title: "Markets", body: "The pine preview keeps this stored paragraph." }],
+    };
+    const profile = { name: "Masoud Zangeneh", editorName: "Fixture Advisor", title: "", phone: "", email: "", company: "", website: "" };
+    let saves = 0;
+    const desk = () => ({
+      ...ports(),
+      async saveDraft() {
+        saves += 1;
+        throw new Error("a visual preview must not save the newsletter");
+      },
+      async readSavedNewsletter(id: number) {
+        return id === 6 ? { ...stored, sections: stored.sections.map((section) => ({ ...section })) } : null;
+      },
+      async brand() {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, ...profile };
+      },
+    });
+    const shown = await dispatchTypedAdvisor({
+      text: pine,
+      history: [{ role: "assistant", content: "Saved e-letter #10. The open letter stays quoted." }],
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("a newsletter preview must not call the model"); },
+    });
+    assert.equal(shown.calledModel, false);
+    assert.equal(saves, 0);
+    assert.equal(stored.design, "navy");
+    assert.equal(profile.name, "Masoud Zangeneh");
+    assert.equal(profile.editorName, "Fixture Advisor");
+    assert.equal(shown.actions[0]?.kind, "newsletter-preview");
+    assert.equal(shown.actions[0]?.letterId, 6);
+    assert.match(shown.actions[0]?.previewHtml || "", /#e7efe9/);
+    assert.match(shown.actions[0]?.previewHtml || "", /#F3EFE6/);
+    assert.match(shown.actions[0]?.previewHtml || "", /#1C3D36/);
+    assert.match(shown.actions[0]?.previewHtml || "", /Pilot Pine Check-In/);
+    assert.match(shown.actions[0]?.previewHtml || "", /The pine preview keeps this stored paragraph/);
+    assert.match(shown.actions[0]?.previewHtml || "", /Fixture Advisor/);
+    assert.doesNotMatch(shown.actions[0]?.previewHtml || "", /Masoud Zangeneh|#0c2f6b/);
+    assert.match(shown.reply, /Saved newsletter #6/);
+    assert.match(shown.reply, /stored design remains Navy & Gold/i);
+    assert.match(shown.reply, /was not saved/i);
+    assert.match(shown.reply, /profile was not changed/i);
+    assert.doesNotMatch(shown.reply, /open letter stays quoted|Saved e-letter #10/);
+    const fresh = await dispatchTypedAdvisor({
+      text: numbered,
+      history: [],
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("a fresh newsletter preview must not call the model"); },
+    });
+    assert.equal(fresh.calledModel, false);
+    assert.equal(saves, 0);
+    assert.match(fresh.actions[0]?.previewHtml || "", /#e7efe9/);
+    const storedDesign = await dispatchTypedAdvisor({
+      text: plain,
+      history: [{ role: "user", content: "The open letter is #10." }, { role: "assistant", content: "E-letter #10 is still open." }],
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("an unnamed design must not call the model"); },
+    });
+    assert.equal(storedDesign.calledModel, false);
+    assert.match(storedDesign.actions[0]?.previewHtml || "", /#e7eef6/);
+    assert.match(storedDesign.reply, /stored design was not changed/i);
+    assert.doesNotMatch(storedDesign.actions[0]?.previewHtml || "", /#e7efe9/);
+    const missing = await dispatchTypedAdvisor({
+      text: "Show a visual preview of saved newsletter 4. Do not change it or send it.",
+      history: [],
+      ports: desk(),
+      fetchImpl: async () => { throw new Error("a missing newsletter must not call the model"); },
+    });
+    assert.equal(missing.calledModel, false);
+    assert.equal(missing.actions.length, 0);
+    assert.match(missing.reply, /not a saved newsletter/);
+    assert.equal(saves, 0);
+    assert.equal(stored.design, "navy");
+  });
+
+  it("signs a chat card with the saved editor name and leaves the profile name", async () => {
+    const profile = { name: "Masoud Zangeneh", editorName: "Fixture Advisor", title: "Advisor", phone: "", email: "", company: "", website: "" };
+    const shown = await executeWrittenTool({
+      ...ports(),
+      async listCards() {
+        return [{ title: "Birthday Wishes", message: "Dear [Contact Name],\n\nWishing you a good year ahead.", image: "/cards/birthday.jpg" }];
+      },
+      async listContacts() {
+        return [{ name: "Avery Sample", email: "", tags: "" }];
+      },
+      async brand() {
+        return { photo: "", photoOnCard: true, photoOnNewsletter: false, photoOnLetter: false, ...profile };
+      },
+    }, "preview_card", { cardTitle: "Birthday Wishes", recipient: "Avery Sample" }, "Preview the Birthday Wishes card for Avery Sample. Do not send it.");
+    assert.match(shown.preview?.previewHtml || "", /Fixture Advisor/);
+    assert.doesNotMatch(shown.preview?.previewHtml || "", /Masoud Zangeneh/);
+    assert.match(shown.text, /profile display name remains Masoud Zangeneh/i);
+    assert.match(shown.text, /profile was not changed/i);
+    assert.equal(profile.name, "Masoud Zangeneh");
+    assert.equal(profile.editorName, "Fixture Advisor");
+    const same = await dispatchTypedAdvisor({
+      text: "Show the Birthday Wishes card for Avery Sample. Do not send it or change the profile.",
+      history: [],
+      ports: {
+        ...ports(),
+        async brand() {
+          return { photo: "", photoOnCard: true, photoOnNewsletter: false, photoOnLetter: false, ...profile };
+        },
+      },
+      fetchImpl: async () => { throw new Error("a card preview must not call the model"); },
+    });
+    assert.equal(same.calledModel, false);
+    assert.match(same.actions[0]?.previewHtml || "", /Fixture Advisor/);
+    assert.doesNotMatch(same.actions[0]?.previewHtml || "", /Masoud Zangeneh/);
+    assert.equal(profile.name, "Masoud Zangeneh");
   });
 });
 

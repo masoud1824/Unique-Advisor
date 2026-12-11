@@ -398,6 +398,13 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const row = rows[0];
       return row ? savedLetterFields(row, true)[0] || null : null;
     },
+    async readSavedNewsletter(id) {
+      const wanted = Number(id);
+      if (!(wanted > 0)) return null;
+      const sql = await getSql();
+      const rows = await sql<{ id: number; body: string }>`select id, body from saved_letters where id = ${wanted} and advisor_id = ${advisorId} limit 1`.catch(() => []);
+      return unpackRow(rows[0]);
+    },
     async updateLetter(letter) {
       const sql = await getSql();
       const id = Number(letter.id || 0);

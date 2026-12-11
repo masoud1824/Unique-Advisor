@@ -28,7 +28,7 @@ import { editsDraftWording } from "../delivery-audience.ts";
 import { LETTERS as letterStarters, personalize, CARDS } from "../catalog.ts";
 import { DRIP_INTERVALS, campaignNameKey, dripLabel } from "../drips.ts";
 import { ELETTER_DESIGNS, eletterDesignName, letterClosingName, letterOnTemplate, plainEletter, renderEletter, stationeryContact, type EletterDesign } from "../eletter.ts";
-import { emptySocial } from "../newsletter.ts";
+import { emptySocial, NEWSLETTER_DESIGNS, renderNewsletter, type NewsletterDesign } from "../newsletter.ts";
 import { websiteButtonHtml } from "../advisor-website.ts";
 import { explicitSendRefusal } from "./send-refusal.ts";
 import { pilotDestinationLine } from "../pilot-env.ts";
@@ -113,6 +113,7 @@ export type WrittenPorts = {
   saveLetter?(letter: WrittenLetter): Promise<WrittenPreview>;
   listSavedLetters?(): Promise<Array<{ id: number; title: string; recipient: string; design: string; body: string }>>;
   readSavedLetter?(id: number): Promise<{ id: number; title: string; recipient: string; design: string; body: string } | null>;
+  readSavedNewsletter?(id: number): Promise<WrittenDraft | null>;
   updateLetter?(letter: WrittenLetter): Promise<WrittenPreview>;
   listLetterTemplates?(): Promise<LetterTemplate[]>;
   listCampaigns?(): Promise<Array<{ name: string; steps: number; everyDays?: number; design?: string }>>;
@@ -1022,10 +1023,10 @@ export function letterRevisionRequest(text: string): LetterRevision | null {
   const verbSource = allowed.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
   if (!/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|set)\b/i.test(verbSource)) return null;
   const makeCopy = /\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed);
-  const id = Number(allowed.match(/\b(?:e-?letters?|letters?|copies)\s*(?:#|id\s*|number\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
+  const id = Number(allowed.match(/\b(?:e-?letters?|letters?|copies)\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
   const title = (allowed.match(/\be-?letters?,\s+([^,]{2,120}?),\s+keep(?:ing)?\b/i)?.[1]
-    || allowed.match(/\b(?:titled|called|named)\s+([^:.\n]{2,120}?)(?=\s+by\s+(?:adding|inserting)\b|\s+(?:and|keep|add|on|before)\b|[:.]|$)/i)?.[1]
-    || "").replace(/^(?:the|that|saved|my|existing)\s+/i, "").replace(/[.:]+$/g, "").trim();
+    || allowed.match(/\b(?:titled|called|named)\s+([^:.?\n;]{2,120}?)(?=\s+by\s+(?:adding|inserting)\b|\s+(?:and|keep|add|on|before)\b|[?.:;]|$)/i)?.[1]
+    || "").replace(/^(?:the|that|saved|my|existing)\s+/i, "").replace(/[.:?]+$/g, "").trim();
   const replacement = letterBodyReplacement(plain);
   const sentence = replacement || letterSentence(allowed);
   if (!title && !id) return null;
@@ -1042,16 +1043,51 @@ export function savedLetterRead(text: string): SavedLetterRead | null {
   const positive = plain.replace(/\b(?:do not|don't|never|without)\b[^.!?\n]*/gi, " ");
   if (!/\be-?letters?\b/i.test(positive)) return null;
   if (/\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(positive)) return null;
-  if (!/\b(?:read|show|display|inspect|open|report)\b/i.test(positive)) return null;
+  if (!/\b(?:read|show|display|inspect|open|report|which|list|identify|what)\b/i.test(positive)) return null;
   const task = positive.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
   if (/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|creat\w*|approv\w*|send\w*|book\w*|enroll\w*)\b/i.test(task)) return null;
-  const id = Number(task.match(/\b(?:e-?letters?|letters?)\s*(?:#|id\s*|number\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
-  const title = (task.match(/\b(?:titled|called|named)\s+([^:.\n]{2,120}?)(?=\s+(?:and|if|show|read|do|keep|only|including)\b|[:.]|$)/i)?.[1] || "")
+  const id = Number(task.match(/\b(?:e-?letters?|letters?)\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1] || 0) || null;
+  const title = (task.match(/\b(?:titled|called|named)\s+([^:.?\n;]{2,120}?)(?=\s+(?:and|if|show|read|do|keep|only|including|list|before|which)\b|[?.:;]|$)/i)?.[1] || "")
     .replace(/^(?:the|that|saved|my|existing)\s+/i, "")
-    .replace(/[.:]+$/g, "")
+    .replace(/[.:?]+$/g, "")
     .trim();
   if (!id && title.length < 2) return null;
   return { id, title: title.slice(0, 120) };
+}
+
+export type SavedNewsletterPreview = { id: number; design: string };
+
+function newsletterLibraryId(text: string) {
+  const direct = text.match(/\b(?:newsletters?|issues?|copies)\s*(?:,\s*)?(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*(\d+)\b/i)?.[1]
+    || text.match(/\b(\d+)(?:st|nd|rd|th)?\s+(?:saved\s+|stored\s+)?(?:newsletters?|issues?|copies)\b/i)?.[1]
+    || "";
+  return Number(direct) || null;
+}
+
+/** A named newsletter design, only when one design is actually named. */
+function namedNewsletterDesign(text: string) {
+  const hits = NEWSLETTER_DESIGNS.filter((item) => {
+    const name = item.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (new RegExp(`\\b${name}\\b`, "i").test(text)) return true;
+    return new RegExp(`\\b(?:design|template|stationery|layout|theme)\\s+${item.id}\\b|\\b${item.id}\\s+(?:design|template|stationery|layout|theme)\\b`, "i").test(text);
+  });
+  return hits.length === 1 ? hits[0].id : "";
+}
+
+/** Show one stored newsletter. Creating, editing, or sending one is not this. */
+export function savedNewsletterPreview(text: string): SavedNewsletterPreview | null {
+  const plain = plainLetterText(text);
+  if (!plain.trim() || savedLetterRead(plain) || letterRevisionRequest(plain) || savedEmailDraftRead(plain)) return null;
+  const positive = plain.replace(/\b(?:do not|don't|never|without)\b[^.!?\n]*/gi, " ");
+  if (!/\b(?:newsletters?|issues?|copies)\b/i.test(positive) || /\be-?letters?\b/i.test(positive)) return null;
+  if (!/\b(?:preview|show|display|visual|render|open|read|inspect|view|look)\b/i.test(positive)) return null;
+  const task = positive.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
+  if (/\b(?:new|another)\s+(?:newsletters?|issues?|copies)\b/i.test(task)) return null;
+  if (/\b(?:create|write|compose|prepare|build)\b/i.test(task)) return null;
+  if (/\b(?:revis\w*|updat\w*|edit\w*|replac\w*|delet\w*|remov\w*|send\w*|enroll\w*|book\w*|approv\w*)\b/i.test(task)) return null;
+  const id = newsletterLibraryId(task);
+  if (!id) return null;
+  return { id, design: namedNewsletterDesign(task) };
 }
 
 /** Revise intent that must not fall through to a new-letter insert. A copy or a brand-new letter is not this. */
@@ -1062,7 +1098,7 @@ export function asksToReviseSavedLetter(text: string) {
   if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return false;
   if (/\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed)) return false;
   const verb = /\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|change|replac\w*)\b/i.test(allowed);
-  const target = /\b(?:saved|existing|titled|called|named)\b/i.test(allowed) || /\b(?:e-?letters?|letters?)\s*(?:#|id\s*|number\s+|no\.?\s+)?\s*\d+\b/i.test(allowed);
+  const target = /\b(?:saved|existing|titled|called|named)\b/i.test(allowed) || /\b(?:e-?letters?|letters?)\s*(?:#|id\s*|number(?:ed)?\s+|no\.?\s+)?\s*\d+\b/i.test(allowed);
   return verb && target;
 }
 
@@ -1516,6 +1552,10 @@ async function calendarConflictTurn(ports: WrittenPorts, userText: string): Prom
 }
 
 /** Update the named saved e-letter, or stop when the title is not unique. Never inserts unless a copy was asked for. */
+function savedLetterChoices(rows: Array<{ id: number; recipient?: string }>) {
+  return [...rows].sort((left, right) => left.id - right.id).map((row) => `#${row.id} — ${String(row.recipient || "").trim() || "recipient not stored"}`).join(", ");
+}
+
 export async function resolveLetterRevision(ports: WrittenPorts, text: string, letterEdit: LetterRevision): Promise<{ text: string; preview?: WrittenPreview }> {
   const rows = ports.listSavedLetters ? await ports.listSavedLetters().catch(() => []) : [];
   const titled = letterEdit.title ? rows.filter((row) => row.title.trim().toLowerCase() === letterEdit.title.toLowerCase()) : [];
@@ -1526,7 +1566,7 @@ export async function resolveLetterRevision(ports: WrittenPorts, text: string, l
     target = null;
     refusal = `E-letter #${letterEdit.id} is titled “${byId?.title}”, not “${letterEdit.title}”. Nothing was changed or created.`;
   } else if (!target && titled.length === 1) target = titled[0];
-  else if (!target && titled.length > 1) refusal = `There are ${titled.length} saved e-letters titled “${letterEdit.title}”: ${titled.map((row) => `#${row.id}`).join(", ")}. Tell me which one. Nothing was changed or created. The email draft was not changed.`;
+  else if (!target && titled.length > 1) refusal = `There are ${titled.length} saved e-letters titled “${letterEdit.title}”: ${savedLetterChoices(titled)}. Tell me which one. Nothing was changed or created. The email draft was not changed.`;
   else if (!target) refusal = `No saved e-letter${letterEdit.title ? ` is titled “${letterEdit.title}”` : ` #${letterEdit.id}`} was found. Nothing was created. The email draft was not changed.`;
   const namedDesign = ELETTER_DESIGNS.find((item) => text.toLowerCase().includes(item.name.toLowerCase()));
   if (!refusal && target && namedDesign && target.design !== namedDesign.id) {
@@ -1690,6 +1730,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const message = personalize(wording, person.name || "[Contact Name]").replace(/^(?:[^\n]*@[^\n]*\n+)+/, "");
     const limit = person.ok ? recipientLimit(people.find((item) => item.name === person.name)) : "";
     const advisor = ports.brand ? await ports.brand() : undefined;
+    const signAs = editorStationeryName(advisor);
     const who = person.name || "no recipient yet";
     const preview = {
       kind: "card-preview",
@@ -1700,13 +1741,14 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
         message,
         image: card.image,
         photo: advisor && advisor.photoOnCard !== false ? advisor.photo : "",
-        advisor,
+        advisor: advisor ? { ...advisor, name: signAs } : undefined,
       }),
       previewImage: card.image || "",
     };
     const stored = await publishPreview(ports, preview, { title: picked.title, message, image: card.image || "", recipient: person.name });
     const savedNote = name === "save_card_message" ? "The added wording is saved on" : "Shown on";
-    return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.${limit ? ` ${limit}` : ""}\n\n${message}`, preview: stored };
+    const signNote = stationeryMismatchNote(advisor);
+    return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.${limit ? ` ${limit}` : ""}\n\n${message}${signNote ? `\n\n${signNote}` : ""}`, preview: stored };
   }
   if (name === "preview_campaign") {
     const fromText = dripCampaignName(textOutsideNegation(userText));
@@ -2282,7 +2324,7 @@ export async function runWrittenDesk(input: {
     if (failed) reply = `Saved e-letter${letterRead.id ? ` #${letterRead.id}` : ""} could not be read (${failed.slice(0, 160)}). Nothing was changed or created.`;
     else if (letterRead.id) reply = row ? shown(row) : `Saved e-letter #${letterRead.id} is not in this library. Nothing was changed, created, approved, or sent.`;
     else if (titled.length === 1) reply = shown(titled[0]);
-    else if (titled.length > 1) reply = `There are ${titled.length} saved e-letters titled “${letterRead.title}”: ${titled.map((item) => `#${item.id}`).join(", ")}. Nothing was changed or created.`;
+    else if (titled.length > 1) reply = `There are ${titled.length} saved e-letters titled “${letterRead.title}”: ${savedLetterChoices(titled)}. Which one should I read? Nothing was changed or created.`;
     else reply = `No saved e-letter titled “${letterRead.title}” is in this library. Nothing was changed or created.`;
     return {
       ok: true,
@@ -2294,6 +2336,97 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [{ name: "read_saved_letter", arguments: { id: letterRead.id || 0, title: letterRead.title }, result: clip(reply, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  const newsletterRead = savedNewsletterPreview(input.text);
+  if (newsletterRead) {
+    let failed = "";
+    let draft: WrittenDraft | null = null;
+    try {
+      if (input.ports.readSavedNewsletter) draft = await input.ports.readSavedNewsletter(newsletterRead.id);
+      else failed = "The newsletter library is not connected.";
+    } catch (error) {
+      failed = error instanceof Error ? error.message : "failed";
+    }
+    if (failed || !draft) {
+      const reply = failed
+        ? `Saved newsletter #${newsletterRead.id} could not be read (${failed.slice(0, 160)}). Nothing was changed or created.`
+        : `Saved newsletter #${newsletterRead.id} is not a saved newsletter in this library. Nothing was changed or created.`;
+      return {
+        ok: true,
+        keywordFallback: false,
+        reply,
+        actions: [],
+        calledModel: false,
+        requestedModel,
+        returnedModel: "",
+        requestId: "",
+        tools: [{ name: "preview_newsletter", arguments: { id: newsletterRead.id, design: newsletterRead.design }, result: clip(reply, 1200) }],
+        inputTokens: null,
+        outputTokens: null,
+      };
+    }
+    const knownDesign = (id: string) => NEWSLETTER_DESIGNS.find((item) => item.id === id);
+    const storedDesign = knownDesign(draft.design);
+    const requestedDesign = newsletterRead.design ? knownDesign(newsletterRead.design) : undefined;
+    const shown = requestedDesign || storedDesign || NEWSLETTER_DESIGNS[0];
+    const issue = {
+      design: shown.id as NewsletterDesign,
+      kicker: "Newsletter",
+      title: draft.title,
+      subject: draft.title,
+      articles: draft.sections.map((section) => ({ title: section.title, body: section.body })),
+      social: emptySocial(),
+    };
+    const advisor = input.ports.brand ? await input.ports.brand().catch(() => undefined) : undefined;
+    const signAs = editorStationeryName(advisor);
+    const html = renderNewsletter({
+      issue,
+      contact: {
+        name: signAs,
+        title: advisor?.title || "",
+        phone: advisor?.phone || "",
+        email: advisor?.email || "",
+        place: advisor?.company || "",
+        website: advisor?.website || "",
+      },
+      logoSrc: advisor?.photoOnNewsletter ? advisor.photo : "",
+      logoFlip: Boolean(advisor?.photoOnNewsletter) && (Boolean(advisor?.flipNewsletter) !== Boolean(advisor?.flipWebsite)),
+      mode: "preview",
+    });
+    const previewText = draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
+    const storedName = storedDesign?.name || (draft.design ? `stored as ${draft.design}` : "not stored");
+    const designNote = requestedDesign && storedDesign && requestedDesign.id !== storedDesign.id
+      ? `The visual preview uses ${shown.name}. The stored design remains ${storedName}. It was not saved.`
+      : `The visual preview uses ${shown.name}. The stored design was not changed.`;
+    const signNote = stationeryMismatchNote(advisor);
+    const reply = [
+      `Saved newsletter #${draft.letterId || newsletterRead.id}. This is the stored copy, shown as a visual preview. Nothing was changed, created, approved, or sent.`,
+      `Title: ${draft.title || "(no title stored)"}`,
+      designNote,
+      "",
+      previewText || "The stored newsletter has no sections.",
+      signNote,
+    ].filter((line) => line !== undefined && line !== "").join("\n");
+    const preview = await publishPreview(input.ports, {
+      letterId: draft.letterId || newsletterRead.id,
+      kind: "newsletter-preview",
+      summary: `${draft.title || "Newsletter"} · ${shown.name} · not for sending`,
+      preview: previewText,
+      previewHtml: html,
+    }, { ...issue, letterId: draft.letterId || newsletterRead.id, previewHtml: html });
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [preview],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "preview_newsletter", arguments: { id: newsletterRead.id, design: shown.id }, result: clip(reply, 1200) }],
       inputTokens: null,
       outputTokens: null,
     };
