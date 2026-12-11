@@ -343,7 +343,7 @@ export async function graphSendMail(input: {
       files: input.files,
     })),
   });
-  if (response.status === 202 || response.status === 200) return;
+  if (response.status === 202 || response.status === 200) return { httpStatus: response.status };
   const text = await response.text();
   throw new Error(explainMicrosoftError(response.status, text));
 }

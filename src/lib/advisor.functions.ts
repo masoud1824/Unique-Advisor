@@ -17,6 +17,7 @@ import {
   saveMicrosoftAppCredentials,
 } from "@/lib/microsoft-mail";
 import { cardDeliveryParts } from "@/lib/card-mail";
+import { acceptedGraph, acceptedSmtp, archiveNote, ensureMailEvidenceColumns, type MailHandoff } from "@/lib/mail-evidence";
 import { getSql, dbSource } from "@/lib/db";
 import { PREVIEW_WRITE_BLOCK, previewWritesBlocked } from "@/lib/preview-readonly";
 import { externalSideEffectsBlocked, connectionSetupBlocked, ISOLATED_EXTERNAL_BLOCK } from "@/lib/isolated-test-desk";
@@ -900,6 +901,7 @@ export const loadDesk = createServerFn({ method: "POST" }).validator((input) => 
 	void runAllDueDrips();
 	const sql = await getSql();
 	await ensureContactRecords();
+	await ensureMailEvidenceColumns(sql).catch(() => undefined);
 	const id = gate.row.id;
 	const contacts = await sql`
       select id, full_name, email, phone, birthday, products, product_note, kyc_on, tags from contacts
@@ -921,7 +923,8 @@ export const loadDesk = createServerFn({ method: "POST" }).validator((input) => 
       limit 50
     `;
 	const messages = await sql`
-      select id, kind, title, subject, body, contact_name, contact_email, created_at
+      select id, kind, title, subject, body, contact_name, contact_email, created_at,
+        coalesce(provider_status, '') as provider_status
       from messages
       where advisor_id = ${id}
       order by created_at desc
@@ -949,7 +952,8 @@ export const loadDesk = createServerFn({ method: "POST" }).validator((input) => 
 		body: message.body,
 		contactName: message.contact_name,
 		contactEmail: message.contact_email,
-		createdAt: new Date(message.created_at).toISOString()
+		createdAt: new Date(message.created_at).toISOString(),
+		providerStatus: String(message.provider_status || ""),
 	}));
 	const extra = await sql`
       select name from advisor_tags where advisor_id = ${id} order by created_at
@@ -1380,9 +1384,10 @@ export const archiveMessages = createServerFn({ method: "POST" }).validator((inp
 		const note = personalize(body, contact.full_name);
 		const letterPlain = siteLine && !note.includes("Visit my website:") ? `${note}\n\n${siteLine}` : note;
 		const text = signature ? `${note}\n\n${signature}` : kind === "letter" ? letterPlain : note;
+		let handoff: MailHandoff | null = null;
 		if (account && kind === "card") {
 			try {
-				await sendFromAdvisor(account, contact.email, title, note, image, imageUrl, signature, false, photoData);
+				handoff = await sendFromAdvisor(account, contact.email, title, note, image, imageUrl, signature, false, photoData);
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : "Mail server refused the message.";
 				return { ok: false, error: `Could not send from ${account.fromEmail}. ${detail}`.slice(0, 280) };
@@ -1390,17 +1395,18 @@ export const archiveMessages = createServerFn({ method: "POST" }).validator((inp
 		}
 		if (account && kind === "letter" && letterHtml) {
 			try {
-				await sendNewsletter(account, contact.email, personalize(subject || title, contact.full_name), personalizeHtml(letterHtml, contact.full_name), letterPlain, logo);
+				handoff = await sendNewsletter(account, contact.email, personalize(subject || title, contact.full_name), personalizeHtml(letterHtml, contact.full_name), letterPlain, logo);
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : "Mail server refused the message.";
 				return { ok: false, error: `Could not send from ${account.fromEmail}. ${detail}`.slice(0, 280) };
 			}
 		}
+		await ensureMailEvidenceColumns(sql).catch(() => undefined);
 		await sql`
-        insert into messages (advisor_id, kind, title, subject, body, contact_name, contact_email)
-        values (${gate.row.id}, ${kind}, ${title}, ${personalize(subject, contact.full_name)}, ${text}, ${contact.full_name}, ${contact.email})
+        insert into messages (advisor_id, kind, title, subject, body, contact_name, contact_email, provider, provider_status, provider_http, provider_id)
+        values (${gate.row.id}, ${kind}, ${title}, ${personalize(subject, contact.full_name)}, ${text}, ${contact.full_name}, ${contact.email}, ${handoff?.provider || ""}, ${handoff?.status || ""}, ${handoff?.httpStatus ?? null}, ${handoff?.providerId || ""})
       `;
-		await writeContactLog(gate.row.id, Number(contact.id), kind === "card" ? "card" : sentEletter ? "eletter" : "newsletter", `${sentEletter ? "E-letter" : title} sent`);
+		await writeContactLog(gate.row.id, Number(contact.id), kind === "card" ? "card" : sentEletter ? "eletter" : "newsletter", archiveNote(sentEletter ? "E-letter" : title, handoff));
 	}
 	return { ok: true, count: contacts.length, names: contacts.map((contact) => contact.full_name) };
 });
@@ -1971,7 +1977,7 @@ async function deliver(account, to, subject, text, image, html, logo = null, mor
 		tls: { minVersion: "TLSv1.2" },
 	});
 	const from = account.fromName ? `"${account.fromName.replace(/"/g, "")}" <${account.fromEmail}>` : account.fromEmail;
-	await transport.sendMail({
+	const sent = await transport.sendMail({
 		from,
 		to,
 		replyTo: account.fromEmail,
@@ -1989,8 +1995,9 @@ async function deliver(account, to, subject, text, image, html, logo = null, mor
 			})),
 		],
 	});
+	return String(sent?.messageId || "");
 }
-async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "", signature = "", requested = false, photoData = "") {
+async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "", signature = "", requested = false, photoData = ""): Promise<MailHandoff> {
 	const refusal = pilotMailRefusal(to);
 	if (refusal) throw new Error(refusal);
 	if (!requested && previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
@@ -2006,11 +2013,12 @@ async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "",
 	if (account.kind === "microsoft") {
 		const { accessTokenForAdvisor, graphSendMail } = await import("@/lib/microsoft-mail");
 		const token = await accessTokenForAdvisor(account.advisorId);
-		await graphSendMail({ accessToken: token, to, subject, html: parts.html, inline: parts.inline, requested });
-		return;
+		const accepted = await graphSendMail({ accessToken: token, to, subject, html: parts.html, inline: parts.inline, requested });
+		return acceptedGraph(accepted.httpStatus);
 	}
 	try {
-		await deliver(account, to, subject, plain, null, parts.html, null, parts.inline);
+		const providerId = await deliver(account, to, subject, plain, null, parts.html, null, parts.inline);
+		return acceptedSmtp(providerId);
 	} catch (error) {
 		throw new Error(mailFailure(error, account.host));
 	}
@@ -2034,19 +2042,21 @@ export async function sendRequestedCardMail(input: {
 		const sent: string[] = [];
 		for (const contact of input.contacts) {
 			const note = personalize(String(input.message || ""), contact.full_name || "").replaceAll("{{name}}", contact.full_name || "");
+			let handoff: MailHandoff;
 			try {
-				await sendFromAdvisor(ready.account, contact.email, input.title, note, image, imageUrl, signature, true, photoData);
+				handoff = await sendFromAdvisor(ready.account, contact.email, input.title, note, image, imageUrl, signature, true, photoData);
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : "Mail server refused the message.";
 				return { ok: false as const, error: `Could not send from ${ready.account.fromEmail}. ${detail}`.slice(0, 280), sent };
 			}
 			const text = signature ? `${note}\n\n${signature}` : note;
 			try {
+				await ensureMailEvidenceColumns(sql).catch(() => undefined);
 				await sql`
-          insert into messages (advisor_id, kind, title, subject, body, contact_name, contact_email)
-          values (${input.advisorId}, ${"card"}, ${input.title}, ${""}, ${text}, ${contact.full_name}, ${contact.email})
+          insert into messages (advisor_id, kind, title, subject, body, contact_name, contact_email, provider, provider_status, provider_http, provider_id)
+          values (${input.advisorId}, ${"card"}, ${input.title}, ${""}, ${text}, ${contact.full_name}, ${contact.email}, ${handoff.provider}, ${handoff.status}, ${handoff.httpStatus}, ${handoff.providerId})
         `;
-				await writeContactLog(input.advisorId, contact.id, "card", `${input.title} sent`);
+				await writeContactLog(input.advisorId, contact.id, "card", archiveNote(input.title, handoff));
 			} catch {
 				/* the card was already handed to the mailbox */
 			}
@@ -2058,24 +2068,25 @@ export async function sendRequestedCardMail(input: {
 		return { ok: false as const, error: detail.slice(0, 280), sent: [] as string[] };
 	}
 }
-async function sendNewsletter(account, to, subject, html, text, logo) {
+async function sendNewsletter(account, to, subject, html, text, logo): Promise<MailHandoff> {
 	const refusal = pilotMailRefusal(to);
 	if (refusal) throw new Error(refusal);
 	if (previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
 	if (account.kind === "microsoft") {
 		const { accessTokenForAdvisor, graphSendMail } = await import("@/lib/microsoft-mail");
 		const token = await accessTokenForAdvisor(account.advisorId);
-		await graphSendMail({
+		const accepted = await graphSendMail({
 			accessToken: token,
 			to,
 			subject,
 			html,
 			inline: logo ? [{ name: "logo.jpg", contentType: "image/jpeg", contentId: "logo", bytes: logo }] : [],
 		});
-		return;
+		return acceptedGraph(accepted.httpStatus);
 	}
 	try {
-		await deliver(account, to, subject, text, null, html, logo);
+		const providerId = await deliver(account, to, subject, text, null, html, logo);
+		return acceptedSmtp(providerId);
 	} catch (error) {
 		throw new Error(mailFailure(error, account.host));
 	}

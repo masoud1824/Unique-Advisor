@@ -768,7 +768,7 @@ function Dashboard({ code, desk, go, meetings, zone }: { code: string; desk: Des
 				}), desk.messages.length === 0 ? /* @__PURE__ */ jsx("p", {
 					className: "text-sm",
 					style: { color: "#5a6a7a" },
-					children: "Nothing sent yet."
+					children: "No archive rows yet. An archive row is not a delivery receipt."
 				}) : /* @__PURE__ */ jsx("ul", { children: desk.messages.slice(0, 6).map((message) => /* @__PURE__ */ jsxs("li", {
 					className: "border-b py-3 text-sm",
 					style: { borderColor: "#e1e8ef" },
@@ -780,6 +780,13 @@ function Dashboard({ code, desk, go, meetings, zone }: { code: string; desk: Des
 							className: "block",
 							style: { color: "#5a6a7a" },
 							children: message.contactName
+						}),
+						/* @__PURE__ */ jsx("span", {
+							className: "block",
+							style: { color: "#5a6a7a" },
+							children: message.providerStatus === "accepted"
+								? "Provider accepted the submission. Delivery is not confirmed."
+								: "No provider response is stored. Delivery is not confirmed."
 						})
 					]
 				}, message.id)) })]

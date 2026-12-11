@@ -17,6 +17,7 @@ import { unpackEletter, packEletter, letterOnTemplate, ELETTER_DESIGNS, type Ele
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
 import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPreview } from "./written-desk.ts";
+import { describeMailAttempts, ensureMailEvidenceColumns, type MailAttemptRecord } from "../mail-evidence.ts";
 import { sqlMeetingDesk } from "./meeting-store.ts";
 import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities, readOutlookEventById, readZoomMeetingById } from "./meeting-booking.ts";
 
@@ -411,6 +412,74 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const rows = await sql<{ id: number; title: string; body: string }>`select id, title, body from saved_letters where id = ${wanted} and advisor_id = ${advisorId} limit 1`.catch(() => []);
       const row = rows[0];
       return row ? savedLetterFields(row, true)[0] || null : null;
+    },
+    async inspectMailAttempts(question) {
+      const sql = await getSql();
+      await ensureMailEvidenceColumns(sql).catch(() => undefined);
+      const messages = await sql<{
+        id: number;
+        kind: string;
+        title: string;
+        contact_name: string;
+        contact_email: string;
+        created_at: string;
+        provider: string;
+        provider_status: string;
+        provider_http: number | null;
+        provider_id: string;
+      }>`
+        select id, kind, title, contact_name, contact_email, created_at,
+          coalesce(provider, '') as provider,
+          coalesce(provider_status, '') as provider_status,
+          provider_http,
+          coalesce(provider_id, '') as provider_id
+        from messages
+        where advisor_id = ${advisorId}
+        order by id desc
+        limit 40
+      `.catch(() => []);
+      const contacts = await sql<{ id: number; full_name: string; email: string }>`
+        select id, full_name, email from contacts where advisor_id = ${advisorId} order by id asc limit 500
+      `.catch(() => []);
+      const logs = await sql<{ contact_id: number; summary: string; created_at: string }>`
+        select contact_id, summary, created_at from contact_logs
+        where advisor_id = ${advisorId} and kind in ('card', 'eletter', 'newsletter')
+        order by id desc limit 40
+      `.catch(() => []);
+      const actions = await sql<{ id: number; kind: string; status: string; summary: string; created_at: string }>`
+        select id, kind, status, summary, created_at from assistant_actions
+        where advisor_id = ${advisorId} and kind in ('card', 'card-preview')
+        order by id desc limit 20
+      `.catch(() => []);
+      const records: MailAttemptRecord[] = messages.map((row) => {
+        const email = String(row.contact_email || "").trim().toLowerCase();
+        const name = String(row.contact_name || "").trim().toLowerCase();
+        const contactIds = contacts
+          .filter((person) => (email && String(person.email || "").trim().toLowerCase() === email) || (name && String(person.full_name || "").trim().toLowerCase() === name))
+          .map((person) => Number(person.id));
+        const logLines = logs
+          .filter((item) => contactIds.includes(Number(item.contact_id)) && String(item.summary || "").toLowerCase().includes(String(row.title || "").toLowerCase()))
+          .map((item) => `#${item.created_at}: ${item.summary}`);
+        const actionLines = actions
+          .filter((item) => String(item.summary || "").toLowerCase().includes(String(row.title || "").toLowerCase()))
+          .map((item) => `#${item.id} ${item.kind} ${item.status} at ${item.created_at}: ${item.summary}`);
+        return {
+          id: Number(row.id),
+          kind: String(row.kind || ""),
+          title: String(row.title || ""),
+          contactName: String(row.contact_name || ""),
+          contactEmail: String(row.contact_email || ""),
+          createdAt: row.created_at ? new Date(row.created_at).toISOString() : "",
+          provider: String(row.provider || ""),
+          providerStatus: String(row.provider_status || ""),
+          providerHttp: row.provider_http == null ? null : Number(row.provider_http),
+          providerId: String(row.provider_id || ""),
+          contactIds,
+          logLines,
+          actionLines,
+        };
+      });
+      return describeMailAttempts(question, records);
     },
     async readSavedNewsletter(id) {
       const wanted = Number(id);

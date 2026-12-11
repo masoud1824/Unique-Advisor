@@ -2576,8 +2576,8 @@ async function inboxBrief(advisorId: number) {
   const sent = await sql<{ kind: string; title: string; contact_name: string }>`
     select kind, title, contact_name from messages where advisor_id = ${advisorId} order by id desc limit 8
   `;
-  const sentLine = sent.length ? `Mail this desk has sent:
-${sent.map((row) => `- ${row.kind}: ${row.title} to ${row.contact_name}`).join("\n")}` : "This desk has not sent any mail yet.";
+  const sentLine = sent.length ? `Archive rows, not delivery receipts:
+${sent.map((row) => `- ${row.kind}: ${row.title} to ${row.contact_name}`).join("\n")}` : "This desk has no archive rows yet. That is not a delivery receipt.";
   try {
     const token = await accessTokenForAdvisor(advisorId);
     const box = await graphInbox(token);

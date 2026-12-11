@@ -76,6 +76,7 @@ export type ArchivedMessage = {
   contactName: string;
   contactEmail: string;
   createdAt: string;
+  providerStatus?: string;
 };
 
 export type SharedCard = {

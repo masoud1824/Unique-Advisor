@@ -2,6 +2,7 @@ import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./
 import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, formWebAlreadyAuthorized, inspectCitedForm, pendingFormRequest, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
 import { dropboxReadCompletesRequest, dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
 import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, emailSentenceRevision, applySentenceReplacement, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, savedDraftBySubject, forbidsReplyDraft, type InboxRead } from "../mailbox-read.ts";
+import { mailStatusRequest } from "../mail-evidence.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
@@ -128,6 +129,7 @@ export type WrittenPorts = {
   readOutlookEvent?(id: string): Promise<OutlookEventRead>;
   readCapabilities?(): Promise<StoredCapabilityStatus>;
   readInboxSubject?(subject: string): Promise<InboxRead>;
+  inspectMailAttempts?(question: string): Promise<string>;
   brand?(): Promise<AdvisorBrand>;
   getCampaign?(name: string): Promise<{ name: string; steps: Array<{ title: string; body: string }>; everyDays: number; design: string } | null>;
   recordPreview?(preview: WrittenPreview, payload: Record<string, unknown>): Promise<number>;
@@ -2372,6 +2374,25 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [{ name: "draft_email", arguments: { to: composed.to, subject: composed.subject }, result: clip(reply, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  const statusAsk = mailStatusRequest(input.text);
+  if (statusAsk && !savedLetterRead(input.text)) {
+    const reply = input.ports.inspectMailAttempts
+      ? await input.ports.inspectMailAttempts(statusAsk.text)
+      : "Mail archive status is not connected on this turn. No provider was contacted. Nothing was resent.";
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "inspect_mail_attempt", arguments: { question: statusAsk.text }, result: clip(reply, 4000) }],
       inputTokens: null,
       outputTokens: null,
     };
