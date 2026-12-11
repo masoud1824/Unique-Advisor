@@ -1181,6 +1181,118 @@ describe("useful link then authorized search", () => {
     }
   });
 
+  it("does not offer Dropbox when the request said not to save", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const asked = `${FORM_WEB_ASK}\nForm requested: ${pending}`;
+    let searched = 0;
+    const desk = {
+      ...ports(null),
+      async searchWeb(query: string) {
+        searched += 1;
+        return `Provenance: public web search just now for “${query}”.\nForm file: ${formFile}\nSource page: ${source}\nNothing was invented. Nothing was sent.`;
+      },
+    };
+    try {
+      const saved = await runWrittenDesk({
+        text: "Yes",
+        history: [
+          { role: "user", content: `${pending}. Do not save.` },
+          { role: "assistant", content: asked },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "yes-nosave",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 8, completion_tokens: 4 },
+          choices: [{ message: { content: "Saved it anyway." } }],
+        }), { headers: { "Content-Type": "application/json" } }),
+      });
+      assert.equal(searched, 1);
+      assert.match(saved.reply, /NN0283\.pdf/);
+      assert.match(saved.reply, /how-to-change-a-beneficiary/);
+      assert.doesNotMatch(saved.reply, /save this form in Dropbox|Saved it anyway/);
+      const declined = await runWrittenDesk({
+        text: "No",
+        history: [
+          { role: "user", content: pending },
+          { role: "assistant", content: asked },
+        ],
+        ports: { ...desk, async searchWeb() { searched += 1; return "searched"; } },
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "no-search",
+          model: "grok-4.7",
+          usage: { prompt_tokens: 4, completion_tokens: 2 },
+          choices: [{ message: { content: "I will not search. Nothing was sent." } }],
+        }), { headers: { "Content-Type": "application/json" } }),
+      });
+      assert.equal(searched, 1);
+      assert.match(declined.reply, /will not search/);
+      assert.doesNotMatch(declined.reply, /NN0283|save this form in Dropbox/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("opens the cited form on a verify follow-up and does not start another search", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    let searched = 0;
+    const desk = {
+      ...ports(null),
+      async searchWeb() {
+        searched += 1;
+        return "The public forms page is https://www.manulife.com/forms. No form file was opened.";
+      },
+    };
+    try {
+      const checked = await runWrittenDesk({
+        text: "Open that PDF and verify the title, form number, product scope, HTTP status, and content-type. Do not save.",
+        history: [
+          { role: "assistant", content: `Provenance: public web search.\nForm file: ${formFile}\nWould you like me to save this form in Dropbox? Name the client folder if you want it filed there. Nothing has been saved.` },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async (url) => {
+          assert.equal(String(url), formFile);
+          return new Response("%PDF-1.4\nNN0283E (09/2025)\nLife policies except Synergy\nChange of Beneficiary\n", { status: 200, headers: { "content-type": "application/pdf" } });
+        },
+      });
+      assert.equal(searched, 0);
+      assert.equal(checked.calledModel, false);
+      assert.equal(checked.tools[0]?.name, "inspect_form");
+      assert.match(checked.reply, /HTTP status: 200/);
+      assert.match(checked.reply, /Content-Type: application\/pdf/);
+      assert.match(checked.reply, /Form number: NN0283E \(09\/2025\)/);
+      assert.match(checked.reply, /Product scope: Life policies except Synergy/);
+      assert.match(checked.reply, /Title: Change of Beneficiary/);
+      assert.match(checked.reply, /The cited file was opened/);
+      assert.doesNotMatch(checked.reply, /forms page|save this form in Dropbox|api\.x\.ai/);
+      const missing = await runWrittenDesk({
+        text: "Open the PDF and verify the form number, product scope, HTTP status, and content-type.",
+        history: [{ role: "assistant", content: "I could not find this form in Useful Links." }],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => {
+          throw new Error("the model must not be called");
+        },
+      });
+      assert.equal(missing.calledModel, false);
+      assert.match(missing.reply, /nothing to open/i);
+      assert.equal(searched, 0);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
   it("retries a missed model call and still searches for the individual ownership form", async () => {
     const previous = process.env.UA_AI_ENABLED;
     process.env.UA_AI_ENABLED = "1";

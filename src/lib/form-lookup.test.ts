@@ -334,15 +334,21 @@ describe("official provider search", () => {
           output: [{ content: [{ annotations: citations.map((item) => ({ type: "url_citation", url: item, title: "1" })) }] }],
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
-      if (href === pdf) return new Response("%PDF-1.4 form", { status: 200, headers: { "content-type": "application/pdf" } });
+      if (href === source) return new Response(`<html><a href="${pdf}">How to change a beneficiary</a></html>`, { status: 200, headers: { "content-type": "text/html" } });
+      if (href === pdf) return new Response("%PDF-1.4\nNN0283E (09/2025)\nLife policies except Synergy\nChange of Beneficiary\n", { status: 200, headers: { "content-type": "application/pdf" } });
       return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
     }) as typeof fetch);
     assert.equal(calls.some((href) => href.includes("duckduckgo")), false);
     assert.match(reply, new RegExp(`Form file: ${pdf.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
     assert.match(reply, /how-to-change-a-beneficiary/);
+    assert.match(reply, /HTTP status: 200/);
+    assert.match(reply, /Content-Type: application\/pdf/);
+    assert.match(reply, /Form number: NN0283E \(09\/2025\)/);
+    assert.match(reply, /Product scope: Life policies except Synergy/);
+    assert.match(reply, /Title: Change of Beneficiary/);
     assert.match(reply, /save this form in Dropbox/);
     assert.match(reply, /Nothing has been saved/);
-    assert.doesNotMatch(reply, /wikipedia|GL1435|did not open \(403\)|manulife-com/);
+    assert.doesNotMatch(reply, /wikipedia|GL1435|advisor\.manulife|did not open \(403\)|manulife-com/);
     assert.match(reply, /Nothing was invented/);
     if (previous === undefined) delete process.env.XAI_API_KEY;
     else process.env.XAI_API_KEY = previous;
@@ -411,15 +417,19 @@ describe("official provider search", () => {
             output: [{ content: [{ annotations: citations.map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
           }), { status: 200, headers: { "content-type": "application/json" } });
         }
-        if (href === file) return new Response("%PDF-1.4 beneficiary designation", { status: 200, headers: { "content-type": "application/pdf" } });
+        if (href === file) return new Response("%PDF-1.4\nAdvisor portal\nBeneficiary designation\nNN1001E\n", { status: 200, headers: { "content-type": "application/pdf" } });
         return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
       }) as typeof fetch);
       assert.deepEqual(domains, ["manulife.com", "manulife.ca"]);
-      assert.match(reply, new RegExp(`Form file: ${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-      assert.match(reply, /opened and begins as a PDF/);
-      assert.match(reply, /not marked verified beyond that/);
-      assert.match(reply, /Nothing was invented/);
-      assert.doesNotMatch(reply, /not downloaded|verified official|investor-report|plan-change|empire\.ca|wikipedia/);
+      assert.match(reply, /Opened file:/);
+      assert.match(reply, /nn1001e\.pdf/);
+      assert.match(reply, /HTTP status: 200/);
+      assert.match(reply, /Content-Type: application\/pdf/);
+      assert.match(reply, /not marked as the match/);
+      assert.match(reply, /scope was not in the file/);
+      assert.match(reply, /advisor-portal or group file/);
+      assert.match(reply, /was not saved/);
+      assert.doesNotMatch(reply, /Form file:|save this form in Dropbox|not downloaded|investor-report|plan-change|empire\.ca|wikipedia/);
     } finally {
       if (previous === undefined) delete process.env.XAI_API_KEY;
       else process.env.XAI_API_KEY = previous;
@@ -448,6 +458,69 @@ describe("official provider search", () => {
       assert.match(reply, /Nothing was invented/);
       assert.match(reply, /was not saved/);
       assert.doesNotMatch(reply, /Form file:|not downloaded|investor-report|plan-change|save this form in Dropbox/);
+    } finally {
+      if (previous === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previous;
+    }
+  });
+
+  it("reads a second insurer from the opened file and does not treat the form number as a hardcoded answer", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const request = "Please find the Canada Life individual life beneficiary form. Do not save it.";
+    const pdf = "https://www.canadalife.com/content/forms/individual/CL5521E.pdf";
+    const source = "https://www.canadalife.com/support/change-a-beneficiary";
+    const group = "https://www.canadalife.com/group-benefits/GL9001.pdf";
+    try {
+      const reply = await searchOpenWeb(request, (async (url: string | URL) => {
+        const href = String(url);
+        if (href.includes("api.x.ai")) {
+          return new Response(JSON.stringify({
+            output: [{ content: [{ annotations: [pdf, source, group].map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (href === source) return new Response(`<html><a href="${pdf}">Change of beneficiary</a><p>Individual life</p></html>`, { status: 200, headers: { "content-type": "text/html" } });
+        if (href === pdf) return new Response("%PDF-1.4\nCL5521E (03/2024)\nIndividual life\nChange of beneficiary\n", { status: 200, headers: { "content-type": "application/pdf" } });
+        if (href === group) return new Response("%PDF-1.4\nGL9001\nGroup benefits beneficiary\n", { status: 200, headers: { "content-type": "application/pdf" } });
+        return new Response("no", { status: 403, headers: { "content-type": "text/html" } });
+      }) as typeof fetch);
+      assert.match(reply, new RegExp(`Form file: ${pdf.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(reply, /Form number: CL5521E \(03\/2024\)/);
+      assert.match(reply, /Product scope: Individual life/);
+      assert.match(reply, /Source page: https:\/\/www\.canadalife\.com\/support\/change-a-beneficiary/);
+      assert.match(reply, /HTTP status: 200/);
+      assert.match(reply, /Content-Type: application\/pdf/);
+      assert.doesNotMatch(reply, /GL9001|save this form in Dropbox|manulife/i);
+    } finally {
+      if (previous === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previous;
+    }
+  });
+
+  it("lists two opened individual files with different form numbers instead of picking one", async () => {
+    const previous = process.env.XAI_API_KEY;
+    process.env.XAI_API_KEY = "test-key";
+    const request = "Empire Life individual life beneficiary designation form";
+    const first = "https://www.empire.ca/forms/individual/EN1001.pdf";
+    const second = "https://www.empire.ca/forms/individual/EN2002.pdf";
+    try {
+      const reply = await searchOpenWeb(request, (async (url: string | URL) => {
+        const href = String(url);
+        if (href.includes("api.x.ai")) {
+          return new Response(JSON.stringify({
+            output: [{ content: [{ annotations: [first, second].map((item) => ({ type: "url_citation", url: item, title: "Beneficiary designation" })) }] }],
+          }), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        if (href === first) return new Response("%PDF-1.4\nEN1001E\nIndividual life\nBeneficiary designation\n", { status: 200, headers: { "content-type": "application/pdf" } });
+        if (href === second) return new Response("%PDF-1.4\nEN2002E\nRetail\nBeneficiary designation\n", { status: 200, headers: { "content-type": "application/pdf" } });
+        return new Response("no", { status: 404, headers: { "content-type": "text/html" } });
+      }) as typeof fetch);
+      assert.match(reply, /more than one form/);
+      assert.match(reply, /EN1001E/);
+      assert.match(reply, /EN2002E/);
+      assert.match(reply, /Individual life/);
+      assert.match(reply, /Retail/);
+      assert.doesNotMatch(reply, /Form file:|save this form in Dropbox/);
     } finally {
       if (previous === undefined) delete process.env.XAI_API_KEY;
       else process.env.XAI_API_KEY = previous;
@@ -620,8 +693,9 @@ describe("saved page before the authorized search", () => {
       if (href.endsWith(".pdf")) return new Response("Access Denied", { status: 403, headers: { "content-type": "text/html" } });
       throw new Error("connection reset");
     }) as typeof fetch, lookup);
-    assert.match(note, /Form file: https:\/\/www\.bmo\.com\/advisor\/canada\/internet\/us\/files\/drug-usage-questionnaire-144e\.pdf/);
-    assert.doesNotMatch(note, /alcohol-usage|did not open|was not inspected/);
+    assert.match(note, /access failure, not a missing form/);
+    assert.match(note, /Candidate: https:\/\/www\.bmo\.com\/advisor\/canada\/internet\/us\/files\/drug-usage-questionnaire-144e\.pdf/);
+    assert.doesNotMatch(note, /Form file:|save this form in Dropbox|alcohol-usage|was not inspected/);
   });
 
   it("reports one access failure when two saved labels point at the same BMO page", () => {

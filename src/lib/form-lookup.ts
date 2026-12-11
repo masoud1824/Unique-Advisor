@@ -355,8 +355,18 @@ export async function readApprovedUsefulLink(value: string, fetchImpl: typeof fe
 
 const PDF_LIMIT = 2_000_000;
 
+function printablePdfText(bytes: Uint8Array) {
+  const raw = new TextDecoder("latin1").decode(bytes.slice(0, 200_000));
+  const literals: string[] = [];
+  for (const match of raw.matchAll(/\(((?:\\.|[^\\)]){2,300})\)/g)) {
+    literals.push(match[1].replace(/\\[nrt]/g, " ").replace(/\\([()\\])/g, "$1"));
+  }
+  const plain = raw.replace(/https?:\/\/\S+/gi, " ").replace(/[^\x09\x0a\x0d\x20-\x7e]/g, " ");
+  return `${literals.join(" ")} ${plain}`.replace(/\s+/g, " ").trim().slice(0, 16000);
+}
+
 /** Download one approved public PDF. Mail, uploads, and other hosts stay closed. */
-export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string } | { ok: false; access: string; kind: "access" | "not-pdf"; sample?: string }> {
+export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetch = fetch, lookupHost: HostLookup = resolvePublicAddresses): Promise<{ ok: true; bytes: Uint8Array; finalUrl: string; status: number; contentType: string; text: string } | { ok: false; access: string; kind: "access" | "not-pdf"; sample?: string; status?: number; contentType?: string }> {
   let current = publicHttpsTarget(value);
   if (!current.ok) return { ok: false, access: current.reason, kind: "access" };
   for (let hop = 0; hop < 3; hop += 1) {
@@ -385,26 +395,26 @@ export async function readApprovedPdfBytes(value: string, fetchImpl: typeof fetc
     }
     if (!response.ok) {
       const kind = response.status === 404 || response.status === 410 || response.status === 400 ? "not-pdf" : "access";
-      return { ok: false, access: `The form file did not open (${response.status}). That is an access failure, not a missing form.`, kind };
+      return { ok: false, access: `The form file did not open (${response.status}). That is an access failure, not a missing form.`, kind, status: response.status, contentType: contentTypeOf(response) };
     }
     const declared = Number(response.headers.get("content-length") || "0");
     const type = contentTypeOf(response);
-    if (declared > PDF_LIMIT && !/html|text\/plain/.test(type)) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access" };
+    if (declared > PDF_LIMIT && !/html|text\/plain/.test(type)) return { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access", status: response.status, contentType: type };
     const bytes = new Uint8Array(await response.arrayBuffer());
     const sample = new TextDecoder().decode(bytes.slice(0, 16000));
     if (bytes.byteLength > PDF_LIMIT) {
       return pageWasMoved(sample)
-        ? { ok: false, access: "The page has moved. It was not shown as the form.", kind: "not-pdf", sample }
-        : { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access", sample };
+        ? { ok: false, access: "The page has moved. It was not shown as the form.", kind: "not-pdf", sample, status: response.status, contentType: type }
+        : { ok: false, access: "The form file was larger than the read limit. That is an access failure, not a missing form.", kind: "access", sample, status: response.status, contentType: type };
     }
-    if (bytes.byteLength < 5) return { ok: false, access: "The address did not open as a PDF. It was not shown as the form.", kind: "not-pdf", sample };
+    if (bytes.byteLength < 5) return { ok: false, access: "The address did not open as a PDF. It was not shown as the form.", kind: "not-pdf", sample, status: response.status, contentType: type };
     const pdf = bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d;
     if (!pdf) {
       const moved = pageWasMoved(sample);
       const blocked = /access denied|just a moment|akamai|captcha|reference #/.test(sample.slice(0, 300).toLowerCase());
-      return { ok: false, access: moved ? "The page has moved. It was not shown as the form." : "The address opened, but it is not a PDF. It was not shown as the form.", kind: moved || !blocked ? "not-pdf" : "access", sample };
+      return { ok: false, access: moved ? "The page has moved. It was not shown as the form." : "The address opened, but it is not a PDF. It was not shown as the form.", kind: moved || !blocked ? "not-pdf" : "access", sample, status: response.status, contentType: type };
     }
-    return { ok: true, bytes, finalUrl: current.href };
+    return { ok: true, bytes, finalUrl: current.href, status: response.status, contentType: type || "application/pdf", text: printablePdfText(bytes) };
   }
   return { ok: false, access: "The form file redirected too many times. That is an access failure, not a missing form.", kind: "access" };
 }
@@ -1003,9 +1013,16 @@ export async function inspectSavedFormPage(request: string, link: SavedLink, fet
   const fromChoice = choice.kind === "one" && isFormFileHref(choice.form.href) ? { title: choice.form.title, href: choice.form.href } : undefined;
   const chosen = listed || fromChoice;
   if (chosen && isFormFileHref(chosen.href)) {
-    const file = await acceptedFormFile(chosen.href, fetchImpl, lookupHost, true, pending);
-    if (file) {
-      return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${file}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
+    const fileRead = await readApprovedPdfBytes(chosen.href, fetchImpl, lookupHost);
+    if (fileRead.ok) {
+      return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${fileRead.finalUrl}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
+    }
+    if (confirmsOpenForm(pending, chosen.href, fileRead.sample || "")) {
+      const target = publicHttpsTarget(chosen.href);
+      if (target.ok) return withDropboxSaveAsk([`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, `Form file: ${target.href}`, "This file was listed on the saved page. It is not a new web search. The page itself is not the form.", closed].join("\n"));
+    }
+    if (fileRead.kind === "access") {
+      return [`Saved Useful Link: ${link.label}`, `The saved page was opened: ${read.finalUrl}`, fileRead.access, `Candidate: ${chosen.href}`, "This is an access failure, not a missing form. The file was not saved.", closed].join("\n");
     }
   }
   if (choice.kind === "many") {
@@ -1086,7 +1103,7 @@ function confirmsOpenForm(query: string, href: string, sample: string) {
   return (sample.match(/questionnaire/gi) || []).length < 4;
 }
 
-/** Show the address only after the file is confirmed. A moved page is never the result. A link we could not open is kept only when an opened official page listed it. */
+/** Show the address only after the file is confirmed. A moved page is never the result. An unopened listing is not a form file. */
 async function acceptedFormFile(href: string, fetchImpl: typeof fetch, lookupHost: HostLookup = resolvePublicAddresses, listed = false, query = "") {
   const read = await readApprovedPdfBytes(href, fetchImpl, lookupHost);
   if (read.ok) return read.finalUrl;
@@ -1096,11 +1113,7 @@ async function acceptedFormFile(href: string, fetchImpl: typeof fetch, lookupHos
     const target = publicHttpsTarget(href);
     return target.ok ? target.href : "";
   }
-  if (read.kind === "not-pdf") return "";
-  if (read.kind === "access" && listed && isFormFileHref(href) && !/\/displayform\?/i.test(href)) {
-    const target = publicHttpsTarget(href);
-    if (target.ok) return target.href;
-  }
+  if (read.kind === "not-pdf" || read.kind === "access" || !listed) return "";
   return "";
 }
 
@@ -1163,12 +1176,21 @@ export function pickLinkedForm(query: string, links: Array<{ title: string; href
 }
 
 export function withDropboxSaveAsk(reply: string) {
-  if (/which (?:one|of these)|more than one|did not return the PDF|not sure which form|I have not searched|nothing was filed|was not saved|Saved .+ in \//i.test(reply)) return reply;
+  if (/which (?:one|of these)|more than one|did not return the PDF|not sure which form|I have not searched|nothing was filed|was not saved|not the match|scope was not in the file|Opened file:|Saved .+ in \//i.test(reply)) return reply;
   const urls = [...String(reply || "").matchAll(/https:\/\/[^\s<>"']+/g)].map((match) => match[0].replace(/[),.;]+$/g, ""));
   const files = urls.filter((url) => isFormFileHref(url));
   if (files.length !== 1) return reply;
   if (/save this form in Dropbox/i.test(reply)) return reply;
   return `${reply.trim()}\n${FORM_DROPBOX_ASK}`;
+}
+
+/** The advisor said not to save, file, or upload. "Do not send" is not this. */
+export function forbidsFormSave(text: string) {
+  return /\b(?:do not|don't|don’t|never|without)\b[^.]{0,80}\b(?:save|saving|file|filing|upload|uploading)\b/i.test(String(text || ""));
+}
+
+export function withoutFormSaveAsk(reply: string) {
+  return String(reply || "").split(FORM_DROPBOX_ASK).join("").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export function formFolderRequest(text: string) {
@@ -1332,13 +1354,231 @@ function accessCandidateNote(access: string, href: string) {
   ].join("\n");
 }
 
+function needsProductScope(query: string) {
+  return /\bindividual\b/i.test(query) && /\b(?:beneficiar|life)\b/i.test(query) && !/\badvisor portal\b/i.test(query);
+}
+
+function scopeStatements(text: string) {
+  const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const patterns = [
+    /life policies except synergy/i,
+    /except synergy/i,
+    /individual life(?: insurance)?/i,
+    /life policies/i,
+    /\bretail\b/i,
+  ];
+  const found: string[] = [];
+  for (const pattern of patterns) {
+    const match = sample.match(pattern);
+    if (!match) continue;
+    const phrase = match[0].replace(/\s+/g, " ").trim();
+    if (found.some((item) => item.toLowerCase() === phrase.toLowerCase() || item.toLowerCase().includes(phrase.toLowerCase()))) continue;
+    for (let index = found.length - 1; index >= 0; index -= 1) {
+      if (phrase.toLowerCase().includes(found[index].toLowerCase())) found.splice(index, 1);
+    }
+    found.push(phrase);
+  }
+  return found;
+}
+
+function formNumberFromText(text: string) {
+  const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const match = sample.match(/\b([A-Z]{1,5}\d{3,6}[A-Z]?)(?:\s*\((\d{2}\/\d{4})\))?/i);
+  if (!match || /^PDF/i.test(match[1])) return "";
+  const token = match[1].toUpperCase();
+  return match[2] ? `${token} (${match[2]})` : token;
+}
+
+function titleFromText(text: string) {
+  const sample = String(text || "").replace(/https?:\/\/\S+/gi, " ").replace(/\s+/g, " ");
+  const patterns = [
+    /change of beneficiary(?: designation)?/i,
+    /beneficiary designation/i,
+    /transfer of ownership/i,
+    /change of (?:policy )?ownership/i,
+  ];
+  for (const pattern of patterns) {
+    const match = sample.match(pattern);
+    if (match) return match[0].replace(/\s+/g, " ").trim();
+  }
+  return "";
+}
+
+function portalOrGroupFile(href: string, title = "") {
+  return /advisor\.|advisor-portal|\/advisors\/|group-benefit|group benefits|\/group[-/]|affinity/i.test(`${title} ${href}`);
+}
+
+function frenchFile(href: string, query: string) {
+  return /\/fr\/|[-_]fr(?:[-_.]|$)|\/documents\/fr\//i.test(href) && !/\b(?:french|français)\b/i.test(query);
+}
+
+function productLines(text: string) {
+  const number = formNumberFromText(text);
+  const title = titleFromText(text);
+  const scope = scopeStatements(text);
+  return [
+    number ? `Form number: ${number}` : "",
+    title ? `Title: ${title}` : "",
+    scope.length ? `Product scope: ${scope.join("; ")}` : "",
+  ].filter(Boolean);
+}
+
+/** Open the cited file again and report only what the bytes contain. */
+export async function inspectCitedForm(href: string, fetchImpl: typeof fetch = fetch) {
+  const read = await readApprovedPdfBytes(href, fetchImpl);
+  if (!read.ok) {
+    return [
+      read.access,
+      `Candidate: ${href}`,
+      read.status ? `HTTP status: ${read.status}` : "",
+      read.contentType ? `Content-Type: ${read.contentType}` : "",
+      "This is an access failure, not a missing form. The file was not saved.",
+      "Nothing was invented. Nothing was sent.",
+    ].filter(Boolean).join("\n");
+  }
+  const lines = productLines(read.text);
+  return [
+    "The cited file was opened.",
+    `URL: ${read.finalUrl}`,
+    `HTTP status: ${read.status}`,
+    `Content-Type: ${read.contentType || "application/pdf"}`,
+    "The file begins as a PDF.",
+    ...lines,
+    lines.some((line) => line.startsWith("Form number:")) ? "" : "Form number: not in the file.",
+    lines.some((line) => line.startsWith("Title:")) ? "" : "Title: not in the file.",
+    lines.some((line) => line.startsWith("Product scope:")) ? "" : "Product scope: not in the file.",
+    "Nothing was saved or sent.",
+  ].filter(Boolean).join("\n");
+}
+
+export function formInspectionRequest(text: string) {
+  const tidy = String(text || "").replace(/\s+/g, " ").trim();
+  if (!tidy || tidy.length > 2000) return false;
+  if (/^(?:yes|yeah|yep|ok|okay|no|nope|please do|sure|go ahead)\b/i.test(tidy) && !/\b(?:verify|content-?type|form number|https? status)\b/i.test(tidy)) return false;
+  if (/\b(?:e-letter|saved letter|email draft|draft #)\b/i.test(tidy)) return false;
+  const asksStatus = /\b(?:content-?type|https? status|status code|form number|product scope)\b/i.test(tidy);
+  const asksOpen = /\b(?:open|verify|inspect)\b/i.test(tidy) && /\b(?:pdf|form file|cited|that file|the file)\b/i.test(tidy);
+  return asksStatus || asksOpen;
+}
+
+export function citedFormUrl(history: Array<{ role?: string; content?: string }>) {
+  const last = [...history].reverse().find((turn) => turn.role === "assistant");
+  const href = String(last?.content || "").match(/(?:Form file|Candidate|Opened file):\s*(https:\/\/[^\s<>"']+)/i)?.[1] || "";
+  return href.replace(/[),.;]+$/g, "");
+}
+
 async function noteForFoundFile(query: string, links: Array<{ title: string; href: string }>, fetchImpl: typeof fetch) {
   const file = links.find((link) => isFormFileHref(link.href));
   if (!file) return reportedSearchNote(query, links, "pages");
   const read = await readApprovedPdfBytes(file.href, fetchImpl);
-  if (!read.ok) return reportedSearchNote(query, links, "form");
+  if (!read.ok) {
+    if (confirmsOpenForm(query, file.href, read.sample || "")) return reportedSearchNote(query, links, "form");
+    return accessCandidateNote(read.access, file.href);
+  }
+  if (needsProductScope(query) && !scopeAcceptsFile(query, file.href, file.title, read.text, "")) return openedWithoutScopeNote(query, { href: read.finalUrl, status: read.status, contentType: read.contentType, text: read.text, title: file.title });
   const shown = links.map((link) => link.href === file.href ? { ...link, href: read.finalUrl } : link);
-  return reportedSearchNote(query, shown, "form", true);
+  const note = reportedSearchNote(query, shown, "form", true);
+  const extra = productLines(read.text);
+  const withFacts = extra.length ? note.replace(`Form file: ${read.finalUrl}`, [`Form file: ${read.finalUrl}`, `HTTP status: ${read.status}`, `Content-Type: ${read.contentType || "application/pdf"}`, ...extra].join("\n")) : note;
+  return forbidsFormSave(query) ? withoutFormSaveAsk(withFacts) : withFacts;
+}
+
+function scopeAcceptsFile(query: string, href: string, title: string, text: string, sourceText: string) {
+  if (frenchFile(href, query)) return false;
+  const own = scopeStatements(text);
+  const linked = scopeStatements(sourceText);
+  if (portalOrGroupFile(href, title) || /\badvisor portal\b/i.test(text)) return own.some((item) => /life policies|individual|retail|except synergy/i.test(item));
+  return own.length > 0 || linked.length > 0;
+}
+
+function openedWithoutScopeNote(query: string, file: { href: string; status: number; contentType: string; text: string; title: string }) {
+  const portal = portalOrGroupFile(file.href, file.title) || /\badvisor portal\b/i.test(file.text);
+  return [
+    `Provenance: public web search just now for “${query}”. A file opened, but the product scope was not in the file. It was not marked as the match.`,
+    `Opened file: ${file.href}`,
+    `HTTP status: ${file.status}`,
+    `Content-Type: ${file.contentType || "application/pdf"}`,
+    ...productLines(file.text),
+    portal ? "This is an advisor-portal or group file. The opened text does not state an individual or retail life-policy scope." : "The opened text does not state the product scope, so it was not called the match.",
+    "The file was not saved.",
+    "Nothing was invented. Nothing was sent or uploaded.",
+  ].filter(Boolean).join("\n");
+}
+
+async function scopedProductSearch(query: string, links: Array<{ title: string; href: string }>, fetchImpl: typeof fetch) {
+  const pages = links.filter((link) => !isFormFileHref(link.href));
+  const files = links.filter((link) => isFormFileHref(link.href));
+  const sourceReads: Array<{ title: string; href: string; text: string }> = [];
+  const discovered: Array<{ title: string; href: string; source?: { title: string; href: string } }> = [];
+  for (const page of pages.slice(0, 2)) {
+    const read = await readApprovedUsefulLink(page.href, fetchImpl, resolvePublicAddresses, { search: true });
+    if (!read.ok || !read.text) continue;
+    sourceReads.push({ title: page.title, href: read.finalUrl, text: read.text });
+    for (const anchor of anchorsOnPage(read.text, read.finalUrl)) {
+      if (!isFormFileHref(anchor.href)) continue;
+      discovered.push({ ...anchor, source: { title: page.title || read.finalUrl, href: read.finalUrl } });
+    }
+  }
+  const candidates = new Map<string, { title: string; href: string; source?: { title: string; href: string } }>();
+  const consider = (item: { title: string; href: string; source?: { title: string; href: string } }) => {
+    const linked = Boolean(item.source);
+    const retailPath = /retail|individual/i.test(item.href);
+    if (!linked && !retailPath && !matchesAskedForm(query, item)) return;
+    const existing = candidates.get(item.href);
+    if (!existing) candidates.set(item.href, item);
+    else if (!existing.source && item.source) existing.source = item.source;
+  };
+  for (const item of discovered) consider(item);
+  for (const item of files) consider(item);
+  const ranked = [...candidates.values()].sort((left, right) => linkScore(query, right) - linkScore(query, left) || left.href.localeCompare(right.href)).slice(0, 4);
+  const opened: Array<{ title: string; href: string; status: number; contentType: string; text: string; source?: { title: string; href: string } }> = [];
+  let access = "";
+  let accessHref = "";
+  for (const item of ranked) {
+    const read = await readApprovedPdfBytes(item.href, fetchImpl);
+    if (read.ok) {
+      opened.push({ title: item.title, href: read.finalUrl, status: read.status, contentType: read.contentType, text: read.text, source: item.source });
+      continue;
+    }
+    if (read.kind === "access" && !access) {
+      access = read.access;
+      accessHref = item.href;
+    }
+  }
+  const judged = opened.map((file) => {
+    const sourceText = file.source ? sourceReads.find((item) => item.href === file.source?.href)?.text || "" : "";
+    const own = scopeStatements(file.text);
+    const linked = scopeStatements(sourceText);
+    return { file, acceptable: scopeAcceptsFile(query, file.href, file.title, file.text, sourceText), scope: own.length ? own : linked, number: formNumberFromText(file.text), title: titleFromText(file.text) };
+  });
+  const acceptable = judged.filter((item) => item.acceptable);
+  if (acceptable.length > 1) {
+    const numbers = [...new Set(acceptable.map((item) => item.number).filter(Boolean))];
+    if (numbers.length > 1) {
+      const choices = acceptable.map((item) => [`- ${item.title || item.file.title || "Opened form"}`, item.number ? `Form number: ${item.number}` : "", item.scope.length ? `Product scope: ${item.scope.join("; ")}` : "", `HTTP status: ${item.file.status}`, item.file.href].filter(Boolean).join("\n")).join("\n");
+      return `I found more than one form that could match “${query}”. Which one do you want?\n${choices}\nNothing was saved or sent.`;
+    }
+  }
+  const chosen = acceptable.sort((left, right) => linkScore(query, right.file) - linkScore(query, left.file))[0];
+  if (chosen) {
+    const source = chosen.file.source || pages.find((link) => matchesAskedForm(query, link));
+    const lines = [
+      `Provenance: public web search just now for “${query}”. The form file opened and begins as a PDF. It was not marked verified beyond that. It is not a saved Useful Link.`,
+      `Form file: ${chosen.file.href}`,
+      `HTTP status: ${chosen.file.status}`,
+      `Content-Type: ${chosen.file.contentType || "application/pdf"}`,
+      chosen.number ? `Form number: ${chosen.number}` : "",
+      chosen.title ? `Title: ${chosen.title}` : "",
+      chosen.scope.length ? `Product scope: ${chosen.scope.join("; ")}` : "",
+      source ? `Source page: ${source.href}` : "",
+      "Nothing was invented. Nothing was sent or uploaded.",
+    ].filter(Boolean);
+    const note = withDropboxSaveAsk(lines.join("\n"));
+    return forbidsFormSave(query) ? withoutFormSaveAsk(note) : note;
+  }
+  if (opened.length) return openedWithoutScopeNote(query, opened[0]);
+  if (access && accessHref) return accessCandidateNote(access, accessHref);
+  return "";
 }
 
 function bestMatchingPdf(query: string, links: Array<{ title: string; href: string }>) {
@@ -1372,6 +1612,13 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   const namedFiles = (links: Array<{ title: string; href: string }>) => links.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !unrelatedOfficialFile(query, link));
   if (cited.ok && formQuery) {
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link) && !unrelatedOfficialFile(query, link));
+    if (needsProductScope(query) && pages.some((link) => isFormFileHref(link.href) || matchesAskedForm(query, link))) {
+      const scoped = await scopedProductSearch(query, pages, fetchImpl);
+      if (scoped) return scoped;
+      const sources = sourcePagesForReport(query, pages);
+      if (sources.length) return reportedSearchNote(query, sources, "pages");
+      return `Provenance: public web search just now for “${query}”. No official source page was returned. No form URL was invented. Nothing was saved or sent.`;
+    }
     const several = namedFiles(pages).sort((left, right) => linkScore(query, right) - linkScore(query, left) || left.href.localeCompare(right.href));
     if (several.length > 1) {
       const opened: Array<{ title: string; href: string; pdf: boolean }> = [];
@@ -1427,12 +1674,20 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
     const forms = official.filter((link) => formLikeLink(link) && !isJunkResult(query, link) && !unrelatedOfficialFile(query, link));
     if (forms.length && !formQuery) return webResultsNote(query, forms);
     if (forms.length && formQuery) {
+      if (needsProductScope(query) && forms.some((link) => isFormFileHref(link.href))) {
+        const scoped = await scopedProductSearch(query, forms, fetchImpl);
+        if (scoped) return scoped;
+      }
       const opened = await formFileFromPages(query, forms, fetchImpl);
       if (opened.some((link) => isFormFileHref(link.href))) return noteForFoundFile(query, opened, fetchImpl);
     }
     generalOfficial = official.filter((link) => !isJunkResult(query, link) && !unrelatedOfficialFile(query, link));
   }
   if (formQuery) {
+    if (needsProductScope(query) && generalOfficial.some((link) => isFormFileHref(link.href))) {
+      const scoped = await scopedProductSearch(query, generalOfficial, fetchImpl);
+      if (scoped) return scoped;
+    }
     const opened = await formFileFromPages(query, generalOfficial, fetchImpl);
     if (opened.some((link) => isFormFileHref(link.href))) return noteForFoundFile(query, opened, fetchImpl);
     const sources = sourcePagesForReport(query, generalOfficial);

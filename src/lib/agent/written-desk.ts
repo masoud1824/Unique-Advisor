@@ -1,5 +1,5 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
-import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
+import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, inspectCitedForm, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
 import { dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
 import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, type InboxRead } from "../mailbox-read.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
@@ -2298,6 +2298,25 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
+  if (formInspectionRequest(input.text)) {
+    const href = citedFormUrl(input.history || []);
+    const reply = href
+      ? await inspectCitedForm(href, input.fetchImpl || fetch)
+      : "No form file or candidate URL was cited in the last reply, so there is nothing to open. Nothing was searched or saved.";
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "inspect_form", arguments: { href }, result: clip(reply, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const letterEdit = letterRevisionRequest(input.text);
   if (letterEdit) {
     const done = await resolveLetterRevision(input.ports, input.text, letterEdit);
@@ -2616,6 +2635,7 @@ export async function runWrittenDesk(input: {
     };
   }
   const agreedPending = agreesToPendingFormSearch(input.text, lastAssistant);
+  const forbidSave = [input.text, ...(input.history || []).filter((turn) => turn.role !== "assistant").map((turn) => String(turn.content || ""))].some((item) => forbidsFormSave(item));
   const messages: ChatMessage[] = [
     { role: "system", content: systemPrompt(input.ports, draft, letter, context, catalog, services) },
     ...history,
@@ -2630,7 +2650,10 @@ export async function runWrittenDesk(input: {
   const requestIds: string[] = [];
   let didAuthorizedSearch = false;
   const replyFrom = (message: string) => {
-    const finish = (text: string) => withSendNowAsk(input.text, text, previews);
+    const finish = (text: string) => {
+      const shown = withSendNowAsk(input.text, text, previews);
+      return forbidSave ? withoutFormSaveAsk(shown) : shown;
+    };
     if (agreedPending) {
       const searched = searchBodies.find((text) => /Provenance:|access failure|was not searched|did not open|Web search is not connected|No form URL was invented|public search/i.test(text)) || "";
       if (searched) return finish(withDropboxSaveAsk(shownReply(searched, previews)));
@@ -2676,7 +2699,7 @@ export async function runWrittenDesk(input: {
             return {
               ok: true,
               keywordFallback: false,
-              reply: `${requestedModel} could not be reached. The search was run directly. That is an access failure of the model, not a missing form.\n\n${text}`,
+              reply: `${requestedModel} could not be reached. The search was run directly. That is an access failure of the model, not a missing form.\n\n${forbidSave ? withoutFormSaveAsk(text) : text}`,
               actions: previews,
               calledModel: true,
               requestedModel,
