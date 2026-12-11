@@ -1,7 +1,7 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
 import { agreesToPendingFormSearch, clipDeskHistory, formFileInReply, formFolderRequest, formRequestText, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls } from "../form-lookup.ts";
 import { dropboxReadLocation, dropboxToolRequest, resolveDropboxToolArgs } from "../dropbox-read.ts";
-import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, mailReplyRequest, type InboxRead } from "../mailbox-read.ts";
+import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, mailReplyRequest, savedEmailDraftRead, type InboxRead } from "../mailbox-read.ts";
 import { deskTraceLine, runWithDeskTrace } from "../desk-trace.ts";
 import { MODEL_OFF, OUTBOUND_BLOCKED, modelTransportOpen, outboundBlocked } from "../outbound-guard.ts";
 import {
@@ -27,7 +27,7 @@ import {
 import { editsDraftWording } from "../delivery-audience.ts";
 import { LETTERS as letterStarters, personalize, CARDS } from "../catalog.ts";
 import { DRIP_INTERVALS, dripLabel } from "../drips.ts";
-import { ELETTER_DESIGNS, eletterDesignName, letterOnTemplate, plainEletter, renderEletter, type EletterDesign } from "../eletter.ts";
+import { ELETTER_DESIGNS, eletterDesignName, letterClosingName, letterOnTemplate, plainEletter, renderEletter, stationeryContact, type EletterDesign } from "../eletter.ts";
 import { emptySocial } from "../newsletter.ts";
 import { websiteButtonHtml } from "../advisor-website.ts";
 import { explicitSendRefusal } from "./send-refusal.ts";
@@ -101,6 +101,7 @@ export type WrittenPorts = {
   approvePending?(userText: string): Promise<string>;
   saveEmail?(subject: string, body: string): Promise<string>;
   getReplyDraft?(): Promise<OpenReplyDraft | null>;
+  readReplyDraft?(id: number): Promise<OpenReplyDraft | null>;
   reviseReplyDraft?(next: OpenReplyDraft): Promise<OpenReplyDraft>;
   insertReplyDraft?(next: OpenReplyDraft): Promise<OpenReplyDraft>;
   withdrawSendApprovals?(): Promise<number>;
@@ -735,6 +736,33 @@ function clip(value: string, max = 500) {
   return text.length > max ? `${text.slice(0, max)}…` : text;
 }
 
+function dedupeText(text: string) {
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const line of String(text || "").split("\n")) {
+    const key = line.replace(/\s+/g, " ").trim();
+    if (!key) {
+      if (kept.at(-1) !== "") kept.push("");
+      continue;
+    }
+    if (seen.has(key)) continue;
+    const shorter = [...seen].find((item) => item.length > 40 && key.startsWith(item));
+    if (shorter) {
+      seen.delete(shorter);
+      const index = kept.findIndex((item) => item.replace(/\s+/g, " ").trim() === shorter);
+      if (index >= 0) kept.splice(index, 1);
+    }
+    if ([...seen].some((item) => item.length > 40 && item.startsWith(key))) continue;
+    seen.add(key);
+    kept.push(line);
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+function asksAboutGrants(text: string) {
+  return /\b(?:permissions?|grants?|granted|capabilit(?:y|ies)|write access|calendar write|meeting write)\b/i.test(textOutsideNegation(text));
+}
+
 export function sanitizeEvidence(value: unknown) {
   return JSON.stringify(value, null, 2)
     .replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [redacted]")
@@ -911,10 +939,10 @@ export function letterCompose(text: string): { recipient: string; title: string;
     || allowed.match(/\btitle\s*:\s*(.+?)(?=\s+and\s+|\s+sign\b|[.]|$)/i)?.[1]
     || allowed.match(/\btitled\s+(.+?)(?=\s+do not\b|\s+and\s+|$)/i)?.[1]
     || "").replace(/[.]+$/g, "").trim();
-  const recipient = (allowed.match(/\b(?:to|for)\s+([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,2})/u)?.[1] || "").replace(/[.,;:]+$/g, "");
+  const recipient = (allowed.match(/\b(?:to|for)\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/u)?.[1] || "").replace(/[.,;:]+$/g, "");
   if (title.length < 2 || !recipient) return null;
   const invite = allowed.match(/\binviting\s+(.+?)(?=\.\s|\s+Put\b|\s+title\b|$)/i)?.[1]?.trim() || "";
-  const signer = allowed.match(/\bsign(?:\s+it)?(?:\s+as)?\s+([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+)?)/u)?.[1] || requestedSigner(allowed);
+  const signer = allowed.match(/\bsign(?:\s+it)?(?:\s+as)?\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+)?)/u)?.[1] || requestedSigner(allowed);
   const body = [invite ? `I am writing to invite you to ${invite}.` : "No extra wording was supplied beyond the title.", signer].filter(Boolean).join("\n\n");
   return { recipient, title: title.slice(0, 120), design: design.id, body };
 }
@@ -941,7 +969,7 @@ export function letterRevisionRequest(text: string): LetterRevision | null {
 
 /** Withdraw a pending meeting. A bare cancel, a read, or a ban on cancelling is not this. */
 export function meetingCancelOnly(text: string) {
-  if (emailBodyRevision(text) || letterRevisionRequest(text)) return false;
+  if (emailBodyRevision(text) || letterRevisionRequest(text) || savedEmailDraftRead(text)) return false;
   if (asksForSavedMeetingRecord(text) || asksForProviderReceipt(text)) return false;
   const allowed = String(text || "").replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
   if (!/\bcancel\b/i.test(allowed) || !/\b(?:meetings?|appointments?)\b/i.test(allowed)) return false;
@@ -964,7 +992,7 @@ export function insertBeforeSignature(body: string, sentence: string) {
   return parts.join("\n\n");
 }
 
-const DRIP_NAME_STOP = /^(?:a|an|the|my|this|that|saved|existing|both|messages?|in|on|for|and|show|preview|read|open|display|please|me|our|your)$/i;
+const DRIP_NAME_STOP = /^(?:a|an|the|my|this|that|saved|existing|both|messages?|in|on|for|and|show|preview|read|open|display|please|me|our|your|now|just|also|then)$/i;
 
 /** A preview of one saved drip. Starting or enrolling it is not this request. */
 export function dripPreviewAsk(text: string): { name: string; recipient: string } | null {
@@ -972,11 +1000,12 @@ export function dripPreviewAsk(text: string): { name: string; recipient: string 
   if (!/\b(?:drips?|campaigns?)\b/i.test(allowed)) return null;
   if (!/\b(?:preview|show|read|open|display)\b/i.test(allowed)) return null;
   if (/\b(?:start|enroll|launch|run)\b/i.test(allowed)) return null;
-  const tail = allowed.match(/((?:[\p{L}0-9][\p{L}0-9'’.-]*\s+){1,6})(?:drips?|campaigns?)\b/iu)?.[1] || "";
-  const words = tail.trim().split(/\s+/).filter((word) => word && !DRIP_NAME_STOP.test(word));
-  const name = words.slice(-3).join(" ").replace(/[.]+$/g, "").slice(0, 120);
+  const folded = allowed.replace(/[—–-]+/g, " ");
+  const tail = folded.match(/((?:[\p{L}0-9][\p{L}0-9'’]*\s+){1,8})(?:drips?|campaigns?)\b/iu)?.[1] || "";
+  const words = tail.trim().split(/\s+/).filter((word) => word && !DRIP_NAME_STOP.test(word.replace(/[.,;:]+$/g, "")));
+  const name = words.slice(-4).join(" ").replace(/[.,;:]+$/g, "").slice(0, 120);
   if (name.length < 2) return null;
-  const recipient = (allowed.match(/\bfor\s+([A-Z][\p{L}'’.-]+(?:\s+[A-Z][\p{L}'’.-]+){0,2})/u)?.[1] || "").replace(/[.,;:]+$/g, "");
+  const recipient = (folded.match(/\bfor\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/u)?.[1] || "").replace(/[.,;:]+$/g, "");
   return { name, recipient };
 }
 
@@ -1134,18 +1163,27 @@ function letterPreview(letter: WrittenLetter, logoSrc = "", advisor?: AdvisorBra
     preview,
     previewHtml: renderEletter({
       letter: { ...packed, social: emptySocial() },
-      contact: {
+      contact: stationeryContact({
         name: advisor?.name || "",
         title: advisor?.title || "",
         phone: advisor?.phone || "",
         email: advisor?.email || "",
         place: advisor?.company || "",
         website: advisor?.website || "",
-      },
+      }, packed.body),
       logoSrc,
       mode: "preview",
     }),
   };
+}
+
+function signatureNote(body: string, profileName: string) {
+  const closing = letterClosingName(body);
+  if (!closing) return "";
+  const profile = profileName.trim();
+  if (!profile) return `The letter text closes with ${closing}. The profile was not changed.`;
+  if (closing.toLowerCase() === profile.toLowerCase()) return `The letter text closes with ${closing}. That matches the profile name. The profile was not changed.`;
+  return `The letter text closes with ${closing}. The editor stationery uses that closing. The profile name remains ${profile}. The profile was not changed.`;
 }
 
 function escapePreview(value: string) {
@@ -1459,16 +1497,17 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.${limit ? ` ${limit}` : ""}\n\n${message}`, preview: stored };
   }
   if (name === "preview_campaign") {
-    const campaignName = String(args.name || "").trim().slice(0, 120);
-    if (!campaignName) return { text: "Which drip campaign? Nothing was started or sent." };
+    const askedName = String(args.name || "").trim().slice(0, 120);
+    if (!askedName) return { text: "Which drip campaign? Nothing was started or sent." };
     const given = Array.isArray(args.steps) ? args.steps.flatMap((item) => {
       const row = item && typeof item === "object" ? item as { title?: unknown; body?: unknown } : null;
       if (!row) return [];
       const title = String(row.title || "").trim().slice(0, 140);
       const body = String(row.body || "").trim().slice(0, 4000);
-      return title || body ? [{ title: title || campaignName, body }] : [];
+      return title || body ? [{ title: title || askedName, body }] : [];
     }).slice(0, 8) : [];
-    const saved = ports.getCampaign ? await ports.getCampaign(campaignName) : null;
+    const saved = ports.getCampaign ? await ports.getCampaign(askedName) : null;
+    const campaignName = String(saved?.name || askedName).slice(0, 120);
     const steps = saved?.steps?.length ? saved.steps : given;
     if (!steps.length) {
       const known = ports.listCampaigns ? await ports.listCampaigns() : [];
@@ -1510,14 +1549,14 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
       preview: previewText,
       previewHtml: renderEletter({
         letter: { ...packed, social: emptySocial() },
-        contact: {
+        contact: stationeryContact({
           name: advisor?.name || "",
           title: advisor?.title || "",
           phone: advisor?.phone || "",
           email: advisor?.email || "",
           place: advisor?.company || "",
           website: advisor?.website || "",
-        },
+        }, packed.body),
         logoSrc: advisor?.photoOnLetter ? advisor.photo : "",
         mode: "preview",
       }),
@@ -1597,7 +1636,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const advisor = ports.brand ? await ports.brand() : undefined;
     const shown = letterPreview({ ...letter, id: stored.letterId }, advisor?.photoOnLetter ? advisor.photo : "", advisor);
     const published = await publishPreview(ports, shown, { title: letter.title, body: letter.body, design: letter.design, recipient: letter.recipient, letterId: stored.letterId });
-    return { text: `Saved e-letter #${stored.letterId} on the ${eletterDesignName(design as EletterDesign)} template for ${recipient}. Existing library letters were not replaced. Nothing was sent.\n\n${shown.preview}`, preview: published };
+    const note = signatureNote(letter.body, advisor?.name || "");
+    return { text: `Saved e-letter #${stored.letterId} on the ${eletterDesignName(design as EletterDesign)} template for ${recipient}. Existing library letters were not replaced. Nothing was sent.\n\n${shown.preview}${note ? `\n\n${note}` : ""}`, preview: published };
   }
   if (name === "list_eletter_templates" || name === "list_templates") {
     const kind = name === "list_templates" ? String(args.kind || "") : "eletter";
@@ -1625,11 +1665,11 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
   if (name === "list_connections") {
     if (!ports.listConnections) return { text: "Connections were not loaded. Nothing was guessed, sent, booked, or uploaded." };
     const listed = await ports.listConnections();
-    if (!ports.readCapabilities) return { text: listed };
+    if (!ports.readCapabilities || !asksAboutGrants(userText)) return { text: listed };
     try {
-      return { text: `${listed}\n${capabilityStatusText(await ports.readCapabilities())}` };
+      return { text: dedupeText(`${listed}\n${capabilityStatusText(await ports.readCapabilities())}`) };
     } catch {
-      return { text: `${listed}\n${capabilityStatusText({ microsoft: "not-visible", zoom: "not-visible" })}` };
+      return { text: dedupeText(`${listed}\n${capabilityStatusText({ microsoft: "not-visible", zoom: "not-visible" })}`) };
     }
   }
   if (name === "read_service") {
@@ -1914,6 +1954,41 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
+  const draftRead = savedEmailDraftRead(input.text);
+  if (draftRead) {
+    let row: OpenReplyDraft | null = null;
+    if (input.ports.readReplyDraft) {
+      try { row = await input.ports.readReplyDraft(draftRead.id); } catch { row = null; }
+    }
+    if (!row && input.ports.getReplyDraft) {
+      try {
+        const latest = await input.ports.getReplyDraft();
+        if (latest && Number(latest.id) === draftRead.id) row = latest;
+      } catch { row = null; }
+    }
+    const reply = row && Number(row.id) > 0
+      ? [
+        `Saved email draft #${row.id}. The recipient, subject, and body are shown as stored. Nothing was changed, sent, or approved. No meeting was read.`,
+        `To: ${row.to}`,
+        `Subject: ${row.subject}`,
+        "",
+        row.body,
+      ].join("\n")
+      : `Draft #${draftRead.id} was not found. Nothing was changed, sent, or approved. No meeting was read.`;
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "draft_email", arguments: { id: draftRead.id, read: true }, result: reply }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
   const letterEdit = letterRevisionRequest(input.text);
   if (letterEdit) {
     const rows = input.ports.listSavedLetters ? await input.ports.listSavedLetters().catch(() => []) : [];
@@ -1960,12 +2035,14 @@ export async function runWrittenDesk(input: {
       : await input.ports.updateLetter?.(letter);
     const sameRow = !letterEdit.makeCopy && Number(stored?.letterId || 0) === target.id;
     const copied = letterEdit.makeCopy && Number(stored?.letterId || 0) > 0 && Number(stored?.letterId) !== target.id;
+    const advisor = input.ports.brand ? await input.ports.brand().catch(() => undefined) : undefined;
+    const note = signatureNote(body, advisor?.name || "");
     const reply = sameRow
-      ? `Updated e-letter #${target.id} on the ${eletterDesignName(target.design as EletterDesign)} template for ${target.recipient}. The title, recipient, and stationery are unchanged. No new letter was saved. Nothing was sent or booked.\n\n${body}`
+      ? `Updated e-letter #${target.id} on the ${eletterDesignName(target.design as EletterDesign)} template for ${target.recipient}. The title, recipient, and stationery are unchanged. No new letter was saved. Nothing was sent or booked.\n\n${body}${note ? `\n\n${note}` : ""}`
       : copied
-        ? `Saved a new copy as e-letter #${stored?.letterId}. E-letter #${target.id} was not changed. Nothing was sent or booked.\n\n${body}`
+        ? `Saved a new copy as e-letter #${stored?.letterId}. E-letter #${target.id} was not changed. Nothing was sent or booked.\n\n${body}${note ? `\n\n${note}` : ""}`
         : `E-letter #${target.id} was not updated. Nothing was created or sent.`;
-    const preview = sameRow || copied ? letterPreview({ ...letter, id: Number(stored?.letterId || target.id) }) : undefined;
+    const preview = sameRow || copied ? letterPreview({ ...letter, id: Number(stored?.letterId || target.id) }, advisor?.photoOnLetter ? advisor.photo : "", advisor) : undefined;
     return {
       ok: true,
       keywordFallback: false,
@@ -2421,6 +2498,7 @@ export async function runWrittenDesk(input: {
     let calendarReply = "";
     let libraryReply = "";
     let linksReply = "";
+    let connectionReply = "";
     const libraryTools = new Set(["save_newsletter", "revise_newsletter", "revise_newsletter_section", "apply_newsletter_design", "save_letter", "apply_eletter_template", "preview_campaign", "list_templates"]);
     for (const call of calls) {
       const name = String(call.function?.name || "");
@@ -2458,13 +2536,15 @@ export async function runWrittenDesk(input: {
       if (done.arguments) traceArgs = done.arguments;
       if (done.preview) previews.push(done.preview);
       if (traceName === "search_web" || name === "search_web" || name === "search_provider_forms") searchBodies.push(done.text);
-      tools.push({ name: traceName, arguments: traceArgs, result: clip(done.text, 1200) });
+      const keepEvidence = traceName === "search_web" || name === "search_web" || name === "list_useful_links" || name === "list_connections";
+      tools.push({ name: traceName, arguments: traceArgs, result: clip(done.text, keepEvidence ? 4000 : 1200) });
       messages.push({ role: "tool", tool_call_id: String(call.id || name), content: done.text.slice(0, 4000) });
       if (traceName === "read_service" && String(traceArgs.kind || "").toLowerCase() === "dropbox") dropboxReply = done.text;
       if (traceName === "read_service" && String(traceArgs.kind || "").toLowerCase() === "inbox" && String(traceArgs.subject || "").trim()) inboxReply = done.text;
       if (done.text.startsWith("Calendar check:") || done.text.startsWith("Meeting record:")) calendarReply = done.text;
       if (libraryTools.has(name)) libraryReply = [libraryReply, done.text].filter(Boolean).join("\n\n");
-      if (name === "list_useful_links") linksReply = [linksReply, done.text].filter(Boolean).join("\n\n");
+      if (name === "list_useful_links") linksReply = dedupeText([linksReply, done.text].filter(Boolean).join("\n"));
+      if (name === "list_connections") connectionReply = dedupeText([connectionReply, done.text].filter(Boolean).join("\n"));
       if ((traceName === "propose_meeting" && /Pending meeting #\d+/.test(done.text)) || (traceName === "approve_pending" && input.ports.meetingDesk && (done.text.startsWith("Meeting result:") || /This message says not to send/i.test(done.text)))) {
         meetingReply = done.text;
       }
@@ -2489,12 +2569,13 @@ export async function runWrittenDesk(input: {
         outputTokens,
       };
     }
-    const linksOnly = !/\b(?:search|google|look\s+up|form|pdf)\b/i.test(textOutsideNegation(input.text));
-    if (linksReply && !editingReply && linksOnly) {
+    const searchAsked = /\b(?:search|google|look\s+up|form|pdf)\b/i.test(textOutsideNegation(input.text));
+    if (linksReply && !editingReply && !searchAsked) {
+      const reply = dedupeText(asksAboutGrants(input.text) ? [linksReply, connectionReply].filter(Boolean).join("\n") : linksReply);
       return {
         ok: true,
         keywordFallback: false,
-        reply: linksReply,
+        reply,
         actions: previews,
         calledModel: true,
         requestedModel,

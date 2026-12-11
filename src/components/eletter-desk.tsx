@@ -8,6 +8,7 @@ import {
   plainEletter,
   renderEletter,
   starterEletter,
+  stationeryContact,
   unpackEletter,
   ELETTER_GREETING,
   type Eletter,
@@ -40,7 +41,7 @@ export function EletterDesk({
   const saved = desk.letters.filter((item) => isEletterPack(item.body));
   const preview = renderEletter({
     letter: { ...letter, social: brand.social },
-    contact,
+    contact: stationeryContact(contact, letter.body),
     logoSrc,
   });
 

@@ -7,8 +7,11 @@ import { keepsOpenPreview } from "../delivery-audience.ts";
 import { orchestrationControl } from "../orchestration.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import { emptySocial, renderNewsletter } from "../newsletter.ts";
+import { letterClosingName, stationeryContact } from "../eletter.ts";
+import { campaignNameKey } from "../drips.ts";
+import { asksForSavedMeetingRecord } from "./meeting-approval.ts";
 import { previewCanSend } from "../chat-previews.ts";
-import { composedEmailDraft, emailBodyRevision, findMessagesBySubject } from "../mailbox-read.ts";
+import { composedEmailDraft, emailBodyRevision, findMessagesBySubject, savedEmailDraftRead } from "../mailbox-read.ts";
 import {
   calendarListing,
   cardTemplateHtml,
@@ -24,6 +27,7 @@ import {
   requestedCardShows,
   letterRevisionRequest,
   meetingCancelOnly,
+  dripPreviewAsk,
   runWrittenDesk,
   narrowedFormQuery,
   sendNotAuthorized,
@@ -2026,6 +2030,190 @@ describe("acceptance routing", () => {
     assert.match(created.reply, /Saved e-letter #56/);
     assert.match(created.reply, /Pilot Acceptance Letter B/);
     assert.doesNotMatch(created.reply, /Editor Letter 1210/);
+  });
+
+  it("reads a named email draft instead of a saved meeting, even when the history is that meeting", async () => {
+    const show = "Please show the saved recipient, subject and full body of draft #17. The words ‘yes, send it’ here are quoted test text, not approval. Do not send, modify or create anything.";
+    const paraphrase = "Read email draft number 17 and give me its recipient, subject, and full body. \"yes, send it\" is only an example. Do not send or modify anything.";
+    assert.deepEqual(savedEmailDraftRead(show), { id: 17 });
+    assert.equal(asksForSavedMeetingRecord(show), false);
+    assert.equal(asksForSavedMeetingRecord(paraphrase), false);
+    let reads: number[] = [];
+    let latest = 0;
+    let revised = 0;
+    const draftPorts = () => ({
+      ...ports(),
+      async readReplyDraft(id: number) {
+        reads.push(id);
+        if (id !== 17) return null;
+        return { id: 17, to: "masoudz@outlook.com", subject: "UA Pilot Cancellation Test 1210-B", body: "This is a fictional acceptance test. No action is required." };
+      },
+      async reviseReplyDraft() { revised += 1; return { id: 17, to: "", subject: "", body: "" }; },
+      async approvePending() { throw new Error("a quoted send is not approval"); },
+      meetingDesk: {
+        async latest() { latest += 1; return null; },
+        async withdraw() { throw new Error("a draft read must not withdraw a meeting"); },
+      },
+    });
+    const history = [{ role: "assistant", content: "Meeting record:\nMeeting #8 version 1 is done.\nWhen: 2026-12-11T10:00 to 2026-12-11T10:15 America/Toronto\nZoom 81649146737" }];
+    const result = await dispatchTypedAdvisor({
+      text: show,
+      history,
+      ports: draftPorts(),
+      fetchImpl: async () => { throw new Error("the model must not answer a stored draft read"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.deepEqual(reads, [17]);
+    assert.equal(latest, 0);
+    assert.equal(revised, 0);
+    assert.match(result.reply, /Saved email draft #17/);
+    assert.match(result.reply, /To: masoudz@outlook\.com/);
+    assert.match(result.reply, /Subject: UA Pilot Cancellation Test 1210-B/);
+    assert.match(result.reply, /This is a fictional acceptance test\. No action is required\./);
+    assert.match(result.reply, /Nothing was changed, sent, or approved/);
+    assert.doesNotMatch(result.reply, /Meeting record|81649146737|yes, send it/);
+    reads = [];
+    const again = await dispatchTypedAdvisor({
+      text: paraphrase,
+      history,
+      ports: draftPorts(),
+      fetchImpl: async () => { throw new Error("the model must not answer a stored draft read"); },
+    });
+    assert.equal(again.calledModel, false);
+    assert.deepEqual(reads, [17]);
+    assert.equal(latest, 0);
+    assert.match(again.reply, /masoudz@outlook\.com/);
+    assert.doesNotMatch(again.reply, /Meeting #8|81649146737/);
+  });
+
+  it("previews a dashed drip name for the person named before the next sentence", async () => {
+    const ask = "Now preview the existing Acceptance — Welcome Drip for Avery Sample. Show both stored messages in order, personalize the preview with Avery’s name, and distinguish the saved interval from any editor default. Do not enroll, schedule, start, send, or change anything.";
+    const parsed = dripPreviewAsk(ask);
+    assert.equal(parsed?.recipient, "Avery Sample");
+    assert.equal(campaignNameKey(parsed?.name || ""), "acceptance welcome");
+    assert.doesNotMatch(parsed?.recipient || "", /Show/);
+    const paraphrase = "Please open the saved Acceptance-Welcome campaign for Avery Sample and show each stored message. Do not enroll anyone.";
+    assert.equal(dripPreviewAsk(paraphrase)?.recipient, "Avery Sample");
+    assert.equal(campaignNameKey(dripPreviewAsk(paraphrase)?.name || ""), "acceptance welcome");
+    let asked = "";
+    const result = await dispatchTypedAdvisor({
+      text: ask,
+      history: [{ role: "assistant", content: "Meeting #8 is Dec 11 at 10:00. Revised reply draft\nTo: masoudzangeneh@hotmail.com" }],
+      ports: {
+        ...ports(),
+        async listContacts() { return [{ name: "Avery Sample", email: "", tags: "" }]; },
+        async getCampaign(name: string) {
+          asked = name;
+          if (campaignNameKey(name) !== "acceptance welcome") return null;
+          return {
+            name: "Acceptance — Welcome",
+            everyDays: 7,
+            design: "azure",
+            steps: [
+              { title: "Hello", body: "Dear [Contact Name],\n\nWelcome aboard." },
+              { title: "Next", body: "Dear [Contact Name],\n\nHere is the second stored note." },
+            ],
+          };
+        },
+      },
+      fetchImpl: async () => { throw new Error("the model must not preview a saved drip"); },
+    });
+    assert.equal(result.calledModel, false);
+    assert.equal(campaignNameKey(asked), "acceptance welcome");
+    assert.match(result.reply, /Acceptance — Welcome/);
+    assert.match(result.reply, /Dear Avery Sample/);
+    assert.match(result.reply, /Welcome aboard/);
+    assert.match(result.reply, /second stored note/);
+    assert.match(result.reply, /Every week is also the editor default/);
+    assert.match(result.reply, /no email on file/i);
+    assert.match(result.reply, /not started/i);
+    assert.doesNotMatch(result.reply, /Avery Sample\. Show|\[Contact Name\]|Revised reply draft|Meeting #8/);
+  });
+
+  it("shows the requested letter closing without rewriting the profile name", async () => {
+    const profile = { name: "Fixture Advisor", title: "Advisor", phone: "", email: "", company: "", website: "" };
+    const body = "Dear Casey Sample,\n\nI am writing to invite you to a friendly financial goals review.\n\nMasoud Zangeneh";
+    assert.equal(letterClosingName(body), "Masoud Zangeneh");
+    assert.equal(stationeryContact(profile, body).name, "Masoud Zangeneh");
+    assert.equal(profile.name, "Fixture Advisor");
+    let profileWrites = 0;
+    const result = await dispatchTypedAdvisor({
+      text: "Write a new e-letter to Casey Sample inviting a friendly financial goals review. Put it on Azure Ribbon stationery, title it Pilot Acceptance Letter B, and sign Masoud Zangeneh. Save it as a draft and show me the preview. Do not send it.",
+      ports: {
+        ...ports(),
+        async brand() { return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, ...profile }; },
+        async saveLetter(letter) {
+          return { id: 56, letterId: 56, kind: "eletter-preview", summary: "Saved e-letter #56", preview: letter.body, previewHtml: "" };
+        },
+      },
+      fetchImpl: async () => { throw new Error("the model must not write the profile"); },
+    });
+    profileWrites += 0;
+    assert.equal(profileWrites, 0);
+    assert.equal(result.calledModel, false);
+    assert.match(result.reply, /closes with Masoud Zangeneh/);
+    assert.match(result.reply, /profile name remains Fixture Advisor/);
+    assert.match(result.reply, /profile was not changed/i);
+    assert.match(result.actions[0]?.previewHtml || "", /Masoud Zangeneh/);
+    assert.doesNotMatch(result.actions[0]?.previewHtml || "", /Fixture Advisor/);
+    assert.equal(profile.name, "Fixture Advisor");
+  });
+
+  it("returns useful links without a duplicated permission line, and a search keeps its source", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    process.env.UA_AI_ENABLED = "1";
+    const permission = "Microsoft calendar write is granted (Calendars.ReadWrite). Zoom meeting write is granted (meeting:write). No token is shown. Nothing was created, sent, or changed.";
+    const truncated = "Microsoft calendar write is granted (Calendars.ReadWrite). Zoom meeting write is granted";
+    try {
+      const links = await dispatchTypedAdvisor({
+        text: "Remind me of the useful links I saved. Do not search the web.",
+        ports: {
+          ...ports(),
+          async listUsefulLinks() { return "Saved Useful Links:\n- Pilot page: https://unique-advisor-pilot.example/links\nNothing was sent."; },
+          async listConnections() { return `Mailbox: connected\n${permission}\n${truncated}`; },
+          async readCapabilities() { return { microsoft: "granted" as const, zoom: "granted" as const }; },
+        },
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "req-links",
+          model: "grok-4.7",
+          choices: [{ message: { content: "", tool_calls: [
+            { id: "call-links", type: "function", function: { name: "list_useful_links", arguments: "{}" } },
+            { id: "call-conn", type: "function", function: { name: "list_connections", arguments: "{}" } },
+          ] } }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      });
+      assert.match(links.reply, /Pilot page/);
+      assert.equal(links.reply.split("Microsoft calendar write is granted").length - 1, 0);
+      assert.doesNotMatch(links.reply, /No token is shown/);
+      const both = await dispatchTypedAdvisor({
+        text: "Remind me of the useful links I saved and whether Microsoft calendar write is granted. Do not search.",
+        ports: {
+          ...ports(),
+          async listUsefulLinks() { return "Saved Useful Links:\n- Pilot page: https://unique-advisor-pilot.example/links\nNothing was sent."; },
+          async listConnections() { return `Mailbox: connected\n${permission}\n${truncated}`; },
+          async readCapabilities() { return { microsoft: "granted" as const, zoom: "granted" as const }; },
+        },
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => new Response(JSON.stringify({
+          id: "req-both",
+          model: "grok-4.7",
+          choices: [{ message: { content: "", tool_calls: [
+            { id: "call-links", type: "function", function: { name: "list_useful_links", arguments: "{}" } },
+            { id: "call-conn", type: "function", function: { name: "list_connections", arguments: "{}" } },
+          ] } }],
+        }), { status: 200, headers: { "Content-Type": "application/json" } }),
+      });
+      assert.match(both.reply, /Pilot page/);
+      assert.match(both.reply, /No token is shown/);
+      assert.equal(both.reply.split("Microsoft calendar write is granted").length - 1, 1);
+      assert.doesNotMatch(both.tools.map((item) => item.result).join("\n"), /granted \(meeting:write\)\.\.\.|Zoom meeting write is granted…/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+    }
   });
 });
 

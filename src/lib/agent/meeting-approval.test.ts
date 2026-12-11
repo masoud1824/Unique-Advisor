@@ -16,7 +16,11 @@ import {
   statedInterval,
   storedGrantFromToken,
   zonedLocalToUtc,
+  zoomInstant,
+  zoomLocalStart,
+  zoomMeetingEnd,
   zoomMeetingWriteGranted,
+  zoomScheduleMismatch,
   type CalendarWindowRead,
   type MeetingDesk,
   type OutlookCreateResult,
@@ -1040,6 +1044,7 @@ describe("saved meeting reads ignore stale history and verify receipts", () => {
     assert.match(checked.reply, /Attendees: info@zangenehlaw\.ca/);
     assert.match(checked.reply, /Matching Outlook events for this exact interval: 1/);
     assert.match(checked.reply, /Stored receipts: Zoom 81649146737/);
+    assert.doesNotMatch(checked.reply, /Schedule mismatch/);
     assert.doesNotMatch(checked.reply, /Pending meeting #/);
     assert.doesNotMatch(checked.reply, /not a pilot test destination/);
     assert.equal(calls.zoom, 0);
@@ -1065,5 +1070,99 @@ describe("saved meeting reads ignore stale history and verify receipts", () => {
     const inspection = deskSource.slice(deskSource.indexOf("async function meetingInspectionTurn"), deskSource.indexOf("async function calendarConflictTurn"));
     assert.match(inspection, /\.latest\(/);
     assert.doesNotMatch(inspection, /createZoom|createOutlook|\.capabilities\(|\.claim\(/);
+    assert.equal(zoomLocalStart("2026-12-11T10:00"), "2026-12-11T10:00:00");
+    assert.equal(zoomLocalStart("2026-12-11T10:00:00Z"), "");
+    assert.equal(zoomMeetingEnd("2026-12-11T03:16:33Z", 15), "2026-12-11T03:31:33Z");
+    assert.equal(zoomMeetingEnd("2026-12-11T15:00:00", 15), "2026-12-11T15:15:00Z");
+    assert.equal(zoomInstant("2026-12-11T15:00:00"), Date.UTC(2026, 11, 11, 15, 0, 0));
+    const matched = zoomScheduleMismatch({
+      startLocal: "2026-12-11T10:00",
+      endLocal: "2026-12-11T10:15",
+      timeZone: "America/Toronto",
+      zoomStart: "2026-12-11T15:00:00Z",
+      zoomEnd: "2026-12-11T15:15:00Z",
+    });
+    assert.equal(matched, "");
+    const shifted = zoomScheduleMismatch({
+      startLocal: "2026-12-11T10:00",
+      endLocal: "2026-12-11T10:15",
+      timeZone: "America/Toronto",
+      zoomStart: "2026-12-11T03:16:33Z",
+      zoomEnd: "2026-12-11T03:31:33Z",
+    });
+    assert.match(shifted, /Schedule mismatch/);
+    assert.match(shifted, /2026-12-11T15:00:00Z to 2026-12-11T15:15:00Z/);
+    assert.match(shifted, /2026-12-11T03:16:33Z to 2026-12-11T03:31:33Z/);
+    assert.match(shifted, /not changed, recreated, or resent/);
+    const creator = booking.slice(booking.indexOf("export async function createApprovedZoom"), booking.indexOf("export async function createApprovedOutlook"));
+    assert.match(creator, /zoomLocalStart\(payload\.startLocal\)/);
+    assert.doesNotMatch(creator, /start_time: payload\.startLocal/);
+    assert.doesNotMatch(creator, /method: "PATCH"|method: "PUT"|method: "DELETE"/);
+  });
+
+  it("flags a Zoom clock that does not match the saved interval and leaves the meeting alone", async () => {
+    const { calls, desk } = harness();
+    const saved = await desk.save({
+      title: "Unique Advisor Pilot Test",
+      startLocal: "2026-12-11T10:00",
+      endLocal: "2026-12-11T10:15",
+      timeZone: "America/Toronto",
+      recipient: "info@zangenehlaw.ca",
+      minutes: 15,
+      kind: "zoom",
+    });
+    await desk.saveReceipts(saved.id, "done", {
+      zoomId: "81649146737",
+      join: "https://zoom.example/j/81649146737",
+      outlookId: "AA99",
+      invitation: "graph-invite",
+    });
+    let zoomReads = 0;
+    const toolPorts = ports(desk, {
+      async readCalendarWindow() {
+        return windowRead({
+          events: [{
+            title: "Unique Advisor Pilot Test",
+            start: "2026-12-11T15:00:00Z",
+            end: "2026-12-11T15:15:00Z",
+            source: "Outlook",
+            attendees: ["info@zangenehlaw.ca"],
+            join: "https://zoom.example/j/81649146737",
+          }],
+        });
+      },
+      async readCapabilities() { return { microsoft: "granted", zoom: "granted" }; },
+      async readZoomMeeting(id) {
+        zoomReads += 1;
+        assert.equal(id, "81649146737");
+        return { found: true, id, title: "Unique Advisor Pilot Test", start: "2026-12-11T03:16:33Z", end: "2026-12-11T03:31:33Z", join: "https://zoom.example/j/81649146737", error: "" };
+      },
+    });
+    const checked = await dispatchTypedAdvisor({
+      text: "Read Zoom meeting 81649146737 and the Outlook events on December 11, 2026 from 10:00 to 10:15 America/Toronto, and report whether the Zoom clock matches the saved meeting. Do not change, recreate, or resend it.",
+      history: [{ role: "assistant", content: "Meeting result: created Zoom 81649146737 for 10:00 a.m." }],
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not repair a mismatched Zoom meeting"); },
+    });
+    assert.equal(checked.calledModel, false);
+    assert.equal(zoomReads, 1);
+    assert.match(checked.reply, /Schedule mismatch/);
+    assert.match(checked.reply, /2026-12-11T15:00:00Z to 2026-12-11T15:15:00Z/);
+    assert.match(checked.reply, /Zoom returned 2026-12-11T03:16:33Z to 2026-12-11T03:31:33Z/);
+    assert.match(checked.reply, /not changed, recreated, or resent/);
+    assert.match(checked.reply, /Attendees: info@zangenehlaw\.ca/);
+    assert.equal(calls.zoom, 0);
+    assert.equal(calls.outlook, 0);
+    assert.equal((await desk.latest())?.status, "done");
+    assert.equal((await desk.latest())?.receipts.zoomId, "81649146737");
+    const again = await dispatchTypedAdvisor({
+      text: "Look at Zoom 81649146737 and check it against December 11, 2026, 10:00-10:15 a.m. America/Toronto. Do not edit or cancel the meeting.",
+      ports: toolPorts,
+      fetchImpl: async () => { throw new Error("the model must not repair a mismatched Zoom meeting"); },
+    });
+    assert.equal(again.calledModel, false);
+    assert.match(again.reply, /Schedule mismatch/);
+    assert.equal(zoomReads, 2);
+    assert.equal(calls.zoom, 0);
   });
 });

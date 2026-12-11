@@ -1,3 +1,4 @@
+import { emailDraftNotMeeting } from "../mailbox-read.ts";
 import { explicitSendRefusal, stripRetryLimits } from "./send-refusal.ts";
 import { calendarReadForbidden } from "../advisor-intent.ts";
 import { zonedInstant } from "../meeting-time.ts";
@@ -157,6 +158,46 @@ export function zonedLocalToUtc(local: string, timeZone: string) {
   return instant ? instant.toISOString().replace(".000Z", "Z") : "";
 }
 
+/**
+ * Zoom accepts yyyy-MM-ddTHH:mm:ss in the named timezone.
+ * A seconds-less value can be ignored, and a trailing Z would be read as UTC.
+ */
+export function zoomLocalStart(local: string) {
+  const match = String(local || "").trim().match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2}))?$/);
+  return match ? `${match[1]}:${match[2] || "00"}` : "";
+}
+
+/** Absolute instants stay absolute. A zone-less Zoom value is UTC, not the server's zone. */
+export function zoomInstant(value: string) {
+  const raw = String(value || "").trim();
+  if (!raw) return Number.NaN;
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)) return Date.parse(raw);
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!match) return Date.parse(raw);
+  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]), Number(match[4]), Number(match[5]), Number(match[6] || 0));
+}
+
+export function zoomMeetingEnd(start: string, minutes: number) {
+  const startMs = zoomInstant(start);
+  if (!Number.isFinite(startMs) || !Number.isFinite(minutes) || minutes <= 0) return "";
+  return new Date(startMs + minutes * 60000).toISOString().replace(".000Z", "Z");
+}
+
+/** More than a minute apart is a mismatch. The stored meeting is not repaired here. */
+export function zoomScheduleMismatch(input: { startLocal: string; endLocal: string; timeZone: string; zoomStart: string; zoomEnd: string }) {
+  const savedStart = Date.parse(zonedLocalToUtc(input.startLocal, input.timeZone));
+  const savedEnd = Date.parse(zonedLocalToUtc(input.endLocal, input.timeZone));
+  const zoomStart = zoomInstant(input.zoomStart);
+  const zoomEnd = zoomInstant(input.zoomEnd);
+  if (!Number.isFinite(savedStart) || !Number.isFinite(zoomStart)) return "";
+  const startOff = Math.abs(savedStart - zoomStart) > 60_000;
+  const endOff = Number.isFinite(savedEnd) && Number.isFinite(zoomEnd) && Math.abs(savedEnd - zoomEnd) > 60_000;
+  if (!startOff && !endOff) return "";
+  const zoomStartIso = new Date(zoomStart).toISOString().replace(".000Z", "Z");
+  const zoomEndIso = Number.isFinite(zoomEnd) ? new Date(zoomEnd).toISOString().replace(".000Z", "Z") : (input.zoomEnd || "not returned");
+  return `Schedule mismatch: the saved interval ${input.startLocal} to ${input.endLocal} ${input.timeZone} is ${zonedLocalToUtc(input.startLocal, input.timeZone)} to ${zonedLocalToUtc(input.endLocal, input.timeZone)}. Zoom returned ${zoomStartIso} to ${zoomEndIso}. The existing meeting was not changed, recreated, or resent.`;
+}
+
 export type CalendarWindowEvent = { title: string; start: string; end: string; source?: string; id?: string; join?: string; attendees?: string[] };
 
 export type CalendarWindowRead = {
@@ -257,9 +298,10 @@ function inspectionRefusesWrite(text: string) {
   return /\b(?:do not|don't|never)\s+(?:retry|resend|repeat|recreate)\b[^.]{0,100}\b(?:edit|cancel|approve|book)\b/i.test(text);
 }
 
-/** Show the stored proposal when this request does not itself state a clock. */
+/** Show the stored proposal when this request does not itself state a clock. An email draft is not a meeting. */
 export function asksForSavedMeetingRecord(text: string) {
   const tidy = String(text || "");
+  if (emailDraftNotMeeting(tidy)) return false;
   if (statedInterval(tidy) || calendarReadForbidden(tidy) || !inspectionRefusesWrite(tidy)) return false;
   const names = /\bpending meeting #\d+\b/i.test(tidy)
     || /\b(?:saved|stored)\b[^.]{0,60}\b(?:title|recipient|interval|proposal|meeting|status)\b/i.test(tidy);
@@ -350,6 +392,16 @@ export function providerReadReport(input: {
   if (input.zoom) {
     if (input.zoom.found) {
       lines.push(`Zoom read ${input.zoom.id}: title ${input.zoom.title || "not returned"}, start ${input.zoom.start || "not returned"}, end ${input.zoom.end || "not returned"}, join link ${input.zoom.join || "not returned"}.`);
+      if (input.row) {
+        const mismatch = zoomScheduleMismatch({
+          startLocal: input.row.payload.startLocal,
+          endLocal: input.row.payload.endLocal,
+          timeZone: input.row.payload.timeZone,
+          zoomStart: input.zoom.start,
+          zoomEnd: input.zoom.end,
+        });
+        if (mismatch) lines.push(mismatch);
+      }
     } else {
       lines.push(`Zoom meeting ${input.zoom.id || "unnamed"} was not read. ${input.zoom.error} Nothing was changed.`);
     }

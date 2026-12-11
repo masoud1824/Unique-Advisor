@@ -324,9 +324,12 @@ describe("official provider search", () => {
       }
       return new Response("no", { status: 500 });
     }) as typeof fetch);
-    assert.match(reply, /did not return the PDF or the direct link/);
+    assert.match(reply, /Provenance:/);
+    assert.match(reply, /manulife\.ca\/personal\/support\/faq\/how-to-change-a-beneficiary/);
+    assert.match(reply, /Source page:/);
+    assert.match(reply, /None of these pages is the form file/);
     assert.doesNotMatch(reply, /Form file:/);
-    assert.doesNotMatch(reply, /wikipedia|did not open \(403\)/);
+    assert.doesNotMatch(reply, /wikipedia|did not open \(403\)|The public search ran\./);
     if (previous === undefined) delete process.env.XAI_API_KEY;
     else process.env.XAI_API_KEY = previous;
   });

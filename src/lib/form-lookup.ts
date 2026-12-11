@@ -1224,6 +1224,7 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   let generalOfficial: Array<{ title: string; href: string }> = [];
   const cited = await searchWithGrok(lookup, fetchImpl);
   if (!cited.ok && cited.access) lastAccess = cited.access;
+  let searchOpened = cited.ok;
   const formQuery = /\b(?:form|questionnaire)s?\b|\bbeneficiar|\.pdf\b|\bownership\b|\bowner\b/i.test(query);
   const namedFiles = (links: Array<{ title: string; href: string }>) => links.filter((link) => isFormFileHref(link.href) && matchesAskedForm(query, link) && !formConflictsRequest(query, link.title, link.href));
   if (cited.ok && formQuery) {
@@ -1241,7 +1242,7 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
     }
     const opened = await formFileFromPages(query, pages, fetchImpl);
     if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
-    return "The public search ran. It did not return the PDF or the direct link to that form. A page that only lists the form is not the form. No form URL was invented. Nothing was saved or sent.";
+    if (pages.length) return reportedSearchNote(query, pages.slice(0, 5), "pages");
   }
   if (cited.ok && !formQuery) {
     const pages = officialResultLinks(query, cited.links).filter((link) => !isJunkResult(query, link) && !/bing\.com|duckduckgo\.com|microsoft\.com|x\.ai|grok\.com/i.test(link.href)).slice(0, 5);
@@ -1253,6 +1254,7 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
       if ("access" in read && read.access) lastAccess = read.access;
       continue;
     }
+    searchOpened = true;
     const parsed = /format=rss|bing\.com/i.test(url) ? rssResultLinks(read.text || "") : publicResultLinks(read.text || "");
     if (!parsed.length) {
       lastAccess = "The search page did not return any results. That is an access failure, not a missing form.";
@@ -1271,13 +1273,15 @@ export async function searchOpenWeb(request: string, fetchImpl: typeof fetch = f
   if (formQuery) {
     const opened = await formFileFromPages(query, generalOfficial, fetchImpl);
     if (opened.some((link) => isFormFileHref(link.href))) return reportedSearchNote(query, opened, "form");
-    if (!generalOfficial.length) return `${lastAccess} Nothing was invented. Nothing was sent.`;
-    return "The public search ran. It did not return the PDF or the direct link to that form. A page that only lists the form is not the form. No form URL was invented. Nothing was saved or sent.";
+    if (generalOfficial.length) return reportedSearchNote(query, generalOfficial.slice(0, 5), "pages");
+    if (!searchOpened) return `${lastAccess} Nothing was invented. Nothing was sent.`;
+    return `Provenance: public web search just now for “${query}”. No official source page was returned. No form URL was invented. Nothing was saved or sent.`;
   }
   if (generalOfficial.length) {
     return webResultsNote(query, generalOfficial.slice(0, 5), "None of these pages is the form file. No form URL was invented.");
   }
-  return `${lastAccess} Nothing was invented. Nothing was sent.`;
+  if (!searchOpened) return `${lastAccess} Nothing was invented. Nothing was sent.`;
+  return `Provenance: public web search just now for “${query}”. No official source page was returned. No form URL was invented. Nothing was saved or sent.`;
 }
 
 export function formsOnSavedPage(html: string, pageUrl: string, request: string): FormChoice[] {

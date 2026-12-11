@@ -126,6 +126,21 @@ export function plainEletter(letter: Eletter) {
   return [letter.title.trim(), body].filter(Boolean).join("\n\n");
 }
 
+/** The last short sign-off, when it is a name rather than a sentence. */
+export function letterClosingName(body: string) {
+  const last = String(body || "").split(/\n+/).map((line) => line.trim()).filter(Boolean).at(-1)?.replace(/\.+$/g, "") || "";
+  if (!last || last.length > 80 || /[.!?]/.test(last)) return "";
+  if (/^(?:dear|warmly|sincerely|regards|best|yours|thank you)\b/i.test(last)) return "";
+  return /^[A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,3}$/u.test(last) ? last : "";
+}
+
+/** Stationery shows the letter's own closing. The profile contact is not rewritten. */
+export function stationeryContact<T extends NewsletterContact>(contact: T, body: string): T {
+  const closing = letterClosingName(body);
+  if (!closing || closing.toLowerCase() === contact.name.trim().toLowerCase()) return contact;
+  return { ...contact, name: closing };
+}
+
 export function renderEletter(input: {
   letter: Eletter;
   contact: NewsletterContact;

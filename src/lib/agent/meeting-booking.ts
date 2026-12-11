@@ -10,6 +10,8 @@ import {
   scopesFromMicrosoftAccessToken,
   storedGrantFromToken,
   zoomMeetingWriteGranted,
+  zoomLocalStart,
+  zoomMeetingEnd,
   type MeetingCapabilities,
   type MeetingPayload,
   type OutlookCreateResult,
@@ -78,13 +80,15 @@ export async function createApprovedZoom(advisorId: number, payload: MeetingPayl
     return { ok: false, error: "Zoom meeting write permission is not granted." };
   }
   try {
+    const startTime = zoomLocalStart(payload.startLocal);
+    if (!startTime) return { ok: false, error: "The Zoom start time was not a local clock. Nothing was created." };
     const response = await fetch("https://api.zoom.us/v2/users/me/meetings", {
       method: "POST",
       headers: { Authorization: `Bearer ${zoom.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         topic: payload.title,
         type: 2,
-        start_time: payload.startLocal,
+        start_time: startTime,
         duration: payload.minutes,
         timezone: payload.timeZone,
       }),
@@ -161,11 +165,10 @@ export async function readZoomMeetingById(advisorId: number, meetingId: string):
     });
     if (!response.ok) return empty(`Zoom did not return meeting ${id} (${response.status}).`);
     const json = await response.json() as { id?: unknown; topic?: string; start_time?: string; duration?: number; join_url?: string };
-    const start = String(json.start_time || "");
+    const startRaw = String(json.start_time || "");
     const minutes = Number(json.duration || 0);
-    const endDate = start && Number.isFinite(minutes) && minutes > 0 ? new Date(Date.parse(start) + minutes * 60000) : null;
-    const end = endDate && Number.isFinite(endDate.getTime()) ? endDate.toISOString().replace(".000Z", "Z") : "";
-    return { found: true, id: String(json.id || id), title: String(json.topic || ""), start, end, join: String(json.join_url || ""), error: "" };
+    const end = zoomMeetingEnd(startRaw, minutes);
+    return { found: true, id: String(json.id || id), title: String(json.topic || ""), start: startRaw, end, join: String(json.join_url || ""), error: "" };
   } catch {
     return empty("Zoom could not be read. The meeting was not changed.");
   }

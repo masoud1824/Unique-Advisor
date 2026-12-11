@@ -12,6 +12,11 @@ export function dripLabel(days: number) {
   return DRIP_INTERVALS.find((item) => item[0] === days)?.[1] ?? `Every ${days} days`;
 }
 
+/** Compare campaign titles when a dash or extra space is only punctuation. */
+export function campaignNameKey(value: string) {
+  return String(value || "").toLowerCase().replace(/[—–-]+/g, " ").replace(/[^\p{L}\p{N}\s]+/gu, " ").replace(/\s+/g, " ").trim();
+}
+
 export function cleanSteps(value: unknown): DripStep[] {
   if (!Array.isArray(value)) return [];
   return value

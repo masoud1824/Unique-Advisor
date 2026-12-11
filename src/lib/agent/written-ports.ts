@@ -12,6 +12,7 @@ import { findMessagesBySubject } from "../mailbox-read.ts";
 import { accessTokenForAdvisor } from "../microsoft-mail.ts";
 import { requestFormTerms, unclearFormAsk } from "../desk-workflows.ts";
 import { readConnectedPreview } from "../provider-read.ts";
+import { campaignNameKey } from "../drips.ts";
 import { unpackEletter, packEletter, letterOnTemplate, ELETTER_DESIGNS, type EletterDesign } from "../eletter.ts";
 import { NEWSLETTER_DESIGNS, emptySocial, packNewsletter, renderNewsletter, unpackNewsletter, type NewsletterIssue } from "../newsletter.ts";
 import { listUpcomingMeetings } from "../zoom-bookings.ts";
@@ -284,6 +285,18 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
         return null;
       }
     },
+    async readReplyDraft(id) {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; payload: string }>`select id, payload from assistant_actions where id = ${Number(id)} and advisor_id = ${advisorId} and kind = 'email-reply-preview' and status = 'pending' limit 1`.catch(() => []);
+      const row = rows[0];
+      if (!row) return null;
+      try {
+        const parsed = JSON.parse(String(row.payload || "{}")) as { to?: string; subject?: string; body?: string; preview?: string };
+        return { id: Number(row.id), to: String(parsed.to || ""), subject: String(parsed.subject || ""), body: String(parsed.body || parsed.preview || "") };
+      } catch {
+        return null;
+      }
+    },
     async insertReplyDraft(next) {
       const sql = await getSql();
       const to = String(next.to || "").slice(0, 240);
@@ -547,8 +560,10 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     async getCampaign(name) {
       const sql = await getSql();
       const rows = await sql<{ name: string; steps: string; every_days: number; design: string }>`select name, steps, every_days, design from drip_campaigns where advisor_id = ${advisorId} order by id desc limit 20`.catch(() => []);
-      const wanted = name.trim().toLowerCase();
-      const row = rows.find((item) => String(item.name || "").toLowerCase() === wanted) || rows.find((item) => String(item.name || "").toLowerCase().includes(wanted));
+      const wanted = campaignNameKey(name);
+      if (wanted.length < 2) return null;
+      const row = rows.find((item) => campaignNameKey(String(item.name || "")) === wanted)
+        || rows.find((item) => campaignNameKey(String(item.name || "")).includes(wanted));
       if (!row) return null;
       let steps: Array<{ title: string; body: string }> = [];
       try {

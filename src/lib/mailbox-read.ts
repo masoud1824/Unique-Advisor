@@ -81,6 +81,36 @@ export function emailBodyRevision(text: string): EmailBodyRevision | null {
   return { id, body: body.slice(0, 4000) };
 }
 
+/** Quoted phrases are test text, not instructions. Contractions are left alone. */
+export function withoutQuotedPhrases(text: string) {
+  const normalized = String(text || "").replace(/[“”]/g, "\"").replace(/[‘’]/g, "'");
+  return normalized.replace(/"[^"]*"/g, " ").replace(/'[^']{0,160}'/g, (span) => (/\s/.test(span) ? " " : span));
+}
+
+/** An email or draft is the subject, and no meeting, calendar, or proposal is. */
+export function emailDraftNotMeeting(text: string) {
+  const open = withoutQuotedPhrases(text);
+  if (/\b(?:meetings?|appointments?|zoom|outlook|calendar|proposals?)\b/i.test(open)) return false;
+  if (/\b(?:e-?mail\s+draft|draft|e-?mail)\s+(?:#|number\s+|no\.?\s+)?(\d+)\b/i.test(open)) return true;
+  return /\b(?:e-?mail|draft)\b/i.test(open) && /\b(?:subject|body)\b/i.test(open);
+}
+
+export type SavedEmailDraftRead = { id: number };
+
+/** Show one stored email draft. A revision, a new email, or a meeting read is not this. */
+export function savedEmailDraftRead(text: string): SavedEmailDraftRead | null {
+  const raw = normalizeQuotes(text).replace(/\s+/g, " ").trim();
+  if (!raw || composedEmailDraft(raw) || emailBodyRevision(raw) || !emailDraftNotMeeting(raw)) return null;
+  const open = withoutQuotedPhrases(raw).replace(/\s+/g, " ").trim();
+  if (!/\b(?:show|read|display|report|tell|give|what)\b/i.test(open)) return null;
+  if (!/\b(?:recipient|subject|body)\b/i.test(open)) return null;
+  const allowed = open.replace(/\b(?:do not|don't|never|without)\b[^.]*/gi, " ");
+  if (/\b(?:send|revis\w*|rewrit\w*|edit|change|update|create|modify|approve)\b/i.test(allowed)) return null;
+  const id = Number(open.match(/\b(?:e-?mail\s+draft|draft|e-?mail)\s+(?:#|number\s+|no\.?\s+)?(\d+)\b/i)?.[1] || 0);
+  if (!id) return null;
+  return { id };
+}
+
 /**
  * A request to find or read one email by the subject the advisor wrote.
  * “Do not book a meeting” is a prohibition, not a meeting to schedule.
