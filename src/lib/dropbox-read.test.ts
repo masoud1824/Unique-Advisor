@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { deflateRawSync } from "node:zlib";
 import { describe, it } from "node:test";
-import { answerDropboxRead, docxPlainText, downloadDropboxText, dropboxReadLocation, findDropboxFolder, listDropboxPath, parseDropboxLocation } from "./dropbox-read.ts";
+import { answerDropboxRead, answersFromOpenedFile, docxPlainText, downloadDropboxText, dropboxReadCompletesRequest, dropboxReadLocation, findDropboxFolder, listDropboxPath, parseDropboxLocation } from "./dropbox-read.ts";
 import { splitDeskDetails } from "./assistant-reply.ts";
 import { dispatchTypedAdvisor, executeWrittenTool, runWrittenDesk } from "./agent/written-desk.ts";
 import { spokenBrief } from "./voice-desk.ts";
@@ -804,5 +804,117 @@ describe("folder names without file contents", () => {
       if (previousRelease === undefined) delete process.env.UA_RELEASE_ENV;
       else process.env.UA_RELEASE_ENV = previousRelease;
     }
+  });
+});
+
+describe("a named docx read also answers the questions in the same request", () => {
+  const CHECK = "Unique Advisor connection test.";
+  const STATED = "Unique Advisor connection test. Review date: 4 March 2026. Policy number: POL-4400.";
+  const previous = {
+    host: process.env.UA_HOST_ENV,
+    release: process.env.UA_RELEASE_ENV,
+    ai: process.env.UA_AI_ENABLED,
+  };
+
+  function usePilot() {
+    process.env.UA_HOST_ENV = "pilot";
+    process.env.UA_RELEASE_ENV = "pilot";
+    process.env.UA_AI_ENABLED = "1";
+  }
+
+  function restorePilot() {
+    if (previous.host === undefined) delete process.env.UA_HOST_ENV;
+    else process.env.UA_HOST_ENV = previous.host;
+    if (previous.release === undefined) delete process.env.UA_RELEASE_ENV;
+    else process.env.UA_RELEASE_ENV = previous.release;
+    if (previous.ai === undefined) delete process.env.UA_AI_ENABLED;
+    else process.env.UA_AI_ENABLED = previous.ai;
+  }
+
+  function fileFetch(path: string, body: string) {
+    const requested: string[] = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      const address = String(url);
+      if (address.endsWith("/users/get_current_account")) return new Response("{}");
+      if (address.endsWith("/files/list_folder") || address.endsWith("/files/list_folder/continue") || address.endsWith("/files/search_v2")) {
+        throw new Error(`another folder was listed via ${address}`);
+      }
+      if (address.endsWith("/files/get_metadata")) {
+        const parsed = JSON.parse(String(init?.body || "{}"));
+        requested.push(`metadata:${parsed.path}`);
+        assert.equal(parsed.path, path);
+        return new Response(JSON.stringify({ ".tag": "file", path_display: parsed.path }));
+      }
+      if (address.endsWith("/files/download")) {
+        const arg = JSON.parse(String((init?.headers as Record<string, string>)["Dropbox-API-Arg"]));
+        requested.push(`download:${arg.path}`);
+        assert.equal(arg.path, path);
+        return new Response(docx(body));
+      }
+      throw new Error(`unexpected Dropbox call ${address}`);
+    }) as typeof fetch;
+    return { fetchImpl, requested };
+  }
+
+  const paraphrases = [
+    "Read /Pilot Tests/Connection Check.docx, quote its sentence, and answer whether it states a review date and a policy number.",
+    "Open Connection Check.docx from the Pilot Tests folder. Quote its sentence. Answer whether it states a review date and a policy number.",
+    "Please look only inside `/Pilot Tests` for `Connection Check.docx`. Quote the sentence in that file and say whether a review date or a policy number is stated.",
+  ];
+
+  it("keeps a pure read complete and leaves an unrelated question open", () => {
+    assert.equal(dropboxReadCompletesRequest("Open /Pilot Tests/Pilot Test Text.docx and read it."), true);
+    assert.equal(dropboxReadCompletesRequest("Read /Pilot Tests/Connection Check.docx and calculate the premium."), false);
+    assert.equal(dropboxReadCompletesRequest(paraphrases[0]), true);
+    assert.equal(dropboxReadCompletesRequest(paraphrases[1]), true);
+  });
+
+  it("quotes the connection-test sentence and does not invent a review date or policy number", async () => {
+    usePilot();
+    const path = "/Pilot Tests/Connection Check.docx";
+    try {
+      for (const text of paraphrases) {
+        const { fetchImpl, requested } = fileFetch(path, CHECK);
+        const result = await runWrittenDesk({
+          text,
+          history: [],
+          ports: {
+            readService: async (kind: string, request?: string) => {
+              assert.equal(kind, "dropbox");
+              assert.equal(String(request || "").split("\n")[0], `path:${path}`);
+              return answerDropboxRead("token", request || "", fetchImpl);
+            },
+          } as never,
+          apiKey: "test-key",
+          model: "grok-4.7",
+          fetchImpl: async () => { throw new Error("the model must not invent a review date or policy number"); },
+        });
+        assert.equal(result.calledModel, false, text);
+        assert.deepEqual(requested, [`metadata:${path}`, `download:${path}`], text);
+        assert.match(result.reply, /Unique Advisor connection test\./, text);
+        assert.match(result.reply, /Quoted sentence: Unique Advisor connection test\./, text);
+        assert.match(result.reply, /does not state a review date/, text);
+        assert.match(result.reply, /does not state a policy number/, text);
+        assert.match(result.reply, /Source: \/Pilot Tests\/Connection Check\.docx/, text);
+        assert.match(result.reply, /No other file was opened/, text);
+        assert.doesNotMatch(result.reply, /POL-|March|Avery|1999|invent/i, text);
+        assert.match(result.reply, /Metadata: 200/, text);
+        assert.match(result.reply, /Download: 200/, text);
+      }
+    } finally {
+      restorePilot();
+    }
+  });
+
+  it("reports a review date and policy number only when that file states them", () => {
+    const path = "/Pilot Tests/Connection Check.docx";
+    const missing = answersFromOpenedFile(paraphrases[0], CHECK, path);
+    assert.match(missing, /does not state a review date/);
+    assert.match(missing, /does not state a policy number/);
+    const stated = answersFromOpenedFile("Quote the file and say whether it states a review date and a policy number.", STATED, path);
+    assert.match(stated, /Quoted text: Unique Advisor connection test\. Review date: 4 March 2026\. Policy number: POL-4400\./);
+    assert.match(stated, /the opened text states “4 March 2026”/);
+    assert.match(stated, /the opened text states “POL-4400”/);
+    assert.doesNotMatch(stated, /does not state/);
   });
 });

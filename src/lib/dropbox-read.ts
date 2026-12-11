@@ -312,12 +312,59 @@ export function dropboxContentsAllowed(request: string) {
   return true;
 }
 
-/** A question besides the listing or the file text still has to be answered. A pure list or read is complete. */
+/** A question besides the listing or the file text still has to be answered. A pure list or read is complete. Quote, review-date, and policy-number questions are answered from the opened file, so they do not stay open. */
 export function dropboxReadCompletesRequest(text: string) {
   const outside = textOutsideNegation(text);
-  if (/\?/.test(outside) && !/\b(?:what|which)\b[^?]{0,60}\b(?:files?|filenames?|folders?|documents?)\b/i.test(outside)) return false;
-  if (/\b(?:and|then)\b[^.]{0,100}\b(?:what|which|who|why|how|tell me|explain|answer|calculate)\b/i.test(outside)) return false;
+  const stripped = outside.replace(/[^.?!]*(?:\bquote\b|\breview\s+dates?\b|\bpolicy\s+(?:numbers?|no\.?|#)\b)[^.?!]*[.?!]?/gi, " ").replace(/\s+/g, " ").trim();
+  if (/\?/.test(stripped) && !/\b(?:what|which)\b[^?]{0,60}\b(?:files?|filenames?|folders?|documents?)\b/i.test(stripped)) return false;
+  if (/\b(?:and|then|also)\b[^.]{0,120}\b(?:what|which|who|why|how|tell me|explain|answer|calculate|say|state|report|confirm|check|summarize)\b/i.test(stripped)) return false;
+  if (/\b(?:summarize|explain|calculate)\b/i.test(stripped)) return false;
   return true;
+}
+
+const STATED_DATE = String.raw`(?:\d{4}-\d{2}-\d{2}|\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{4})`;
+
+export function openedFileAsks(request: string) {
+  const text = textOutsideNegation(String(request || "").replace(/^path:\s*\/[^\n]*\n?/, ""));
+  const questioning = /\b(?:whether|if|does|do|state[sd]?|contain|include|mention|give|show|answer|say|report|check|tell)\b/i.test(text);
+  return {
+    quote: /\bquote\b/i.test(text),
+    reviewDate: questioning && /\breview\s+dates?\b/i.test(text),
+    policyNumber: questioning && /\bpolicy\s+(?:numbers?|no\.?|#)\b/i.test(text),
+  };
+}
+
+function statedReviewDate(text: string) {
+  const match = text.match(new RegExp(String.raw`\b(?:review\s+date|date\s+of\s+review|reviewed\s+on|review\s+on)\b\s*[:\-]?\s*(${STATED_DATE})`, "i"));
+  return match ? match[1].replace(/\s+/g, " ").trim() : "";
+}
+
+function statedPolicyNumber(text: string) {
+  const match = text.match(/\bpolicy\s*(?:number|no\.?|#)\b\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9-]{1,40})/i);
+  if (!match) return "";
+  const value = match[1].replace(/[.,;:]+$/g, "");
+  if (/^(?:is|was|of|the|a|an|not|stated|included|mentioned)$/i.test(value)) return "";
+  return value;
+}
+
+/** Answers use the extracted text of the named file. A missing fact stays missing. */
+export function answersFromOpenedFile(request: string, extracted: string, path: string) {
+  const asked = openedFileAsks(request);
+  if (!asked.quote && !asked.reviewDate && !asked.policyNumber) return "";
+  const source = String(extracted || "").replace(/\s+/g, " ").trim();
+  const sentences = source.split(/(?<=[.?!])\s+/).filter(Boolean);
+  const lines = [`Source: ${path}. Answers use only this file's extracted text.`];
+  if (asked.quote) lines.push(sentences.length === 1 ? `Quoted sentence: ${sentences[0]}` : `Quoted text: ${source}`);
+  if (asked.reviewDate) {
+    const found = statedReviewDate(source);
+    lines.push(found ? `Review date: the opened text states “${found}”.` : "Review date: the opened text does not state a review date.");
+  }
+  if (asked.policyNumber) {
+    const found = statedPolicyNumber(source);
+    lines.push(found ? `Policy number: the opened text states “${found}”.` : "Policy number: the opened text does not state a policy number.");
+  }
+  lines.push("No other file was opened. No fact was added.");
+  return lines.join("\n");
 }
 
 export function explicitDropboxPath(request: string) {
@@ -452,6 +499,10 @@ export async function answerDropboxRead(token: string, request: string, fetchImp
       const read = await readExactDropboxFile(token, path, fetchImpl);
       details.push(read.trace);
       main.push(read.ok ? read.text : read.note);
+      if (read.ok) {
+        const answers = answersFromOpenedFile(request, read.text, path);
+        if (answers) main.push(answers);
+      }
       continue;
     }
     const listed = await listDropboxPath(token, path, fetchImpl);
