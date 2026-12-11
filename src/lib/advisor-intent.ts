@@ -771,9 +771,13 @@ export function meetingWriteForbidden(text: string) {
   return false;
 }
 
-/** A positive edit of the open reply. “Do not change” is a prohibition, not that edit. */
+/** A positive edit of the open reply. “Do not change” is a prohibition, not that edit. An e-letter, newsletter, card, or drip stays that artifact even when the new wording says “reply”. */
 export function revisesOpenReply(text: string) {
-  const tidy = String(text || "").replace(/\b(?:do not|don't|never|without)\b[^.]{0,80}/gi, " ");
+  const tidy = String(text || "").replace(/\b(?:do not|don't|never|without)\b[^.]{0,120}/gi, " ");
+  if (/\b(?:e-?letters?|newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(tidy)) {
+    const namesEmail = /\b(?:e-?mail\s+draft|email\s+draft|draft\s+#\d+|open\s+reply|that\s+reply|the\s+reply)\b/i.test(tidy);
+    if (!namesEmail) return false;
+  }
   if (!/\b(?:reply|e-?mail|draft)\b/i.test(tidy)) return false;
   if (/\b(?:e-?letters?|newsletters?|greeting\s+cards?|drip)\b/i.test(tidy) && !/\brepl(?:y|ies)\b/i.test(tidy)) return false;
   return /\b(?:revis(?:e|es|ed|ing|ion)?|rewrit(?:e|es|ing|ten)|reword|edit(?:ed|ing)?|change|update[ds]?|shorten(?:ed)?|sign(?:ed)?)\b/i.test(tidy);

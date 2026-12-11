@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import {
   ISOLATED_TEST_DIR,
+  chatHistoryStillCurrent,
   connectionSetupBlocked,
   externalSideEffectsBlocked,
   isolatedProviderNotice,
@@ -29,6 +30,15 @@ describe("isolated test desk gate", () => {
     assert.equal(refusePreviewDataDir(ISOLATED_TEST_DIR), null);
     assert.equal(visibleChatLine("This is an isolated test copy. External email, signature, calendar, campaign, and storage writes are off. Nothing was sent, booked, signed, or changed at a provider."), false);
     assert.equal(visibleChatLine("Dear Avery Sample,\n\nThank you."), true);
+  });
+
+  it("drops a history load that belongs to a chat the advisor already left", () => {
+    assert.equal(chatHistoryStillCurrent({ epoch: 2, generation: 2, token: 4, request: 4, wanted: 18, active: 18, loaded: 18 }), true);
+    assert.equal(chatHistoryStillCurrent({ epoch: 1, generation: 2, token: 4, request: 4, wanted: 18, active: 18, loaded: 18 }), false);
+    assert.equal(chatHistoryStillCurrent({ epoch: 2, generation: 2, token: 4, request: 5, wanted: 18, active: 0, loaded: 18 }), false);
+    assert.equal(chatHistoryStillCurrent({ epoch: 2, generation: 2, token: 5, request: 5, wanted: 18, active: 0, loaded: 18 }), false);
+    assert.equal(chatHistoryStillCurrent({ epoch: 2, generation: 2, token: 5, request: 5, wanted: 0, active: 0, loaded: 19 }), true);
+    assert.equal(chatHistoryStillCurrent({ epoch: 2, generation: 2, token: 5, request: 5, wanted: 19, active: 19, loaded: 18 }), false);
   });
 
   it("refuses the damaged original, its backup, and the healthy sources while isolation is on", () => {

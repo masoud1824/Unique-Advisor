@@ -11,6 +11,7 @@ import { emptyTurn, pushRecognition, readVoiceAutoSend, shouldAutoSend, turnText
 import { appendVoiceLog } from "@/lib/voice-log.functions";
 import { previewCanSend, previewTitle, trayOffers } from "@/lib/chat-previews";
 import { deskBuildLabel, loadedDeskCommit } from "@/lib/desk-build";
+import { chatHistoryStillCurrent } from "@/lib/isolated-test-desk";
 import { readDeskBuild } from "@/lib/desk-build.functions";
 import type { DeskData } from "@/lib/site-types";
 
@@ -1290,14 +1291,25 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     if (top < list.scrollTop || bottom > list.scrollTop + list.clientHeight) list.scrollTop = Math.max(0, top - 8);
   }, [chatId, chats]);
 
-  async function refresh(nextChatId = chatId) {
+  async function refresh(nextChatId = chatIdRef.current) {
+    const epoch = generation.current;
     const token = ++request.current;
+    const wanted = Number(nextChatId) || 0;
     const [result, pending, history] = await Promise.all([
       listAssistantDrafts({ data: { slug: desk.slug, code } }),
       listAssistantActions({ data: { slug: desk.slug, code } }),
-      listAssistantMessages({ data: { slug: desk.slug, code, chatId: nextChatId || undefined } }),
+      listAssistantMessages({ data: { slug: desk.slug, code, chatId: wanted || undefined } }),
     ]);
-    if (token !== request.current) return;
+    const still = () => chatHistoryStillCurrent({
+      epoch,
+      generation: generation.current,
+      token,
+      request: request.current,
+      wanted,
+      active: chatIdRef.current,
+      loaded: history.ok ? Number(history.chatId || 0) : wanted,
+    });
+    if (!still()) return;
     if (result.ok) setDrafts(result.drafts);
     else setError(result.error);
     if (pending.ok) setActions((pending.actions as Action[]).filter((item) => previewCanSend(item)));
@@ -1319,7 +1331,10 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
         })),
       })));
       setChats(history.chats);
-      setChatId(history.chatId);
+      if (wanted === 0) {
+        chatIdRef.current = history.chatId;
+        setChatId(history.chatId);
+      }
       if (!rulesOpenRef.current) {
         setBirthdayCards(history.rules.birthdayCards);
         setNewsletterReminder(history.rules.newsletterReminder);
@@ -1340,7 +1355,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       }
       if (!/just to confirm:/i.test(lastLine)) {
         const morning = await runMorningCheck({ data: { slug: desk.slug, code, chatId: history.chatId } });
-        if (token !== request.current) return;
+        if (!still()) return;
         if (morning.ok && morning.note) {
           setTurns((current) => current.some((turn) => turn.content === morning.note) ? current : [...current, { role: "assistant", content: morning.note }]);
         }
@@ -2006,6 +2021,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
       return;
     }
     if (id === chatId) {
+      chatIdRef.current = 0;
       setTurns([]);
       setChatId(0);
       await refresh(0);
@@ -2015,8 +2031,10 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
   }
 
   async function newChat() {
-    generation.current += 1;
+    const epoch = generation.current + 1;
+    generation.current = epoch;
     request.current += 1;
+    chatIdRef.current = 0;
     pendingVoice.current = [];
     busyRef.current = false;
     lastQuestion.current = "";
@@ -2027,6 +2045,7 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     setText("");
     setHeard("");
     setTurns([]);
+    setChatId(0);
     setActions([]);
     setChoices([]);
     setChoiceNote("");
@@ -2035,18 +2054,19 @@ export function AssistantDesk({ code, desk, spoken = null, assistFrom = null, he
     resumeAdvisorListening();
     try {
       const result = await startAssistantChat({ data: { slug: desk.slug, code } });
-      if (request.current < 0) return;
+      if (generation.current !== epoch) return;
       if (!result.ok) {
         setError(result.error);
         return;
       }
       chatIdRef.current = result.chatId;
       setChatId(result.chatId);
+      setTurns([]);
       setChats((current) => [{ id: result.chatId, title: "New chat", at: new Date().toISOString() }, ...current.filter((chat) => chat.id !== result.chatId)]);
       setError("");
       window.setTimeout(() => document.getElementById("ai-assistant-input")?.focus(), 30);
     } catch {
-      setError("New chat could not be started. Try again.");
+      if (generation.current === epoch) setError("New chat could not be started. Try again.");
     }
   }
 

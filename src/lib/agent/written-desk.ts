@@ -976,29 +976,52 @@ export function letterCompose(text: string): { recipient: string; title: string;
   return { recipient, title: title.slice(0, 120), design: design.id, body };
 }
 
-export type LetterRevision = { title: string; id: number | null; sentence: string; makeCopy: boolean };
+export type LetterRevision = { title: string; id: number | null; sentence: string; makeCopy: boolean; replaceBody: boolean };
 
-/** A change to one saved e-letter. A new letter, or an explicit copy, is not an in-place edit. */
-export function letterRevisionRequest(text: string): LetterRevision | null {
-  const allowed = textOutsideNegation(text);
-  if (!/\be-?letters?\b/i.test(allowed) || /\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(allowed)) return null;
-  if (!/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|change)\b/i.test(allowed)) return null;
-  if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return null;
-  const makeCopy = /\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed);
-  const id = Number(allowed.match(/\b(?:e-?letter|letter|copy)\s+#(\d+)\b/i)?.[1] || 0) || null;
-  const title = (allowed.match(/\be-?letters?,\s+([^,]{2,120}?),\s+keep(?:ing)?\b/i)?.[1]
-    || allowed.match(/\b(?:titled|called|named)\s+([^,.]{2,120}?)(?=\s+by\s+(?:adding|inserting)\b|\s+(?:and|keep|add|on|before)\b|[.]|$)/i)?.[1]
-    || "").replace(/^(?:the|that|saved|my|existing)\s+/i, "").replace(/[.]+$/g, "").trim();
+function plainLetterText(text: string) {
+  return String(text || "").replace(/[‘’]/g, "'").replace(/[“”]/g, "\"");
+}
+
+function letterSentence(allowed: string) {
   const labeled = (allowed.match(/\b(?:add\s+this\s+sentence(?:\s+before\s+the\s+signature)?|before\s+the\s+signature)\s*:\s*(.+)$/i)?.[1] || "")
-    .split(/\s+(?:Do not|Don't|Nothing|Keep|Leave|Show)\b/i)[0]
+    .split(/\s+(?:Do not|Don't|Nothing|Keep|Leave|Show|The email)\b/i)[0]
     .trim();
   const quoted = [
     /\b(?:add(?:ing)?|insert(?:ing)?)\b[^"“”]{0,80}["“]([^"“”]{2,400})["”]/i,
     /\b(?:add(?:ing)?|insert(?:ing)?)\b[^']{0,80}'([^']{2,400})'/i,
   ].map((pattern) => allowed.match(pattern)?.[1]?.trim() || "").find((item) => item.length >= 2) || "";
-  const sentence = labeled.length >= 2 ? labeled : quoted;
-  if ((!title && !id) || sentence.length < 2) return null;
-  return { title: title.slice(0, 120), id, sentence: sentence.slice(0, 500), makeCopy };
+  const bare = (allowed.match(/\b(?:add(?:ing)?|insert(?:ing)?)\s+(.+?)\s+(?:before|ahead of)\s+(?:its|the|a)\s+signature\b/i)?.[1] || "")
+    .replace(/^["']+|["']+$/g, "")
+    .trim();
+  const sentence = labeled.length >= 2 ? labeled : quoted || bare;
+  return sentence.slice(0, 500);
+}
+
+function letterBodyReplacement(allowed: string) {
+  const marked = allowed.match(/\b(?:exact(?:ly)?|new|replacement)\s+body\s*:\s*(.+)$/i)?.[1]
+    || allowed.match(/\breplac\w*\s+(?:the\s+|its\s+)?body\b[^:]{0,80}:\s*(.+)$/i)?.[1]
+    || allowed.match(/\b(?:set|replac\w*)\s+(?:the\s+|its\s+)?body\s+(?:of\s+.{0,60}?\s+)?(?:to|with)\s+(?:exactly\s*:?\s*)?(.+)$/i)?.[1]
+    || "";
+  return marked.split(/\s+(?:Do not|Don't|Keep|Leave|Show|The email|Nothing)\b/i)[0].replace(/^["']+|["']+$/g, "").trim().slice(0, 4000);
+}
+
+/** A change to one saved e-letter. A new letter, or an explicit copy, is not an in-place edit. */
+export function letterRevisionRequest(text: string): LetterRevision | null {
+  const allowed = textOutsideNegation(plainLetterText(text));
+  if (!/\be-?letters?\b/i.test(allowed) || /\b(?:newsletters?|greeting\s+cards?|drips?|campaigns?)\b/i.test(allowed)) return null;
+  if (/\b(?:write|create|compose|prepare)\b/i.test(allowed) && /\b(?:new|another)\b/i.test(allowed)) return null;
+  const verbSource = allowed.replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
+  if (!/\b(?:revis\w*|rewrit\w*|updat\w*|edit\w*|insert\w*|add(?:ing)?|chang\w*|replac\w*|set)\b/i.test(verbSource)) return null;
+  const makeCopy = /\b(?:save|make|create)\s+(?:a\s+)?(?:new\s+)?copy\b/i.test(allowed) || /\banother\s+copy\b/i.test(allowed);
+  const id = Number(allowed.match(/\b(?:e-?letters?|letters?|copies)\s+(?:#|number\s+|no\.?\s+)(\d+)\b/i)?.[1] || 0) || null;
+  const title = (allowed.match(/\be-?letters?,\s+([^,]{2,120}?),\s+keep(?:ing)?\b/i)?.[1]
+    || allowed.match(/\b(?:titled|called|named)\s+([^:.\n]{2,120}?)(?=\s+by\s+(?:adding|inserting)\b|\s+(?:and|keep|add|on|before)\b|[:.]|$)/i)?.[1]
+    || "").replace(/^(?:the|that|saved|my|existing)\s+/i, "").replace(/[.:]+$/g, "").trim();
+  const replacement = letterBodyReplacement(allowed);
+  const sentence = replacement || letterSentence(allowed);
+  if (!title && !id) return null;
+  if (!sentence && !/\b(?:saved|existing|titled|called|named)\b/i.test(allowed) && !id) return null;
+  return { title: title.slice(0, 120), id, sentence: sentence.slice(0, 4000), makeCopy, replaceBody: Boolean(replacement) };
 }
 
 /** Revise intent that must not fall through to a new-letter insert. A copy or a brand-new letter is not this. */
@@ -1432,8 +1455,8 @@ export async function resolveLetterRevision(ports: WrittenPorts, text: string, l
     target = null;
     refusal = `E-letter #${letterEdit.id} is titled “${byId?.title}”, not “${letterEdit.title}”. Nothing was changed or created.`;
   } else if (!target && titled.length === 1) target = titled[0];
-  else if (!target && titled.length > 1) refusal = `There are ${titled.length} saved e-letters titled “${letterEdit.title}”: ${titled.map((row) => `#${row.id}`).join(", ")}. Tell me which one. Nothing was changed or created.`;
-  else if (!target) refusal = `No saved e-letter${letterEdit.title ? ` is titled “${letterEdit.title}”` : ` #${letterEdit.id}`} was found. Nothing was created.`;
+  else if (!target && titled.length > 1) refusal = `There are ${titled.length} saved e-letters titled “${letterEdit.title}”: ${titled.map((row) => `#${row.id}`).join(", ")}. Tell me which one. Nothing was changed or created. The email draft was not changed.`;
+  else if (!target) refusal = `No saved e-letter${letterEdit.title ? ` is titled “${letterEdit.title}”` : ` #${letterEdit.id}`} was found. Nothing was created. The email draft was not changed.`;
   const namedDesign = ELETTER_DESIGNS.find((item) => text.toLowerCase().includes(item.name.toLowerCase()));
   if (!refusal && target && namedDesign && target.design !== namedDesign.id) {
     refusal = `“${target.title}” is on ${eletterDesignName(target.design as EletterDesign)}, not ${namedDesign.name}. Nothing was changed or created.`;
@@ -1444,8 +1467,13 @@ export async function resolveLetterRevision(ports: WrittenPorts, text: string, l
     refusal = `“${target.title}” is addressed to ${target.recipient || "nobody"}, not ${kept}. Nothing was changed or created.`;
     target = null;
   }
-  if (!target || refusal) return { text: refusal || "That e-letter was not found. Nothing was created." };
-  const body = insertBeforeSignature(target.body, letterEdit.sentence);
+  if (!target || refusal) return { text: refusal || "That e-letter was not found. Nothing was created. The email draft was not changed." };
+  if (!String(letterEdit.sentence || "").trim()) {
+    return { text: `Saved e-letter #${target.id}, “${target.title}”, is the only match. No exact wording was given, so nothing was written. Nothing was changed or created. The email draft was not changed.` };
+  }
+  const body = letterEdit.replaceBody
+    ? String(letterEdit.sentence).trim().slice(0, 4000)
+    : insertBeforeSignature(target.body, letterEdit.sentence);
   const letter = { id: target.id, recipient: target.recipient, title: target.title, body, design: target.design };
   const stored = letterEdit.makeCopy
     ? await ports.saveLetter?.(letter)
@@ -1826,6 +1854,9 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: await ports.searchWeb(query) };
   }
   if (name === "draft_email") {
+    const letterEdit = letterRevisionRequest(userText);
+    if (letterEdit && !letterEdit.makeCopy) return resolveLetterRevision(ports, userText, letterEdit);
+    if (asksToReviseSavedLetter(userText)) return { text: "That edit is for a saved e-letter, not an email draft. The email draft was not changed. Nothing was sent." };
     const subject = String(args.subject || "").trim().slice(0, 140);
     const body = String(args.body || "").trim().slice(0, 4000);
     if (!subject || !body) return { text: "An email draft needs a subject and a body. Nothing was saved or sent." };
@@ -2324,7 +2355,7 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
-  const editingReply = revisesOpenReply(input.text) && draftOnlyTurn(input.text);
+  const editingReply = revisesOpenReply(input.text) && draftOnlyTurn(input.text) && !asksToReviseSavedLetter(input.text) && !letterRevisionRequest(input.text);
   if (editingReply) await input.ports.withdrawSendApprovals?.();
   const transport = modelTransportOpen();
   const empty = (reply: string, calledModel: boolean): WrittenResult => ({
@@ -2532,7 +2563,7 @@ export async function runWrittenDesk(input: {
       await ensureAuthorizedSearch();
       const modelText = String(message.content || "");
       const libraryPreview = previews.some((item) => /newsletter|eletter|card|campaign/i.test(String(item.kind || "")));
-      if (editingReply && !libraryPreview) {
+      if (editingReply && !libraryPreview && !asksToReviseSavedLetter(input.text) && !letterRevisionRequest(input.text)) {
         const revised = await applyReplyRevision(input.ports, modelText);
         return {
           ok: true,

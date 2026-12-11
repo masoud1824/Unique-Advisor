@@ -8,6 +8,13 @@ export const ISOLATED_TEST_BANNER =
 export const ISOLATED_EXTERNAL_BLOCK =
   "This is an isolated test copy. External email, signature, calendar, campaign, and storage writes are off. Nothing was sent, booked, signed, or changed at a provider.";
 
+/** A history load belongs on screen only while that same chat is still the one open. */
+export function chatHistoryStillCurrent(input: { epoch: number; generation: number; token: number; request: number; wanted: number; active: number; loaded?: number }) {
+  if (input.token !== input.request || input.epoch !== input.generation) return false;
+  if (input.active !== input.wanted) return false;
+  if (input.wanted > 0 && Number(input.loaded || 0) !== input.wanted) return false;
+  return true;
+}
 /** The staging lock is not a chat answer. A new chat must not open on it. */
 export function visibleChatLine(text: string) {
   const tidy = String(text || "").trim();

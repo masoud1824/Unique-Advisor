@@ -1612,12 +1612,18 @@ export const listAssistantMessages = createServerFn({ method: "POST" }).validato
   if (!gate.ok) return gate;
   let chatId = Number(data.chatId);
   const sql = await getSql();
-  if (!(chatId > 0 ? (await sql<{ id: number }>`select id from assistant_chats where id = ${chatId} and advisor_id = ${gate.row.id}`)[0] : null)) chatId = await latestChat(gate.row.id);
-  await sql`
-    delete from assistant_chats
-    where advisor_id = ${gate.row.id} and title = 'New chat' and id <> ${chatId}
-      and not exists (select 1 from assistant_messages where assistant_messages.chat_id = assistant_chats.id and assistant_messages.advisor_id = ${gate.row.id})
-  `;
+  const requested = chatId;
+  const owned = requested > 0 ? (await sql<{ id: number }>`select id from assistant_chats where id = ${requested} and advisor_id = ${gate.row.id}`)[0] : null;
+  if (owned) chatId = requested;
+  else if (requested > 0) chatId = 0;
+  else chatId = await latestChat(gate.row.id);
+  if (chatId > 0) {
+    await sql`
+      delete from assistant_chats
+      where advisor_id = ${gate.row.id} and title = 'New chat' and id <> ${chatId}
+        and not exists (select 1 from assistant_messages where assistant_messages.chat_id = assistant_chats.id and assistant_messages.advisor_id = ${gate.row.id})
+    `;
+  }
   const chats = await sql<{ id: number; title: string; at: string }>`
     select c.id, c.title,
       coalesce((select max(m.created_at) from assistant_messages m where m.chat_id = c.id and m.advisor_id = c.advisor_id), c.created_at) as at

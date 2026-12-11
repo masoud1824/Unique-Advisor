@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
-import { adjustPieceText, advisorPrompt, assistantQuestions, bareDraftChoice, isCalendarAsk, isFileAsk, isZoomAsk, pieceChange, questionAnswer, taskKind } from "../advisor-intent.ts";
+import { adjustPieceText, advisorPrompt, assistantQuestions, bareDraftChoice, isCalendarAsk, isFileAsk, isZoomAsk, pieceChange, questionAnswer, revisesOpenReply, taskKind } from "../advisor-intent.ts";
 import { refersToAppointment } from "../calendar-span.ts";
 import { keepsOpenPreview } from "../delivery-audience.ts";
 import { orchestrationControl } from "../orchestration.ts";
@@ -2156,6 +2156,112 @@ describe("acceptance routing", () => {
     assert.match(created.text, /profile was not changed/i);
     assert.doesNotMatch(created.text, /matches the profile/);
     assert.equal(sameName.name, "Masoud Zangeneh");
+  });
+
+  it("resolves a saved e-letter before an open email draft can capture the edit", async () => {
+    const curly = "Revise the saved e-letter titled Pilot Acceptance Letter C by adding ‘Please reply whenever convenient.’ before its signature. Keep Casey and Azure Ribbon unchanged. If more than one letter has that title, list their IDs and change nothing. Do not send.";
+    const bare = "Revise the saved e-letter titled Pilot Acceptance Letter C by adding Please reply whenever convenient before its signature. Keep Casey and Azure Ribbon unchanged. If more than one letter has that title, list their IDs and change nothing. Do not send.";
+    const warmer = "Please update the saved e-letter named Pilot Acceptance Letter C: make its invitation warmer. If that title identifies multiple saved letters, show their IDs and stop without editing or creating anything. Do not touch email drafts or send anything.";
+    const replace = "Replace the body of saved e-letter #8 with exactly: The invitation is now a short note. Keep Casey and Azure Ribbon. Do not send or touch the email draft.";
+    for (const text of [curly, bare, warmer]) {
+      assert.equal(letterRevisionRequest(text)?.title, "Pilot Acceptance Letter C");
+      assert.equal(letterRevisionRequest(text)?.id, null);
+      assert.equal(letterRevisionRequest(text)?.makeCopy, false);
+      assert.equal(revisesOpenReply(text), false);
+    }
+    assert.equal(letterRevisionRequest(curly)?.sentence, "Please reply whenever convenient.");
+    assert.equal(letterRevisionRequest(bare)?.sentence, "Please reply whenever convenient");
+    assert.equal(letterRevisionRequest(warmer)?.sentence, "");
+    assert.equal(letterRevisionRequest(replace)?.id, 8);
+    assert.equal(letterRevisionRequest(replace)?.replaceBody, true);
+    assert.match(letterRevisionRequest(replace)?.sentence || "", /short note/);
+    assert.equal(revisesOpenReply(replace), false);
+    assert.equal(revisesOpenReply("Revise that reply to ask whether Tuesday works. Show the full revised draft only. Do not send it."), true);
+    const rows = [
+      { id: 12, title: "Pilot Acceptance — Editor Letter 1210", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe editor letter stays.\n\nMasoud Zangeneh" },
+      { id: 8, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+      { id: 9, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+      { id: 10, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: LETTER_C_BODY },
+    ];
+    const email = { id: 17, to: "masoudz@outlook.com", subject: "UA Pilot Cancellation Test 1210-B", body: "This revised fictional test needs no action." };
+    let inserts = 0;
+    let updates: number[] = [];
+    let revised = 0;
+    const letterPorts = () => ({
+      ...ports(),
+      async brand() {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: "Fixture Advisor", title: "", phone: "", email: "", company: "", website: "" };
+      },
+      async getReplyDraft() { return { ...email }; },
+      async reviseReplyDraft(next: { id?: number; body: string }) {
+        revised += 1;
+        email.body = next.body;
+        return { ...email, id: Number(next.id || email.id) };
+      },
+      async listSavedLetters() { return rows.map((row) => ({ ...row })); },
+      async updateLetter(letter: { id?: number; body: string }) {
+        updates.push(Number(letter.id || 0));
+        const row = rows.find((item) => item.id === letter.id);
+        if (!row) return { id: 0, letterId: 0, kind: "eletter-preview" as const, summary: "", preview: "", previewHtml: "" };
+        row.body = letter.body;
+        return { id: row.id, letterId: row.id, kind: "eletter-preview" as const, summary: `Updated e-letter #${row.id}`, preview: letter.body, previewHtml: "" };
+      },
+      async saveLetter() {
+        inserts += 1;
+        return { id: 99, letterId: 99, kind: "eletter-preview" as const, summary: "Saved e-letter #99", preview: "", previewHtml: "" };
+      },
+    });
+    const history = [
+      { role: "user" as const, content: "Revise only the body of draft #17 to exactly: This revised fictional test needs no action." },
+      { role: "assistant" as const, content: "Updated draft #17.\nTo: masoudz@outlook.com\nSubject: UA Pilot Cancellation Test 1210-B\n\nThis revised fictional test needs no action." },
+      { role: "assistant" as const, content: "Meeting record:\nMeeting #8 is done.\nZoom 81649146737 was created." },
+    ];
+    for (const [text, prior] of [[bare, history], [curly, []], [warmer, history]] as const) {
+      const result = await dispatchTypedAdvisor({
+        text,
+        history: [...prior],
+        ports: letterPorts(),
+        fetchImpl: async () => { throw new Error("the model must not revise the email draft"); },
+      });
+      assert.equal(result.calledModel, false);
+      assert.match(result.reply, /#8/);
+      assert.match(result.reply, /#9/);
+      assert.match(result.reply, /#10/);
+      assert.match(result.reply, /Nothing was changed or created/);
+      assert.match(result.reply, /email draft was not changed/i);
+      assert.doesNotMatch(result.reply, /Revised reply draft|Updated draft #17|short note/);
+    }
+    assert.equal(inserts, 0);
+    assert.deepEqual(updates, []);
+    assert.equal(revised, 0);
+    assert.equal(email.body, "This revised fictional test needs no action.");
+    assert.equal(rows.filter((row) => row.title === "Pilot Acceptance Letter C").every((row) => row.body === LETTER_C_BODY), true);
+    const stolen = await executeWrittenTool(letterPorts(), "draft_email", {
+      subject: "UA Pilot Cancellation Test 1210-B",
+      body: "Commentary about the e-letter that must not land in the email.",
+    }, bare);
+    assert.equal(revised, 0);
+    assert.equal(email.body, "This revised fictional test needs no action.");
+    assert.match(stolen.text, /#8/);
+    assert.match(stolen.text, /#10/);
+    assert.doesNotMatch(stolen.text, /Commentary about the e-letter|Revised reply draft/);
+    const fresh = await dispatchTypedAdvisor({
+      text: replace,
+      history: [],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not replace the email draft"); },
+    });
+    assert.equal(fresh.calledModel, false);
+    assert.equal(inserts, 0);
+    assert.deepEqual(updates, [8]);
+    assert.equal(revised, 0);
+    assert.equal(email.body, "This revised fictional test needs no action.");
+    assert.equal(rows.find((row) => row.id === 8)?.body, "The invitation is now a short note.");
+    assert.equal(rows.find((row) => row.id === 9)?.body, LETTER_C_BODY);
+    assert.equal(rows.find((row) => row.id === 10)?.body, LETTER_C_BODY);
+    assert.match(fresh.reply, /Updated e-letter #8/);
+    assert.match(fresh.reply, /No new letter was saved/);
+    assert.doesNotMatch(fresh.reply, /Revised reply draft|Updated draft #17/);
   });
 
   it("reads a named email draft instead of a saved meeting, even when the history is that meeting", async () => {
