@@ -340,9 +340,12 @@ export function dropboxFetchEndsTurn(text: string) {
 /** True only when the opened file returned readable text. An error stays an error. */
 export function openedFileReady(reply: string) {
   const body = String(reply || "");
-  if (!/Download:\s*200\b/.test(body)) return false;
-  if (/no readable text|did not return this file|too large to read|was not opened or downloaded/i.test(body)) return false;
-  return Boolean(body.split("[[ua-details]]")[0]?.trim());
+  const extracted = (body.split("[[ua-details]]")[0] || "").trim();
+  if (!extracted) return false;
+  if (/no readable text|did not return this file|too large to read|was not opened or downloaded|no folder or file path was given|nothing was saved/i.test(extracted)) return false;
+  if (/Download:\s*200\b/.test(body)) return true;
+  if (/\b(?:Download|Metadata|Lookup):\s/i.test(body)) return false;
+  return true;
 }
 
 export function explicitDropboxPath(request: string) {
