@@ -16,6 +16,7 @@ import {
   microsoftAppStatus,
   saveMicrosoftAppCredentials,
 } from "@/lib/microsoft-mail";
+import { cardDeliveryParts } from "@/lib/card-mail";
 import { getSql, dbSource } from "@/lib/db";
 import { PREVIEW_WRITE_BLOCK, previewWritesBlocked } from "@/lib/preview-readonly";
 import { externalSideEffectsBlocked, connectionSetupBlocked, ISOLATED_EXTERNAL_BLOCK } from "@/lib/isolated-test-desk";
@@ -1321,6 +1322,7 @@ export const archiveMessages = createServerFn({ method: "POST" }).validator((inp
 	let account = null;
 	let image = null;
 	let imageUrl = "";
+	let photoData = "";
 	let logo = null;
 	let letterHtml = html;
 	let sentEletter = false;
@@ -1332,6 +1334,7 @@ export const archiveMessages = createServerFn({ method: "POST" }).validator((inp
 	if (kind === "card") {
 		image = await cardImage(data.image ?? "");
 		imageUrl = cardPublicUrl(data.image ?? "");
+		photoData = await cardPhotoData(gate.row.id);
 	}
 	if ((html || newsletter) && data.logo) {
 		logo = logoBytes(data.logo);
@@ -1379,7 +1382,7 @@ export const archiveMessages = createServerFn({ method: "POST" }).validator((inp
 		const text = signature ? `${note}\n\n${signature}` : kind === "letter" ? letterPlain : note;
 		if (account && kind === "card") {
 			try {
-				await sendFromAdvisor(account, contact.email, title, note, image, imageUrl, signature);
+				await sendFromAdvisor(account, contact.email, title, note, image, imageUrl, signature, false, photoData);
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : "Mail server refused the message.";
 				return { ok: false, error: `Could not send from ${account.fromEmail}. ${detail}`.slice(0, 280) };
@@ -1872,6 +1875,25 @@ async function cardImage(image) {
 		return null;
 	}
 }
+async function cardPhotoData(advisorId) {
+	try {
+		const rows = await (await getSql())`
+      select coalesce(public_photo, '') as photo, coalesce(public_social, '') as social
+      from advisors where id = ${advisorId} limit 1
+    `;
+		const photo = String(rows[0]?.photo || "");
+		if (!photo.startsWith("data:image/")) return "";
+		try {
+			const parsed = JSON.parse(String(rows[0]?.social || "{}"));
+			if (parsed.photoOnCard === false) return "";
+		} catch {
+			/* a missing flag still shows the photo, matching the card preview */
+		}
+		return photo;
+	} catch {
+		return "";
+	}
+}
 async function siteOrigin() {
 	try {
 		const request = getRequest();
@@ -1937,7 +1959,7 @@ function personalizeHtml(html, fullName) {
 function messageHtml(text, imageUrl, signature = "") {
 	return cardHtml(text, imageUrl, signature);
 }
-async function deliver(account, to, subject, text, image, html, logo = null) {
+async function deliver(account, to, subject, text, image, html, logo = null, more = []) {
 	const port = account.port === 465 ? 465 : 587;
 	const nodemailer = (await import("nodemailer")).default;
 	const transport = nodemailer.createTransport({
@@ -1959,25 +1981,36 @@ async function deliver(account, to, subject, text, image, html, logo = null) {
 		attachments: [
 			...(image ? [{ filename: "e-card.jpg", content: image, contentType: "image/jpeg", cid: "card" }] : []),
 			...(logo ? [{ filename: "logo.jpg", content: logo, contentType: "image/jpeg", cid: "logo" }] : []),
+			...(Array.isArray(more) ? more : []).map((item) => ({
+				filename: item.name || "image",
+				content: item.bytes,
+				contentType: item.contentType || "application/octet-stream",
+				cid: item.contentId,
+			})),
 		],
 	});
 }
-async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "", signature = "", requested = false) {
+async function sendFromAdvisor(account, to, subject, text, image, imageUrl = "", signature = "", requested = false, photoData = "") {
 	const refusal = pilotMailRefusal(to);
 	if (refusal) throw new Error(refusal);
 	if (!requested && previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
-	const linked = imageUrl.length > 0;
-	const html = messageHtml(text, linked ? imageUrl : image ? "cid:card" : "", signature);
-	const attachment = linked ? null : image;
+	const parts = cardDeliveryParts({
+		text,
+		signature,
+		cardBytes: image,
+		cardUrl: imageUrl,
+		photoDataUrl: photoData,
+		photoOn: Boolean(photoData),
+	});
 	const plain = signature ? `${text}\n\n${signature}` : text;
 	if (account.kind === "microsoft") {
 		const { accessTokenForAdvisor, graphSendMail } = await import("@/lib/microsoft-mail");
 		const token = await accessTokenForAdvisor(account.advisorId);
-		await graphSendMail({ accessToken: token, to, subject, html, image: attachment, requested });
+		await graphSendMail({ accessToken: token, to, subject, html: parts.html, inline: parts.inline, requested });
 		return;
 	}
 	try {
-		await deliver(account, to, subject, plain, attachment, html);
+		await deliver(account, to, subject, plain, null, parts.html, null, parts.inline);
 	} catch (error) {
 		throw new Error(mailFailure(error, account.host));
 	}
@@ -1995,13 +2028,14 @@ export async function sendRequestedCardMail(input: {
 		if (!ready.ok) return { ok: false as const, error: String(ready.error || "No mailbox is connected.") };
 		const image = await cardImage(input.image || "");
 		const imageUrl = cardPublicUrl(input.image || "");
+		const photoData = await cardPhotoData(input.advisorId);
 		const signature = signatureWithWebsite(await savedCardContact(input.advisorId), "");
 		const sql = await getSql();
 		const sent: string[] = [];
 		for (const contact of input.contacts) {
 			const note = personalize(String(input.message || ""), contact.full_name || "").replaceAll("{{name}}", contact.full_name || "");
 			try {
-				await sendFromAdvisor(ready.account, contact.email, input.title, note, image, imageUrl, signature, true);
+				await sendFromAdvisor(ready.account, contact.email, input.title, note, image, imageUrl, signature, true, photoData);
 			} catch (error) {
 				const detail = error instanceof Error ? error.message : "Mail server refused the message.";
 				return { ok: false as const, error: `Could not send from ${ready.account.fromEmail}. ${detail}`.slice(0, 280), sent };

@@ -45,6 +45,9 @@ import {
   writtenNewsletterRequest,
   withRequestedSignature,
   writtenDeskBypass,
+  newsletterSectionLetter,
+  savedLetterChoice,
+  cleanArtifactTitle,
   mergeRevisedDraft,
   sendApprovalCard,
   shownRevisedDraft,
@@ -3426,6 +3429,194 @@ describe("acceptance routing", () => {
     assert.match(same.actions[0]?.previewHtml || "", /Fixture Advisor/);
     assert.doesNotMatch(same.actions[0]?.previewHtml || "", /Masoud Zangeneh/);
     assert.equal(profile.name, "Masoud Zangeneh");
+  });
+
+  it("reads the listed letter by number or place without calling the model", async () => {
+    const listed = "There are 3 saved e-letters titled “Pilot Acceptance Letter C”: #8 — Avery Sample, #9 — Casey Sample, #10 — Riley Sample. Which one should I read? Nothing was changed or created.";
+    const letters = [
+      { id: 8, title: "Pilot Acceptance Letter C", recipient: "Avery Sample", design: "azure", body: "Dear Avery Sample,\n\nThe first copy." },
+      { id: 9, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe middle copy stays exact." },
+      { id: 10, title: "Pilot Acceptance Letter C", recipient: "Riley Sample", design: "azure", body: "Dear Riley Sample,\n\nThe third copy." },
+    ];
+    assert.equal(savedLetterChoice("The middle one, number 9. Show it exactly as saved, including recipient and design. Read only; do not change, create or send anything.", listed), 9);
+    assert.equal(savedLetterChoice("Choose number 9 from those three, and display its saved wording, recipient and stationery. Inspect only; leave all drafts and approvals unchanged and send nothing.", listed), 9);
+    assert.equal(savedLetterChoice("Show the first one. Do not change it.", listed), 8);
+    assert.equal(savedLetterChoice("Send number 9.", listed), null);
+    let called = 0;
+    const follow = "The middle one, number 9. Show it exactly as saved, including recipient and design. Read only; do not change, create or send anything.";
+    const result = await dispatchTypedAdvisor({
+      text: follow,
+      history: [
+        { role: "user", content: "Which saved e-letters use that title?" },
+        { role: "assistant", content: listed },
+      ],
+      ports: {
+        ...ports(),
+        async readSavedLetter(id: number) {
+          return letters.find((item) => item.id === id) || null;
+        },
+        async listSavedLetters() {
+          return letters;
+        },
+      },
+      fetchImpl: async () => {
+        called += 1;
+        throw new Error("a numbered choice must not call the model");
+      },
+    });
+    assert.equal(called, 0);
+    assert.equal(result.calledModel, false);
+    assert.match(result.reply, /Saved e-letter #9/);
+    assert.match(result.reply, /Casey Sample/);
+    assert.match(result.reply, /The middle copy stays exact/);
+    assert.doesNotMatch(result.reply, /The first copy|The third copy/);
+    const paraphrase = await dispatchTypedAdvisor({
+      text: "Choose number 9 from those three, and display its saved wording, recipient and stationery. Inspect only; leave all drafts and approvals unchanged and send nothing.",
+      history: [{ role: "assistant", content: listed }],
+      ports: {
+        ...ports(),
+        async readSavedLetter(id: number) {
+          return letters.find((item) => item.id === id) || null;
+        },
+      },
+      fetchImpl: async () => {
+        called += 1;
+        throw new Error("a numbered choice must not call the model");
+      },
+    });
+    assert.equal(called, 0);
+    assert.match(paraphrase.reply, /#9/);
+    assert.match(paraphrase.reply, /Azure Ribbon|azure/i);
+  });
+
+  it("copies one newsletter section into a new e-letter and leaves the newsletter", async () => {
+    const section = "The third section keeps the acceptance wording.\n\nWarm regards,\nMasoud Zangeneh";
+    const newsletter = {
+      title: "Pilot Acceptance Newsletter",
+      design: "pine",
+      letterId: 6,
+      sections: [
+        { title: "One", body: "Section one stays." },
+        { title: "Two", body: "Section two stays." },
+        { title: "Three", body: section },
+      ],
+    };
+    let savedNewsletter = newsletter;
+    let created: { title?: string; body?: string; design?: string; recipient?: string; id?: number } | null = null;
+    const ask = "Use only section 3 of saved newsletter 6 to write a new warm professional e-letter for Casey Sample. Exact title Pilot Acceptance Letter 1211-D. Make it warm, Azure Ribbon, sign Masoud Zangeneh. Do not change the newsletter, send, or book.";
+    const other = "Turn the third section of newsletter #6 into a separate e-letter to Casey Sample on Azure Ribbon titled Pilot Acceptance Letter 1211-D. Sign it Masoud Zangeneh. Leave newsletter 6 unchanged and send nothing.";
+    assert.equal(newsletterSectionLetter(ask)?.newsletterId, 6);
+    assert.equal(newsletterSectionLetter(ask)?.section, 3);
+    assert.equal(newsletterSectionLetter(ask)?.title, "Pilot Acceptance Letter 1211-D");
+    assert.equal(cleanArtifactTitle("Pilot Acceptance Letter 1211-D. Make it warm"), "Pilot Acceptance Letter 1211-D");
+    assert.equal(newsletterSectionLetter(other)?.recipient, "Casey Sample");
+    const desk = () => ({
+      ...ports(savedNewsletter),
+      async readSavedNewsletter(id: number) {
+        return id === 6 ? savedNewsletter : null;
+      },
+      async saveDraft(next: WrittenDraft) {
+        savedNewsletter = { ...savedNewsletter, ...next, letterId: next.letterId || 6 };
+        return { id: 1, letterId: 6, kind: "newsletter-preview" as const, summary: "saved", preview: "", previewHtml: "" };
+      },
+      async saveLetter(letter: { title: string; body: string; design: string; recipient: string }) {
+        created = { ...letter, id: 11 };
+        return { id: 11, letterId: 11, kind: "eletter-preview" as const, summary: "Saved e-letter #11", preview: letter.body, previewHtml: "" };
+      },
+      async brand() {
+        return { photo: "", photoOnCard: false, photoOnNewsletter: false, photoOnLetter: false, name: "Masoud Zangeneh", title: "", phone: "", email: "", company: "", website: "" };
+      },
+    });
+    let called = 0;
+    const result = await dispatchTypedAdvisor({
+      text: ask,
+      history: [],
+      ports: desk(),
+      fetchImpl: async () => {
+        called += 1;
+        throw new Error("a sourced letter must not invent a body");
+      },
+    });
+    assert.equal(called, 0);
+    assert.equal(result.calledModel, false);
+    assert.equal(created?.title, "Pilot Acceptance Letter 1211-D");
+    assert.match(String(created?.body || ""), /The third section keeps the acceptance wording/);
+    assert.match(String(created?.body || ""), /Masoud Zangeneh/);
+    assert.doesNotMatch(String(created?.body || ""), /No extra wording was supplied/);
+    assert.doesNotMatch(String(created?.title || ""), /Make it warm/);
+    assert.equal(created?.design, "azure");
+    assert.equal(created?.recipient, "Casey Sample");
+    assert.equal(savedNewsletter.sections[2].body, section);
+    assert.equal(savedNewsletter.letterId, 6);
+    created = null;
+    const turned = await dispatchTypedAdvisor({
+      text: other,
+      history: [],
+      ports: desk(),
+      fetchImpl: async () => {
+        called += 1;
+        throw new Error("a sourced letter must not invent a body");
+      },
+    });
+    assert.equal(called, 0);
+    assert.match(turned.reply, /#11/);
+    assert.match(String(created?.body || ""), /acceptance wording/);
+    assert.equal(savedNewsletter.sections[0].body, "Section one stays.");
+  });
+
+  it("keeps the stored signature and the other sections when only the invitation changes", async () => {
+    const closing = "Warm regards,\nMasoud Zangeneh";
+    const draft: WrittenDraft = {
+      title: "Pilot Acceptance Newsletter 1211-E",
+      design: "pine",
+      letterId: 12,
+      sections: [
+        { title: "Opening", body: "The opening stays word for word." },
+        { title: "Middle", body: "The middle stays word for word." },
+        { title: "Next", body: `Please accept this in-person invitation next week.\n\n${closing}` },
+      ],
+    };
+    const only = "Change only the in-person invitation to a phone conversation. Keep the other wording, title, headings, and signature exactly. Same newsletter 12. Do not book or send.";
+    const open = ports(draft);
+    const saved = await executeWrittenTool(open, "revise_newsletter_section", {
+      section: 3,
+      body: "Please accept this phone conversation next week.",
+    }, only);
+    assert.match(saved.text, /Updated only section 3/);
+    assert.equal(open.savedDraft?.letterId, 12);
+    assert.equal(open.savedDraft?.title, "Pilot Acceptance Newsletter 1211-E");
+    assert.equal(open.savedDraft?.sections[0].body, draft.sections[0].body);
+    assert.equal(open.savedDraft?.sections[1].body, draft.sections[1].body);
+    assert.equal(open.savedDraft?.sections[2].title, "Next");
+    assert.match(open.savedDraft?.sections[2].body || "", /phone conversation/);
+    assert.match(open.savedDraft?.sections[2].body || "", /Warm regards/);
+    assert.match(open.savedDraft?.sections[2].body || "", /Masoud Zangeneh/);
+    assert.match(open.savedDraft?.sections[2].body || "", /next week/);
+    const dropped = ports(draft);
+    const kept = await executeWrittenTool(dropped, "revise_newsletter", {
+      title: "A different title",
+      sections: [
+        { title: "Changed", body: "Rewritten opening." },
+        { title: "Changed", body: "Rewritten middle." },
+        { title: "Changed", body: "Please call me this week." },
+      ],
+    }, "Please replace only the in-person invitation with a phone conversation, and leave the title, headings, signature, and every other sentence as they are. Do not send or book.");
+    assert.equal(dropped.savedDraft?.letterId, 12);
+    assert.equal(dropped.savedDraft?.title, draft.title);
+    assert.equal(dropped.savedDraft?.sections[0].title, "Opening");
+    assert.equal(dropped.savedDraft?.sections[0].body, draft.sections[0].body);
+    assert.equal(dropped.savedDraft?.sections[1].body, draft.sections[1].body);
+    assert.match(dropped.savedDraft?.sections[2].body || "", /phone conversation/);
+    assert.match(dropped.savedDraft?.sections[2].body || "", /Warm regards,\nMasoud Zangeneh/);
+    assert.match(kept.text, /Nothing was sent/);
+    const modelDropped = "Leave the signature exactly. Change the closing invitation to a phone conversation. Do not book or send.";
+    const restored = ports(draft);
+    await executeWrittenTool(restored, "revise_newsletter_section", {
+      section: 3,
+      body: "A phone conversation would be easier next week.",
+    }, modelDropped);
+    assert.match(restored.savedDraft?.sections[2].body || "", /phone conversation would be easier/);
+    assert.match(restored.savedDraft?.sections[2].body || "", /Warm regards,\nMasoud Zangeneh/);
   });
 });
 

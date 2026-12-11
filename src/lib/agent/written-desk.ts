@@ -970,16 +970,141 @@ export function letterCompose(text: string): { recipient: string; title: string;
   if (!/\be-?letters?\b/i.test(allowed) || !/\b(?:write|create|draft|prepare|new)\b/i.test(allowed)) return null;
   const design = ELETTER_DESIGNS.find((item) => allowed.toLowerCase().includes(item.name.toLowerCase()));
   if (!design) return null;
-  const title = (allowed.match(/\btitle\s+it\s+(.+?)(?=,|\s+and\s+sign\b|\s+and\s+save\b|$)/i)?.[1]
+  const title = cleanArtifactTitle((allowed.match(/\btitle\s+it\s+(.+?)(?=,|\s+and\s+sign\b|\s+and\s+save\b|$)/i)?.[1]
     || allowed.match(/\btitle\s*:\s*(.+?)(?=\s+and\s+|\s+sign\b|[.]|$)/i)?.[1]
     || allowed.match(/\btitled\s+(.+?)(?=\s+do not\b|\s+and\s+|$)/i)?.[1]
-    || "").replace(/[.]+$/g, "").trim();
+    || "").replace(/[.]+$/g, "").trim());
   const recipient = (allowed.match(/\b(?:to|for)\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/u)?.[1] || "").replace(/[.,;:]+$/g, "");
   if (title.length < 2 || !recipient) return null;
+  if (citesNewsletterSection(allowed)) return null;
   const invite = allowed.match(/\binviting\s+(.+?)(?=\.\s|\s+Put\b|\s+title\b|$)/i)?.[1]?.trim() || "";
   const signer = allowed.match(/\bsign(?:\s+it)?(?:\s+as)?\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+)?)/u)?.[1] || requestedSigner(allowed);
   const body = [invite ? `I am writing to invite you to ${invite}.` : "No extra wording was supplied beyond the title.", signer].filter(Boolean).join("\n\n");
   return { recipient, title: title.slice(0, 120), design: design.id, body };
+}
+
+/** A title stops before a following instruction such as “Make it warm”. */
+export function cleanArtifactTitle(raw: string) {
+  return String(raw || "")
+    .replace(/[.]\s*(?:make|keep|sign|put|use|do not|don't|leave)\b[\s\S]*$/i, "")
+    .replace(/\s+(?:make it|keep it|and sign|sign it)\b[\s\S]*$/i, "")
+    .replace(/^[“"']+|[”"']+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+}
+
+function citesNewsletterSection(text: string) {
+  return Boolean(newsletterLibraryId(text)) && /\b(?:section|part|article)\b/i.test(text);
+}
+
+function sectionOrdinal(text: string) {
+  const words: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6 };
+  const named = text.match(/\b(first|second|third|fourth|fifth|sixth)\s+(?:section|part|article)\b/i)
+    || text.match(/\b(?:section|part|article)\s+(first|second|third|fourth|fifth|sixth)\b/i);
+  if (named) return words[named[1].toLowerCase()] || null;
+  const numbered = text.match(/\b(?:section|part|article)\s*#?\s*(\d+)\b/i)
+    || text.match(/\b(\d+)(?:st|nd|rd|th)?\s+(?:section|part|article)\b/i);
+  const value = Number(numbered?.[1] || 0);
+  return value >= 1 && value <= 6 ? value : null;
+}
+
+function letterPerson(text: string) {
+  const skip = /^(?:new|warm|professional|existing|saved|another|short|brief|separate|friendly|the|a|an)$/i;
+  const clean = (value: string) => value.replace(/[.,;:]+$/g, "").trim();
+  const forName = clean(text.match(/\bfor\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/u)?.[1] || "");
+  if (forName && !skip.test(forName.split(/\s+/)[0] || "")) return forName;
+  const afterLetter = clean(text.match(/\be-?letters?\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/u)?.[1] || "");
+  if (afterLetter && !skip.test(afterLetter.split(/\s+/)[0] || "")) return afterLetter;
+  const toName = clean(text.match(/\bto\s+([A-Z][\p{L}'’-]+(?:\s+[A-Z][\p{L}'’-]+){0,2})/u)?.[1] || "");
+  if (toName && !skip.test(toName.split(/\s+/)[0] || "")) return toName;
+  return "";
+}
+
+/** A new e-letter whose wording comes from one saved newsletter section. Not an invented body. */
+export function newsletterSectionLetter(text: string): { newsletterId: number; section: number; recipient: string; title: string; design: EletterDesign } | null {
+  const allowed = textOutsideNegation(text);
+  if (!/\be-?letters?\b/i.test(allowed) || !citesNewsletterSection(allowed)) return null;
+  if (!/\b(?:new|create|write|draft|prepare|turn|convert|use)\b/i.test(allowed)) return null;
+  const newsletterId = newsletterLibraryId(allowed);
+  const section = sectionOrdinal(allowed);
+  const design = ELETTER_DESIGNS.find((item) => allowed.toLowerCase().includes(item.name.toLowerCase()));
+  const title = cleanArtifactTitle(allowed.match(/\b(?:exact\s+title|title\s+it|title\s*:|titled)\s+(.+?)(?=\s*,|\s+and\s+sign\b|\s+on\b|\s+sign\b|$)/i)?.[1] || "");
+  const recipient = letterPerson(allowed);
+  if (!newsletterId || !section || !design || title.length < 2 || !recipient) return null;
+  return { newsletterId, section, recipient, title, design: design.id };
+}
+
+const SIGN_OFF = /((?:warm regards|kind regards|best regards|warmly|sincerely|regards|with thanks),?[ \t]*\n[\s\S]*)$/i;
+
+export function storedSignOff(body: string) {
+  return String(body || "").match(SIGN_OFF)?.[1]?.trim() || "";
+}
+
+export function keepStoredSignOff(text: string) {
+  return /\b(?:keep|leave|preserve|retain)\b[^.]{0,200}\b(?:signatures?|sign-offs?|sign off|closing|regards)\b/i.test(text)
+    || /\b(?:signatures?|sign-off|closing)\b[^.]{0,80}\b(?:exactly|unchanged|same)\b/i.test(text);
+}
+
+export function keepStoredFrame(text: string) {
+  return /\b(?:keep|leave|preserve|retain)\b[^.]{0,200}\b(?:titles?|headings?|subjects?)\b/i.test(text)
+    || /\b(?:titles?|headings?)\b[^.]{0,60}\b(?:exactly|unchanged)\b/i.test(text);
+}
+
+/** “Change only the in-person invitation to a phone conversation.” Other wording stays. */
+export function onlyPhraseChange(text: string): { from: string; to: string } | null {
+  const tidy = String(text || "").replace(/\s+/g, " ").trim();
+  const match = tidy.match(/\b(?:change|replace|switch|turn)\s+only\s+(?:the\s+)?(.{3,80}?)\s+(?:to|into|with)\s+(.{3,80}?)(?=[,.]|\s+keep\b|\s+and\b|$)/i);
+  if (!match) return null;
+  const from = match[1].replace(/^(?:the\s+)/i, "").trim();
+  const to = match[2].replace(/^(?:a|an|the)\s+/i, "").trim();
+  if (from.length < 3 || to.length < 3) return null;
+  if (/^(?:title|heading|signature|section|it|this|that)$/i.test(from)) return null;
+  return { from, to };
+}
+
+export function applyOnlyPhrase(stored: string, userText: string) {
+  const change = onlyPhraseChange(userText);
+  if (!change) return null;
+  const source = String(stored || "");
+  const index = source.toLowerCase().indexOf(change.from.toLowerCase());
+  if (index < 0) return null;
+  return `${source.slice(0, index)}${change.to}${source.slice(index + change.from.length)}`;
+}
+
+/** Put a stored sign-off back when this edit asked to keep it and the rewrite dropped it. */
+export function preserveSectionEdit(stored: string, proposed: string, userText: string) {
+  const exact = applyOnlyPhrase(stored, userText);
+  if (exact != null) return exact.slice(0, 4000);
+  const next = String(proposed || "").trim();
+  const original = String(stored || "").trim();
+  if (!keepStoredSignOff(userText)) return (next || original).slice(0, 4000);
+  const sign = storedSignOff(original);
+  if (!sign || next.toLowerCase().includes(sign.toLowerCase())) return (next || original).slice(0, 4000);
+  return `${next}\n\n${sign}`.trim().slice(0, 4000);
+}
+
+/** The numbered record chosen from the previous list. An explicit listed id wins over an ordinal. */
+export function savedLetterChoice(userText: string, lastAssistant: string) {
+  const prior = String(lastAssistant || "");
+  if (!/\be-?letters?\b/i.test(prior)) return null;
+  const ids = [...new Set([...prior.matchAll(/#(\d+)\s*[—–-]/g)].map((match) => Number(match[1])).filter((id) => id > 0))];
+  if (ids.length < 2) return null;
+  const positive = String(userText || "")
+    .replace(/\b(?:do not|don't|never|without)\b[^.!?\n]*/gi, " ")
+    .replace(/\b(?:send|change|create|edit|book|approve)\s+nothing\b/gi, " ")
+    .replace(/\b(?:leave|keep)\b[^.]{0,80}\bunchanged\b/gi, " ");
+  if (/\b(?:send|book|enroll|approv|creat|delet|revis|updat|edit|insert|replac)\b/i.test(positive)) return null;
+  if (!/\b(?:show|display|read|inspect|open|choose|middle|first|second|third|last|number|that one|saved)\b/i.test(positive)) return null;
+  const named = [...positive.matchAll(/\b(\d+)\b/g)].map((match) => Number(match[1])).filter((id) => ids.includes(id));
+  if (named.length === 1) return named[0];
+  if (named.length > 1) return null;
+  if (/\bmiddle\b/i.test(positive) && ids.length >= 3 && ids.length % 2 === 1) return ids[Math.floor(ids.length / 2)];
+  const words = ["first", "second", "third", "fourth", "fifth", "sixth"];
+  const ordinal = words.findIndex((word) => new RegExp(`\\b${word}\\b`, "i").test(positive));
+  if (ordinal >= 0 && ordinal < ids.length) return ids[ordinal];
+  if (/\blast\b/i.test(positive)) return ids[ids.length - 1];
+  return null;
 }
 
 export type LetterRevision = { title: string; id: number | null; sentence: string; makeCopy: boolean; replaceBody: boolean };
@@ -1296,10 +1421,10 @@ export async function describeTemplates(ports: WrittenPorts, kind = "") {
 
 /** The name the advisor asked to sign with, if this message names one. */
 export function requestedSigner(userText: string) {
-  const match = String(userText || "").match(/\b(?:sign(?:\s+(?:it|this|off))?(?:\s+as)?|signed(?:\s+by)?)\s*:?\s+([A-Za-z][A-Za-z'-]*)/i);
+  const match = String(userText || "").match(/\b(?:sign(?:\s+(?:it|this|off))?(?:\s+as)?|signed(?:\s+by)?)\s*:?\s+([A-Za-z][A-Za-z'-]*(?:\s+[A-Z][A-Za-z'-]+){0,2})/i);
   const name = String(match?.[1] || "").trim();
   if (!name || /^(?:it|this|off|as|the|a|an|my|by)$/i.test(name)) return "";
-  return name.slice(0, 40);
+  return name.slice(0, 80);
 }
 
 /** Keep a requested closing on the letter body the template shows. */
@@ -1612,6 +1737,23 @@ export async function resolveLetterRevision(ports: WrittenPorts, text: string, l
   return { text: reply, preview };
 }
 
+async function letterFieldsFromNewsletter(ports: WrittenPorts, userText: string, sourced: { newsletterId: number; section: number; recipient: string; title: string; design: EletterDesign }) {
+  if (!ports.readSavedNewsletter) return { ok: false as const, text: `Saved newsletter #${sourced.newsletterId} could not be read, so no e-letter was created. Nothing was changed.` };
+  let draft: WrittenDraft | null = null;
+  try {
+    draft = await ports.readSavedNewsletter(sourced.newsletterId);
+  } catch {
+    draft = null;
+  }
+  const source = String(draft?.sections?.[sourced.section - 1]?.body || "").trim();
+  if (!draft || !source) {
+    return { ok: false as const, text: `Saved newsletter #${sourced.newsletterId} has no section ${sourced.section} to copy. No e-letter was created. The newsletter was not changed.` };
+  }
+  const body = withRequestedSignature(source, userText);
+  if (/no extra wording was supplied/i.test(body)) return { ok: false as const, text: "The newsletter section was not copied. Nothing was created." };
+  return { ok: true as const, fields: { recipient: sourced.recipient, title: sourced.title, design: sourced.design, body } };
+}
+
 export async function executeWrittenTool(ports: WrittenPorts, name: string, args: Record<string, unknown>, userText: string): Promise<{ text: string; preview?: WrittenPreview; arguments?: Record<string, unknown> }> {
   const kind = String(args.kind || "").trim().toLowerCase();
   if (name === "propose_meeting" && draftOnlyTurn(userText)) {
@@ -1666,7 +1808,27 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     if (!current) return { text: "No newsletter draft is open. Nothing was changed or sent." };
     const sections = readSections(args.sections);
     if (sections.length !== current.sections.length) return { text: `Keep all ${current.sections.length} sections. Nothing was changed or sent.` };
-    const draft = { ...current, title: String(args.title || current.title).trim().slice(0, 120) || current.title, sections };
+    const keepFrame = keepStoredFrame(userText);
+    const change = onlyPhraseChange(userText);
+    const hit = change ? current.sections.findIndex((section) => section.body.toLowerCase().includes(change.from.toLowerCase())) : -1;
+    const nextSections = sections.map((section, index) => {
+      const stored = current.sections[index];
+      if (hit >= 0) {
+        return {
+          title: keepFrame ? stored.title : section.title,
+          body: index === hit ? preserveSectionEdit(stored.body, section.body, userText) : stored.body,
+        };
+      }
+      return {
+        title: keepFrame ? stored.title : section.title,
+        body: preserveSectionEdit(stored.body, section.body, userText),
+      };
+    });
+    const draft = {
+      ...current,
+      title: keepFrame ? current.title : (String(args.title || current.title).trim().slice(0, 120) || current.title),
+      sections: nextSections,
+    };
     const preview = await ports.saveDraft(draft);
     await ports.invalidateApproval?.();
     return { text: `Rewrote the open newsletter. All ${sections.length} sections remain. Nothing was sent.\n\n${draftText(draft)}`, preview };
@@ -1678,7 +1840,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     const body = String(args.body || "").trim().slice(0, 4000);
     if (!Number.isInteger(index) || index < 0 || index >= current.sections.length) return { text: `That section is not in the open draft. It has ${current.sections.length} sections. Nothing was changed or sent.` };
     if (!body) return { text: "The replacement section was empty. Nothing was changed or sent." };
-    const sections = current.sections.map((section, item) => item === index ? { title: section.title, body } : { title: section.title, body: section.body });
+    const keptBody = preserveSectionEdit(current.sections[index].body, body, userText);
+    const sections = current.sections.map((section, item) => item === index ? { title: keepStoredFrame(userText) ? section.title : section.title, body: keptBody } : { title: section.title, body: section.body });
     const untouched = sections.every((section, item) => item === index || sameSection(section, current.sections[item]));
     if (!untouched || sections.length !== current.sections.length) return { text: "The other sections were not left as they were. Nothing was changed or sent." };
     const draft = { ...current, sections };
@@ -1897,12 +2060,18 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     }
   }
   if (name === "save_letter") {
+    const sourced = newsletterSectionLetter(userText);
+    if (sourced) {
+      const loaded = await letterFieldsFromNewsletter(ports, userText, sourced);
+      if (!loaded.ok) return { text: loaded.text };
+      args = { ...args, ...loaded.fields };
+    }
     const revision = letterRevisionRequest(userText);
     if (revision && !revision.makeCopy) return resolveLetterRevision(ports, userText, revision);
     if (asksToReviseSavedLetter(userText)) return { text: "That asks to revise a saved e-letter, not to save a new one. Nothing was created or sent." };
     const recipient = String(args.recipient || "").trim().slice(0, 80);
     const body = withRequestedSignature(String(args.body || "").trim().slice(0, 3800), userText).slice(0, 4000);
-    const title = String(args.title || "A letter").trim().slice(0, 120);
+    const title = cleanArtifactTitle(String(args.title || "A letter").trim()) || "A letter";
     if (!recipient || !body) return { text: "A letter needs a recipient and the wording. Nothing was saved or sent." };
     if (!ports.saveLetter) return { text: "E-letter drafts are not connected. Nothing was sent." };
     const current = ports.getLetter ? await ports.getLetter() : null;
@@ -2339,7 +2508,9 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
-  const letterRead = savedLetterRead(input.text);
+  const priorForChoice = [...(input.history || [])].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  const chosenLetterId = savedLetterChoice(input.text, priorForChoice);
+  const letterRead = savedLetterRead(input.text) || (chosenLetterId ? { id: chosenLetterId, title: "" } : null);
   if (letterRead) {
     let failed = "";
     let row: { id: number; title: string; recipient: string; design: string; body: string } | null = null;
@@ -2537,6 +2708,23 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [{ name: "cancel_pending", arguments: { meetings }, result: clip(reply, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  const fromSection = newsletterSectionLetter(input.text);
+  if (fromSection) {
+    const done = await executeWrittenTool(input.ports, "save_letter", { recipient: fromSection.recipient, title: fromSection.title, design: fromSection.design }, input.text);
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply: done.text,
+      actions: done.preview ? [done.preview] : [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "save_letter", arguments: { newsletterId: fromSection.newsletterId, section: fromSection.section, title: fromSection.title }, result: clip(done.text, 1200) }],
       inputTokens: null,
       outputTokens: null,
     };

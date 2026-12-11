@@ -331,53 +331,17 @@ export async function graphSendMail(input: {
   if (refusal) throw new Error(refusal);
   if (!input.requested && outboundBlocked()) throw new Error(OUTBOUND_BLOCKED);
   if (!input.requested && previewWritesBlocked()) throw new Error(PREVIEW_WRITE_BLOCK);
-  const attachments = [
-    ...(input.image
-      ? [
-          {
-            "@odata.type": "#microsoft.graph.fileAttachment",
-            name: "e-card.jpg",
-            contentType: "image/jpeg",
-            contentBytes: input.image.toString("base64"),
-            isInline: true,
-            contentId: "card",
-          },
-        ]
-      : []),
-    ...(input.inline ?? []).map((item) => ({
-      "@odata.type": "#microsoft.graph.fileAttachment",
-      name: item.name,
-      contentType: item.contentType,
-      contentBytes: item.bytes.toString("base64"),
-      isInline: true,
-      contentId: item.contentId,
-    })),
-    ...(input.files ?? []).map((item) => ({
-      "@odata.type": "#microsoft.graph.fileAttachment",
-      name: item.name,
-      contentType: item.contentType,
-      contentBytes: item.bytes.toString("base64"),
-      isInline: false,
-    })),
-  ];
-  const message: {
-    subject: string;
-    body: { contentType: "HTML"; content: string };
-    toRecipients: { emailAddress: { address: string } }[];
-    attachments?: typeof attachments;
-  } = {
-    subject: input.subject,
-    body: { contentType: "HTML", content: input.html },
-    toRecipients: [{ emailAddress: { address: input.to } }],
-  };
-  if (attachments.length > 0) message.attachments = attachments;
   const response = await fetch("https://graph.microsoft.com/v1.0/me/sendMail", {
     method: "POST",
     headers: { Authorization: `Bearer ${input.accessToken}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      message,
-      saveToSentItems: true,
-    }),
+    body: JSON.stringify(graphSendMailBody({
+      to: input.to,
+      subject: input.subject,
+      html: input.html,
+      image: input.image,
+      inline: input.inline,
+      files: input.files,
+    })),
   });
   if (response.status === 202 || response.status === 200) return;
   const text = await response.text();
