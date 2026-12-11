@@ -1828,7 +1828,7 @@ async function replyWith(advisorId: number, chatId: number, reply: string, onDel
   }));
   await saveCalendarSnapshot(advisorId, chatId, reply);
   const messageId = await remember(advisorId, chatId, "assistant", reply);
-  await bindPreviewMessages(await getSql(), advisorId, Number(chatId), messageId, safe.map((item) => Number(item.id || 0)));
+  await bindPreviewMessages(await getSql(), advisorId, Number(chatId), messageId, safe.map((item) => ({ id: Number(item.id || 0), kind: String(item.kind || "") })));
   onDelta?.(reply);
   return { ok: true as const, reply, drafts: [], actions: safe };
 }
@@ -4884,7 +4884,7 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
       if (result.ok) {
         handled = "grok";
         const messageId = await remember(gate.row.id, chatId, "assistant", result.reply);
-                await bindPreviewMessages(sql, gate.row.id, chatId, messageId, (result.actions || []).map((item) => Number(item?.id || 0)));
+                await bindPreviewMessages(sql, gate.row.id, chatId, messageId, (result.actions || []).map((item) => ({ id: Number(item?.id || 0), kind: String(item?.kind || "") })));
       } else {
         handled = calls.length ? "grok" : "model-unavailable";
       }
@@ -4962,7 +4962,7 @@ The advisor is on the ${page} page of the desk. Use that when it is relevant.` :
     if (result.ok) {
       handled = "grok";
       const messageId = await remember(gate.row.id, chatId, "assistant", result.reply);
-            await bindPreviewMessages(sql, gate.row.id, chatId, messageId, (result.actions || []).map((item) => Number(item?.id || 0)));
+            await bindPreviewMessages(sql, gate.row.id, chatId, messageId, (result.actions || []).map((item) => ({ id: Number(item?.id || 0), kind: String(item?.kind || "") })));
     } else if (calls.length) handled = "grok";
     return result;
   } catch (error) {

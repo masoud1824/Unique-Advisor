@@ -7,7 +7,7 @@ import { keepsOpenPreview } from "../delivery-audience.ts";
 import { orchestrationControl } from "../orchestration.ts";
 import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import { emptySocial, renderNewsletter } from "../newsletter.ts";
-import { letterClosingName, stationeryContact } from "../eletter.ts";
+import { letterClosingName, savedEletterById, stationeryContact } from "../eletter.ts";
 import { campaignNameKey } from "../drips.ts";
 import { FORM_WEB_ASK, formWebPrompt } from "../form-lookup.ts";
 import { asksForSavedMeetingRecord } from "./meeting-approval.ts";
@@ -27,6 +27,7 @@ import {
   restylesOpenNewsletter,
   requestedCardShows,
   letterRevisionRequest,
+  savedLetterRead,
   meetingCancelOnly,
   dripPreviewAsk,
   editorStationeryName,
@@ -2440,6 +2441,133 @@ describe("acceptance routing", () => {
     assert.match(rows.find((row) => row.id === 9)?.body || "", /second copy stays/);
     assert.equal(email.body, "This revised fictional test needs no action.");
     assert.equal(inserts, 0);
+    assert.notEqual(result.actions[0]?.id, 8);
+    assert.equal(result.actions[0]?.letterId, 8);
+  });
+
+  it("reads one saved e-letter by id after the update, including a fresh chat", async () => {
+    const exact = "Use existing e-letter ID 8 only. Replace its body with exactly: Dear Casey Sample,\n\nA friendly financial goals review can help us discuss what matters most to you.\n\nMasoud Zangeneh\nKeep its existing title, recipient and Azure Ribbon template. Update that same saved letter; do not create another, touch email drafts, or send anything.";
+    const read = "Read saved e-letter ID 8 only. Show its stored title, recipient, template and exact full body. Do not edit, create, approve or send anything.";
+    const paraphrase = "Please open e-letter number 8 and report the saved title, who it is addressed to, which template it uses, and the complete stored wording. Leave it unchanged. Do not send it.";
+    const titled = "Read the saved e-letter titled Pilot Acceptance Letter C. If more than one letter has that title, list their IDs and change nothing. Do not edit or send anything.";
+    const body = "Dear Casey Sample,\n\nA friendly financial goals review can help us discuss what matters most to you.\n\nMasoud Zangeneh";
+    assert.equal(savedLetterRead(exact), null);
+    assert.deepEqual(savedLetterRead(read), { id: 8, title: "" });
+    assert.deepEqual(savedLetterRead(paraphrase), { id: 8, title: "" });
+    assert.deepEqual(savedLetterRead(titled), { id: null, title: "Pilot Acceptance Letter C" });
+    assert.equal(savedEmailDraftRead(read), null);
+    const library = [
+      { id: 10, title: "Pilot Acceptance Letter C", body: "Dear Casey Sample,\n\nThe newest copy is still the longer invitation.\n\nMasoud Zangeneh" },
+      { id: 9, title: "Pilot Acceptance Letter C", body: "Dear Casey Sample,\n\nThe second copy stays.\n\nMasoud Zangeneh" },
+      { id: 8, title: "Pilot Acceptance Letter C", body: "Dear Casey Sample,\n\nThe old invitation.\n\nMasoud Zangeneh" },
+    ];
+    assert.equal(savedEletterById(library, 8)?.body, library[2].body);
+    assert.notEqual(savedEletterById(library, 8)?.body, library[0].body);
+    assert.equal(library.find((item) => item.title === "Pilot Acceptance Letter C")?.id, 10);
+    const rows = [
+      { id: 8, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe old invitation.\n\nMasoud Zangeneh" },
+      { id: 9, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe second copy stays.\n\nMasoud Zangeneh" },
+      { id: 10, title: "Pilot Acceptance Letter C", recipient: "Casey Sample", design: "azure", body: "Dear Casey Sample,\n\nThe third copy stays.\n\nMasoud Zangeneh" },
+    ];
+    const email = { id: 17, to: "masoudz@outlook.com", subject: "UA Pilot Cancellation Test 1210-B", body: "This revised fictional test needs no action." };
+    let reads: number[] = [];
+    let listed = 0;
+    const letterPorts = () => ({
+      ...ports(),
+      async getReplyDraft() { return { ...email }; },
+      async reviseReplyDraft(next: { body: string }) {
+        email.body = next.body;
+        return { ...email };
+      },
+      async readSavedLetter(id: number) {
+        reads.push(id);
+        const row = rows.find((item) => item.id === id);
+        return row ? { ...row } : null;
+      },
+      async listSavedLetters() {
+        listed += 1;
+        return rows.map((row) => ({ ...row }));
+      },
+      async updateLetter(letter: { id?: number; title: string; body: string; design: string; recipient: string }) {
+        const row = rows.find((item) => item.id === letter.id);
+        if (!row) return { id: 0, letterId: 0, kind: "eletter-preview" as const, summary: "", preview: "", previewHtml: "" };
+        row.body = letter.body;
+        row.title = letter.title;
+        row.design = letter.design;
+        row.recipient = letter.recipient;
+        return { id: row.id, letterId: row.id, kind: "eletter-preview" as const, summary: `Updated e-letter #${row.id}`, preview: letter.body, previewHtml: "" };
+      },
+      async saveLetter() {
+        throw new Error("a read must not insert a letter");
+      },
+      meetingDesk: { async latest() { throw new Error("a letter read must not open the meeting"); }, async withdraw() { throw new Error("a letter read must not withdraw a meeting"); } },
+    });
+    const history = [
+      { role: "assistant" as const, content: "Waiting for approval. v1 Unique Advisor Pilot Test info@zangenehlaw.ca 2026-12-11T10:00. Zoom 81649146737." },
+      { role: "assistant" as const, content: "Saved email draft #17. This revised fictional test needs no action." },
+    ];
+    const updated = await dispatchTypedAdvisor({
+      text: exact,
+      history,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the model must not claim the letter was updated"); },
+    });
+    assert.equal(updated.calledModel, false);
+    assert.equal(rows.find((row) => row.id === 8)?.body, body);
+    assert.notEqual(updated.actions[0]?.id, 8);
+    assert.equal(updated.actions.length === 0 || updated.actions[0]?.kind === "eletter-preview", true);
+    assert.doesNotMatch(updated.actions.map((item) => `${item.kind} ${item.summary}`).join("\n"), /meeting-approval|Waiting for approval|81649146737/);
+    reads = [];
+    listed = 0;
+    const shown = await dispatchTypedAdvisor({
+      text: read,
+      history: [],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("a fresh chat must read the stored letter without the model"); },
+    });
+    assert.equal(shown.calledModel, false);
+    assert.deepEqual(reads, [8]);
+    assert.equal(listed, 0);
+    assert.equal(shown.actions.length, 0);
+    assert.match(shown.reply, /Saved e-letter #8/);
+    assert.match(shown.reply, /Title: Pilot Acceptance Letter C/);
+    assert.match(shown.reply, /Recipient: Casey Sample/);
+    assert.match(shown.reply, /Template: Azure Ribbon/);
+    assert.match(shown.reply, /A friendly financial goals review can help us discuss what matters most to you\./);
+    assert.doesNotMatch(shown.reply, /was not returned|old invitation|second copy|third copy|81649146737|Revised reply draft/);
+    assert.equal(email.body, "This revised fictional test needs no action.");
+    const again = await dispatchTypedAdvisor({
+      text: paraphrase,
+      history,
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("the paraphrase must not call the model"); },
+    });
+    assert.equal(again.calledModel, false);
+    assert.match(again.reply, /A friendly financial goals review/);
+    assert.equal(again.actions.length, 0);
+    const ambiguous = await dispatchTypedAdvisor({
+      text: titled,
+      history: [],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("an ambiguous title must not call the model"); },
+    });
+    assert.equal(ambiguous.calledModel, false);
+    assert.match(ambiguous.reply, /#8, #9, #10|#8, #9, #10/);
+    assert.match(ambiguous.reply, /#8/);
+    assert.match(ambiguous.reply, /#9/);
+    assert.match(ambiguous.reply, /#10/);
+    assert.doesNotMatch(ambiguous.reply, /A friendly financial goals review|was not returned/);
+    assert.equal(rows.find((row) => row.id === 9)?.body.includes("second copy"), true);
+    assert.equal(rows.find((row) => row.id === 10)?.body.includes("third copy"), true);
+    const missing = await dispatchTypedAdvisor({
+      text: "Read saved e-letter ID 99 only. Show its stored title, recipient, template and exact full body. Do not edit or send anything.",
+      history: [],
+      ports: letterPorts(),
+      fetchImpl: async () => { throw new Error("a missing letter must not call the model"); },
+    });
+    assert.match(missing.reply, /not in this library/);
+    assert.doesNotMatch(missing.reply, /was not returned/);
+    assert.equal(email.body, "This revised fictional test needs no action.");
   });
 
   it("reads a named email draft instead of a saved meeting, even when the history is that meeting", async () => {

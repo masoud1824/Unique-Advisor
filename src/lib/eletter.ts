@@ -50,6 +50,13 @@ export function eletterDesignName(design: EletterDesign) {
   return ELETTER_DESIGNS.find((item) => item.id === design)?.name || "E-letter";
 }
 
+/** The saved row with this id. The same title can belong to more than one letter. */
+export function savedEletterById<T extends { id: number }>(letters: readonly T[], id: number) {
+  const wanted = Number(id);
+  if (!(wanted > 0)) return null;
+  return letters.find((item) => Number(item.id) === wanted) || null;
+}
+
 /** Write the requested letter onto a template. The template keeps its design. */
 export function letterOnTemplate(input: { template: Eletter | null; design: EletterDesign; title: string; body: string; who: string }): Eletter {
   const who = input.who.trim();

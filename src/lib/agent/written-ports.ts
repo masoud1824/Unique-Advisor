@@ -20,6 +20,13 @@ import { draftFingerprint, type WrittenDraft, type WrittenPorts, type WrittenPre
 import { sqlMeetingDesk } from "./meeting-store.ts";
 import { createApprovedOutlook, createApprovedZoom, currentMeetingGrants, meetingCapabilities, readOutlookEventById, readZoomMeetingById } from "./meeting-booking.ts";
 
+function savedLetterFields(row: { id: number; title: string; body: string }, keepUnreadable = false) {
+  const letter = unpackEletter(String(row.body || ""));
+  if (!letter) return keepUnreadable ? [{ id: Number(row.id), title: String(row.title || ""), recipient: "", design: "", body: "" }] : [];
+  const recipient = String(letter.body || "").match(/^dear\s+([^,\n]+)/i)?.[1]?.trim() || "";
+  return [{ id: Number(row.id), title: letter.title || String(row.title || ""), recipient, design: letter.design, body: letter.body }];
+}
+
 function previewText(draft: WrittenDraft) {
   return draft.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
 }
@@ -381,12 +388,15 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     async listSavedLetters() {
       const sql = await getSql();
       const rows = await sql<{ id: number; title: string; body: string }>`select id, title, body from saved_letters where advisor_id = ${advisorId} order by id asc limit 80`.catch(() => []);
-      return rows.flatMap((row) => {
-        const letter = unpackEletter(String(row.body || ""));
-        if (!letter) return [];
-        const recipient = String(letter.body || "").match(/^dear\s+([^,\n]+)/i)?.[1]?.trim() || "";
-        return [{ id: Number(row.id), title: letter.title || String(row.title || ""), recipient, design: letter.design, body: letter.body }];
-      });
+      return rows.flatMap((row) => savedLetterFields(row));
+    },
+    async readSavedLetter(id) {
+      const wanted = Number(id);
+      if (!(wanted > 0)) return null;
+      const sql = await getSql();
+      const rows = await sql<{ id: number; title: string; body: string }>`select id, title, body from saved_letters where id = ${wanted} and advisor_id = ${advisorId} limit 1`.catch(() => []);
+      const row = rows[0];
+      return row ? savedLetterFields(row, true)[0] || null : null;
     },
     async updateLetter(letter) {
       const sql = await getSql();

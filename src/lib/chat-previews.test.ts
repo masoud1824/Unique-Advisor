@@ -162,4 +162,24 @@ describe("each chat preview stays with its message", () => {
     assert.doesNotMatch(offered, /data-preview-id="8"/);
     assert.match(offered, /data-preview-id="7" data-can-send="yes"/);
   });
+
+  it("does not attach a meeting approval when a letter preview reuses its id", async () => {
+    const meeting = await sql.query<{ id: number }>(
+      "insert into assistant_actions (advisor_id, kind, summary, payload, status) values (1, 'meeting-approval', 'v1 Unique Advisor Pilot Test info@zangenehlaw.ca 2026-12-11T10:00', '{}', 'done') returning id",
+    );
+    const id = Number(meeting[0].id);
+    await bindPreviewMessages(sql, 1, 40, 400, [{ id, kind: "eletter-preview" }]);
+    const kept = await sql.query<{ message_id: number | null; kind: string; status: string }>("select message_id, kind, status from assistant_actions where id = $1", [id]);
+    assert.equal(kept[0].message_id, null);
+    assert.equal(kept[0].kind, "meeting-approval");
+    assert.equal(kept[0].status, "done");
+    const letter = await sql.query<{ id: number }>(
+      "insert into assistant_actions (advisor_id, kind, summary, payload, status) values (1, 'eletter-preview', 'Azure Ribbon · Casey Sample · not for sending', '{\"letterId\":8}', 'pending') returning id",
+    );
+    await bindPreviewMessages(sql, 1, 40, 400, [{ id: Number(letter[0].id), kind: "eletter-preview" }]);
+    const shown = await readChatPreviewRows(sql, 1, 40);
+    assert.equal(shown.length, 1);
+    assert.equal(String(shown[0].kind), "eletter-preview");
+    assert.notEqual(Number(shown[0].id), id);
+  });
 });

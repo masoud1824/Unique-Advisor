@@ -61,16 +61,25 @@ export async function ensurePreviewColumns(sql: Sql) {
   await sql.query("alter table assistant_actions add column if not exists message_id integer");
 }
 
-/** Links a new action to this chat message. An already linked preview is left on its original message. */
-export async function bindPreviewMessages(sql: Sql, advisorId: number, chatId: number, messageId: number, actionIds: number[]) {
+/** Links a new action to this chat message. An already linked preview is left on its original message. A letter id is not an action id: when a kind is given, only that kind is attached. */
+export async function bindPreviewMessages(sql: Sql, advisorId: number, chatId: number, messageId: number, actionIds: Array<number | { id?: number; kind?: string }>) {
   if (!(advisorId > 0) || !(chatId > 0) || !(messageId > 0)) return;
   await ensurePreviewColumns(sql);
-  for (const id of actionIds) {
+  for (const item of actionIds) {
+    const id = typeof item === "number" ? item : Number(item?.id || 0);
+    const kind = typeof item === "number" ? "" : String(item?.kind || "");
     if (!(Number(id) > 0)) continue;
-    await sql.query(
-      "update assistant_actions set chat_id = $1, message_id = $2 where id = $3 and advisor_id = $4 and coalesce(message_id, 0) = 0",
-      [chatId, messageId, Number(id), advisorId],
-    );
+    if (kind) {
+      await sql.query(
+        "update assistant_actions set chat_id = $1, message_id = $2 where id = $3 and advisor_id = $4 and coalesce(message_id, 0) = 0 and kind = $5",
+        [chatId, messageId, Number(id), advisorId, kind],
+      );
+    } else {
+      await sql.query(
+        "update assistant_actions set chat_id = $1, message_id = $2 where id = $3 and advisor_id = $4 and coalesce(message_id, 0) = 0",
+        [chatId, messageId, Number(id), advisorId],
+      );
+    }
   }
 }
 

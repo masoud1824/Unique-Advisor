@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { archiveMessages, deleteLetter, listTemplates, saveLetter } from "@/lib/advisor.functions";
 import {
   ELETTER_DESIGNS,
@@ -7,6 +7,7 @@ import {
   packEletter,
   plainEletter,
   renderEletter,
+  savedEletterById,
   starterEletter,
   stationeryContact,
   unpackEletter,
@@ -29,6 +30,9 @@ export function EletterDesk({
   ping: (text: string) => void;
 }) {
   const [letter, setLetter] = useState<Eletter>(() => starterEletter());
+  const [openId, setOpenId] = useState(0);
+  const letterBody = useRef(letter.body);
+  letterBody.current = letter.body;
   const [selected, setSelected] = useState<number[]>([]);
   const [tag, setTag] = useState("");
   const [contactsOpen, setContactsOpen] = useState(false);
@@ -67,18 +71,20 @@ export function EletterDesk({
   }, [desk.slug]);
 
   useEffect(() => {
-    const match = desk.letters.find((item) => item.title === letter.title && isEletterPack(item.body));
-    if (!match) return;
+    if (!(openId > 0)) return;
+    const match = savedEletterById(desk.letters, openId);
+    if (!match || !isEletterPack(match.body)) return;
     const unpacked = unpackEletter(match.body);
-    if (!unpacked || unpacked.body === letter.body) return;
+    if (!unpacked || unpacked.body === letterBody.current) return;
     setLetter(unpacked);
-  }, [desk.letters, letter.title, letter.body]);
+  }, [desk.letters, openId]);
 
   function load(next: Eletter) {
     setLetter(next);
   }
 
-  function loadPacked(title: string, subject: string, body: string) {
+  function loadPacked(id: number, title: string, subject: string, body: string) {
+    setOpenId(id);
     const packed = unpackEletter(body);
     if (packed) {
       load(packed);
@@ -144,7 +150,7 @@ export function EletterDesk({
         {shared.length > 0 && (
           <div className="mt-4 flex flex-wrap gap-2">
             {shared.map((item) => (
-              <button key={item.id} type="button" className="ua-btn-line" onClick={() => loadPacked(item.name, "", item.body)}>
+              <button key={item.id} type="button" className="ua-btn-line" onClick={() => loadPacked(0, item.name, "", item.body)}>
                 {item.name}
               </button>
             ))}
@@ -155,8 +161,8 @@ export function EletterDesk({
             <p className="text-sm font-semibold">Saved e-letters</p>
             {saved.map((item) => (
               <div key={item.id} className="flex items-center gap-2">
-                <button type="button" className="ua-btn-line" style={{ flex: "1 1 auto", textAlign: "left" }} onClick={() => loadPacked(item.title, item.subject, item.body)}>
-                  {item.title}
+                <button type="button" className="ua-btn-line" style={{ flex: "1 1 auto", textAlign: "left", borderColor: openId === item.id ? "#c9a227" : undefined }} onClick={() => loadPacked(item.id, item.title, item.subject, item.body)}>
+                  #{item.id} {item.title}
                 </button>
                 <button
                   type="button"
