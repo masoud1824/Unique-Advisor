@@ -27,7 +27,7 @@ function cardProposalFromRow(row: { id: number; payload: string; status?: string
   if (!row) return null;
   try {
     const parsed = JSON.parse(String(row.payload || "{}")) as Partial<CardProposal>;
-    const status = row.status === "withdrawn" || row.status === "handed-off" ? row.status : "pending";
+    const status = row.status === "running" || row.status === "withdrawn" || row.status === "handed-off" ? row.status : "pending";
     const outcome = parsed.outcome && ["accepted", "uncertain", "failed", "not-released", "blocked"].includes(parsed.outcome) ? parsed.outcome : "";
     return {
       id: Number(row.id),
@@ -166,7 +166,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
     },
     async listContactFacts() {
       const sql = await getSql();
-      const rows = await sql<{ full_name: string; email: string; tags: string; birthday: string; kyc_on: string }>`select full_name, email, tags, coalesce(birthday, '') as birthday, coalesce(kyc_on, '') as kyc_on from contacts where advisor_id = ${advisorId} order by full_name limit 200`.catch(() => []);
+      const rows = await sql<{ full_name: string; email: string; tags: string; birthday: string; kyc_on: string }>`select full_name, email, tags, coalesce(birthday, '') as birthday, coalesce(kyc_on, '') as kyc_on from contacts where advisor_id = ${advisorId} order by full_name, id`;
       return rows.map((row) => ({
         name: String(row.full_name || ""),
         email: String(row.email || ""),
@@ -176,18 +176,13 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       }));
     },
     async listContacts(query) {
-      try {
-        const sql = await getSql();
-        const rows = await sql<{ full_name: string; email: string; tags: string }>`select full_name, email, tags from contacts where advisor_id = ${advisorId} order by full_name limit 500`;
-        const needle = query.trim().toLowerCase();
-        return rows.flatMap((row) => {
-          const name = String(row.full_name || "");
-          if (needle && !`${name} ${row.email} ${row.tags}`.toLowerCase().includes(needle)) return [];
-          return [{ name, email: String(row.email || ""), tags: String(row.tags || "") }];
-        }).slice(0, 20);
-      } catch {
-        return [];
-      }
+      const sql = await getSql();
+      const needle = query.trim().toLowerCase();
+      const rows = await sql<{ full_name: string; email: string; tags: string }>`
+        select full_name, email, tags from contacts where advisor_id = ${advisorId}
+        and strpos(lower(coalesce(full_name, '') || ' ' || coalesce(email, '') || ' ' || coalesce(tags, '')), ${needle}) > 0
+        order by full_name, id`;
+      return rows.map(row => ({ name: String(row.full_name || ""), email: String(row.email || ""), tags: String(row.tags || "") }));
     },
     async previewCard(cardTitle, recipient) {
       const cards = await this.listCards();
@@ -293,11 +288,21 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const sql = await getSql();
       await sql`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending'`.catch(() => undefined);
     },
-    async cancelPending() {
+    async cancelScoped(target, id) {
       const sql = await getSql();
-      await sql`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and kind = 'meeting-approval' and status = 'pending'`.catch(() => undefined);
-      const rows = await sql<{ id: number }>`update assistant_actions set status = 'withdrawn' where advisor_id = ${advisorId} and kind = 'written-approval' and status = 'pending' returning id`.catch(() => []);
-      return rows.length ? `Cancelled approval #${rows[0].id}. It will not run. Nothing was sent.` : "Nothing was waiting. Nothing was sent.";
+      const candidates = await sql<{ id: number; kind: string; payload: string }>`
+        select id, kind, payload from assistant_actions where advisor_id = ${advisorId}
+        and status = 'pending' and kind in ('meeting-approval', 'written-approval')
+        and (${target} = 'either' or kind = ${target})
+        and (${id} = 0 or id = ${id}) order by id desc limit 2`;
+      if (!candidates.length) return "No matching pending approval was found. Nothing was cancelled.";
+      if (candidates.length !== 1) return "Which pending approval should I cancel? Give its number. Nothing was cancelled.";
+      const row = candidates[0];
+      const changed = await sql`update assistant_actions set status = 'withdrawn'
+        where advisor_id = ${advisorId} and id = ${row.id} and kind = ${row.kind}
+        and payload = ${row.payload} and status = 'pending' returning id`;
+      if (!changed.length) return "That approval changed. I did not cancel it.";
+      return `Cancelled the pending ${row.kind === "meeting-approval" ? "meeting" : "email"} approval #${row.id}. It will not run. Nothing was sent.`;
     },
     async approvePending() {
       const sql = await getSql();
@@ -353,6 +358,12 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const inserted = await sql<{ id: number }>`insert into assistant_actions (advisor_id, kind, summary, payload, status) values (${advisorId}, 'card-proposal', ${summary}, ${payload}, 'pending') returning id`.catch(() => []);
       return { id: Number(inserted[0]?.id || 0) };
     },
+    async claimCardProposal(id) {
+      const sql = await getSql();
+      const rows = await sql`update assistant_actions set status = 'running'
+        where id = ${id} and advisor_id = ${advisorId} and kind = 'card-proposal' and status = 'pending' returning id`;
+      return rows.length === 1;
+    },
     async settleCardProposal(id, patch) {
       const sql = await getSql();
       const rows = await sql<{ id: number; payload: string; status: string }>`select id, payload, status from assistant_actions where id = ${Number(id)} and advisor_id = ${advisorId} and kind = 'card-proposal' limit 1`.catch(() => []);
@@ -360,7 +371,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       if (!current) return null;
       const next = { ...current, status: patch.status, outcome: patch.outcome, detail: String(patch.detail || "").slice(0, 400) };
       const payload = JSON.stringify({ title: next.title, recipient: next.recipient, email: next.email, version: next.version, outcome: next.outcome, detail: next.detail, sent: false });
-      const updated = await sql<{ id: number }>`update assistant_actions set status = ${patch.status}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'card-proposal' returning id`.catch(() => []);
+      const updated = await sql<{ id: number }>`update assistant_actions set status = ${patch.status}, payload = ${payload} where id = ${current.id} and advisor_id = ${advisorId} and kind = 'card-proposal' and status = ${patch.status === "handed-off" ? "running" : "pending"} returning id`.catch(() => []);
       return updated[0] ? next : null;
     },
     async handoffCard(input) {

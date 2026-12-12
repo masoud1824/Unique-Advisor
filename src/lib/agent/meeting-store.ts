@@ -94,7 +94,7 @@ export function sqlMeetingDesk(
       const current = rows[0] ? stored(rows[0]) : null;
       if (!current) throw new Error("That meeting is not saved for this advisor.");
       const next = pack(current.version, current.payload, { ...current.receipts, ...receipts });
-      const saved = await sql<Row>`update assistant_actions set status = ${status}, payload = ${next}, summary = ${summary(current.version, current.payload)} where id = ${id} and advisor_id = ${advisorId} and kind = ${KIND} returning id, advisor_id, status, payload`;
+      const saved = await sql<Row>`update assistant_actions set status = ${status}, payload = ${next}, summary = ${summary(current.version, current.payload)} where id = ${id} and advisor_id = ${advisorId} and kind = ${KIND} and status = 'running' returning id, advisor_id, status, payload`;
       const row = saved[0] ? stored(saved[0]) : null;
       if (!row) throw new Error("That meeting receipt could not be saved for this advisor.");
       return row;

@@ -919,7 +919,9 @@ describe("written desk", { concurrency: 1 }, () => {
     assert.match(handoff, /No provider was called/);
     assert.doesNotMatch(handoff, /graphSend|sendMail|smtp/i);
     const assistant = readFileSync(new URL("../assistant.functions.ts", import.meta.url), "utf8");
-    assert.match(assistant, /kind <> 'card-proposal'/);
+    const listed = assistant.slice(assistant.indexOf("export const listAssistantActions"), assistant.indexOf("export const approveAssistantAction"));
+    assert.ok(listed.includes("kind in ('zoom','calendar','dropbox','newsletter','card','eletter','campaign','signature')"));
+    assert.doesNotMatch(listed, /'card-proposal'|'meeting-approval'|'written-approval'/);
     assert.match(assistant, /action\.kind === "card-proposal"/);
   });
 
@@ -4855,3 +4857,64 @@ describe("saved newsletter title reads", () => {
 
 
 
+
+describe("advisor reliability", () => {
+  it("keeps the scheduling question scoped to the right item", async () => {
+    const { writtenCardSendReply } = await import("./written-desk.ts");
+    for (const piece of ["card", "newsletter"] as const) {
+      const question = writtenCardSendReply("Schedule", [{ role: "assistant", content: piece + " Send now?" }]);
+      const history = [{ role: "assistant", content: question }];
+      assert.match(writtenCardSendReply("Cancel", history), new RegExp("that " + piece));
+      assert.match(writtenCardSendReply("tomorrow at 9 am", history), /That time is noted/);
+      assert.match(writtenCardSendReply("Cancel", [], piece), new RegExp("that " + piece));
+      assert.equal(writtenCardSendReply("show my 3 meetings", history), "");
+      assert.equal(writtenCardSendReply("25:99", history), "");
+    }
+  });
+
+  it("passes only the named cancellation to the store", async () => {
+    const target = ports(null);
+    const logs: unknown[] = [];
+    target.cancelScoped = async (kind, id) => { logs.push([kind, id]); return "cancelled"; };
+    await executeWrittenTool(target, "cancel_pending", {}, "Cancel meeting #42");
+    await executeWrittenTool(target, "cancel_pending", {}, "Withdraw email approval #59");
+    await executeWrittenTool(target, "cancel_pending", {}, "Do not cancel meeting #42");
+    await executeWrittenTool(target, "cancel_pending", {}, "Cancel meeting #42 and email #59");
+    assert.deepEqual(logs, [["meeting-approval", 42], ["written-approval", 59]]);
+  });
+
+  it("distinguishes a failed contact read from no matches", async () => {
+    const target = ports(null);
+    target.listContacts = async () => { throw new Error("offline"); };
+    const answer = await executeWrittenTool(target, "list_contacts", {}, "Show contacts");
+    assert.match(answer.text, /could not be read/);
+  });
+
+  it("lets only one simultaneous approval execute", async () => {
+    const { runClaimedApproval } = await import("../claimed-approval.ts");
+    let status = "pending";
+    let calls = 0;
+    const run = () => runClaimedApproval(
+      async () => { if (status !== "pending") return false; status = "running"; return true; },
+      async () => { calls++; return { ok: true }; },
+      async (ok) => { status = ok ? "done" : "uncertain"; return true; },
+    );
+    const results = await Promise.all([run(), run(), run()]);
+    assert.equal(results.filter(result => result.ok).length, 1);
+    assert.equal(calls, 1);
+    assert.equal(status, "done");
+  });
+
+  it("holds claims on timeout and reports lost outcome records", async () => {
+    const { runClaimedApproval } = await import("../claimed-approval.ts");
+    let attempts = 0;
+    const a = await runClaimedApproval(async () => true, async () => { attempts++; throw Error("timeout"); },
+      async ok => { assert.equal(ok, false); return true; });
+    assert.equal(a.ok, false);
+    const b = await runClaimedApproval(async () => true, async () => { attempts++; return { ok: true }; },
+      async () => { throw Error("offline"); });
+    assert.equal(b.ok, false);
+    assert.match("error" in b ? b.error : "", /reported success/);
+    assert.equal(attempts, 2);
+  });
+});

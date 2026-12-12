@@ -18,9 +18,13 @@ export function deskTurnKey(advisorId: number, chatId: number, priorAssistant: s
 
 /** Blocks the same utterance from running twice while it is in flight or within four seconds. */
 export function claimVoiceTurn(key: string, now = Date.now()) {
-  const prior = recentTurns.get(key) || 0;
-  if (turnsInFlight.has(key) || (prior && now - prior < 4000)) return false;
+  for (const [id, started] of recentTurns) {
+    if (now - started >= 4000) recentTurns.delete(id);
+  }
+  const prior = recentTurns.get(key);
+  if (turnsInFlight.has(key) || (prior !== undefined && now - prior < 4000)) return false;
   turnsInFlight.add(key);
+  if (recentTurns.size >= 4096) recentTurns.delete(recentTurns.keys().next().value!);
   recentTurns.set(key, now);
   return true;
 }

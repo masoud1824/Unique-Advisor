@@ -1,3 +1,4 @@
+import { runClaimedApproval } from "./claimed-approval.ts";
 import { createServerFn } from "@tanstack/react-start";
 import { connectionSetupBlocked, externalSideEffectsBlocked, ISOLATED_EXTERNAL_BLOCK, isolatedProviderNotice, visibleChatLine } from "@/lib/isolated-test-desk";
 import { modelTransportOpen, outboundBlocked, OUTBOUND_BLOCKED } from "@/lib/outbound-guard";
@@ -1794,9 +1795,8 @@ async function deliverPendingCardAction(advisorId: number, slug: string, code: s
     return { ok: false as const, error: "That e-card could not be read." };
   }
   console.info(`[assistant] card-yes ${String(payload.title || "card")}`);
-  const sent = await sendQueuedCard({ slug, code, payload });
+  const sent = await runStoredAction(advisorId, action, "card", async () => sendQueuedCard({ slug, code, payload }));
   if (!sent.ok) return sent;
-  await sql`update assistant_actions set status = 'done' where id = ${action.id} and advisor_id = ${advisorId}`;
   return sent;
 }
 async function cancelWaitingCard(advisorId: number, onlyPerson = "") {
@@ -1816,7 +1816,7 @@ async function cancelWaitingCard(advisorId: number, onlyPerson = "") {
     console.error("[assistant] card-cancel", error);
   }
 }
-async function replyWith(advisorId: number, chatId: number, reply: string, onDelta?: (chunk: string) => void, actions: Array<{ id?: number; kind?: string; summary?: string; status?: string; preview?: unknown; previewHtml?: unknown; previewImage?: unknown }> = []) {
+async function replyWith(advisorId: number, chatId: number, reply: string, onDelta?: (chunk: string) => void, actions: Array<{ id?: number; kind?: string; summary?: string; status?: string; preview?: unknown; previewHtml?: unknown; previewImage?: unknown }> = [], awaitingTime?: "newsletter" | "card") {
   const safe: DeskAction[] = actions.map((item) => ({
     id: Number(item?.id || 0),
     kind: String(item?.kind || ""),
@@ -1828,6 +1828,10 @@ async function replyWith(advisorId: number, chatId: number, reply: string, onDel
   }));
   await saveCalendarSnapshot(advisorId, chatId, reply);
   const messageId = await remember(advisorId, chatId, "assistant", reply);
+  if (awaitingTime && messageId) {
+    await (await getSql())`insert into assistant_actions (advisor_id, chat_id, message_id, kind, summary, payload, status)
+      values (${advisorId}, ${chatId}, ${messageId}, 'schedule-question', ${awaitingTime}, '{}', 'context')`;
+  }
   await bindPreviewMessages(await getSql(), advisorId, Number(chatId), messageId, safe.map((item) => ({ id: Number(item.id || 0), kind: String(item.kind || "") })));
   onDelta?.(reply);
   return { ok: true as const, reply, drafts: [], actions: safe };
@@ -1841,9 +1845,8 @@ async function deliverConfirmedNewsletter(advisorId: number, slug: string, code:
     order by id desc limit 1
   `)[0];
   if (!action) return { ok: false as const, error: "I don't have a newsletter waiting to send." };
-  const sent = await sendProposedNewsletter({ slug, code, payload: action.payload });
+  const sent = await runStoredAction(advisorId, action, "newsletter", async () => sendProposedNewsletter({ slug, code, payload: action.payload }));
   if (!sent.ok) return sent;
-  await sql`update assistant_actions set status = 'done' where id = ${action.id} and advisor_id = ${advisorId}`;
   let title = "Newsletter";
   let names: string[] = [];
   try {
@@ -2672,9 +2675,8 @@ async function deliverConfirmedEletter(advisorId: number, slug: string, code: st
     order by id desc limit 1
   `)[0];
   if (!action) return { ok: false as const, error: "I don't have an e-letter waiting to send." };
-  const sent = await sendQueuedEletter({ slug, code, payload: JSON.parse(action.payload) });
+  const sent = await runStoredAction(advisorId, action, "eletter", async () => sendQueuedEletter({ slug, code, payload: JSON.parse(action.payload) }));
   if (!sent.ok) return sent;
-  await sql`update assistant_actions set status = 'done' where id = ${action.id} and advisor_id = ${advisorId}`;
   let title = "E-letter";
   let names: string[] = [];
   try {
@@ -2698,9 +2700,8 @@ async function deliverConfirmedCampaign(advisorId: number, slug: string, code: s
     order by id desc limit 1
   `)[0];
   if (!action) return { ok: false as const, error: "I don't have a campaign waiting to start." };
-  const sent = await runQueuedCampaign({ slug, code, payload: action.payload });
+  const sent = await runStoredAction(advisorId, action, "campaign", async () => runQueuedCampaign({ slug, code, payload: action.payload }));
   if (!sent.ok) return { ok: false as const, error: "error" in sent ? String(sent.error || "The campaign was not started.") : "The campaign was not started." };
-  await sql`update assistant_actions set status = 'done' where id = ${action.id} and advisor_id = ${advisorId}`;
   const note = "detail" in sent && sent.detail ? String(sent.detail) : "";
   return { ok: true as const, detail: `Sent \u2014 the campaign is running. ${note}` };
 }
@@ -4352,9 +4353,8 @@ async function directAdvisorCommand(advisorId: number, slug: string, code: strin
     if (!action) return replyWith(advisorId, chatId, "I don't have that preview waiting. Nothing was sent.", onDelta);
     let payload = null;
     try { payload = JSON.parse(action.payload); } catch { payload = null; }
-    const sent = await (await import("@/lib/signature-test-send")).approveConversationSignature(payload);
+    const sent = await runStoredAction(advisorId, action, "signature", async () => (await import("@/lib/signature-test-send")).approveConversationSignature(payload));
     if (!sent.ok) return replyWith(advisorId, chatId, sent.error, onDelta);
-    await sql`update assistant_actions set status = 'done' where id = ${action.id} and advisor_id = ${advisorId}`;
     return replyWith(advisorId, chatId, sent.detail, onDelta);
   }
   const pickingPart = /which part should i take out/i.test(lastAssistant);
@@ -4700,6 +4700,19 @@ function confirmationReply(decision: { action?: string }) {
   if (decision.action === "ambiguous") return "More than one action is waiting. Tell me which one to approve. I did not send anything.";
   return "";
 }
+async function runStoredAction<T extends { ok: boolean }>(
+  advisorId: number, action: { id: number; payload: string }, kind: string, execute: () => Promise<T>,
+) {
+  const sql = await getSql();
+  return runClaimedApproval(
+    async () => (await sql`update assistant_actions set status = 'running'
+      where id = ${action.id} and advisor_id = ${advisorId} and status = 'pending'
+      and kind = ${kind} and payload = ${action.payload} returning id`).length === 1,
+    execute,
+    async (ok) => (await sql`update assistant_actions set status = ${ok ? "done" : "uncertain"}
+      where id = ${action.id} and advisor_id = ${advisorId} and status = 'running' returning id`).length === 1,
+  );
+}
 async function deliverStagedById(advisorId: number, slug: string, code: string, actionId: number) {
   await ensureLinkTables();
   const action = (await (await getSql())<{ id: number; kind: string; payload: string; status: string }>`
@@ -4713,7 +4726,8 @@ async function deliverStagedById(advisorId: number, slug: string, code: string, 
   const payloadText = typeof action.payload === "string" ? action.payload : JSON.stringify(action.payload || {});
   let payloadObject = {};
   try { payloadObject = JSON.parse(payloadText); } catch { payloadObject = {}; }
-  const sent = action.kind === "campaign"
+  if (!["campaign", "newsletter", "card", "eletter"].includes(action.kind)) return { ok: false as const, error: "Unsupported staged action." };
+  const sent = await runStoredAction(advisorId, action, action.kind, async () => action.kind === "campaign"
     ? await runQueuedCampaign({ slug, code, payload: payloadText })
     : action.kind === "newsletter"
       ? await sendProposedNewsletter({ slug, code, payload: payloadText })
@@ -4721,9 +4735,8 @@ async function deliverStagedById(advisorId: number, slug: string, code: string, 
         ? await sendQueuedCard({ slug, code, payload: payloadObject })
         : action.kind === "eletter"
           ? await sendQueuedEletter({ slug, code, payload: payloadText })
-          : { ok: false as const, error: "The staged action could not be completed. Nothing was sent." };
+          : { ok: false as const, error: "The staged action could not be completed. Nothing was sent." });
   if (!sent?.ok) return { ok: false as const, error: String(sent && "error" in sent ? sent.error : "Nothing was sent.") };
-  await (await getSql())`update assistant_actions set status = 'done' where id = ${action.id} and advisor_id = ${advisorId}`;
   return { ok: true as const, detail: String("detail" in sent && sent.detail ? sent.detail : "Done.") };
 }
 export async function answerAdvisor(data: { slug?: string; code?: string; messages?: unknown; chatId?: unknown; activeNewsletterId?: unknown; transcriptConfirmed?: unknown; page?: string | number; source?: "typed" | "voice" }, onDelta?: (text: string) => void) {
@@ -4742,7 +4755,8 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
   const priorAssistant = [...priorThread].reverse().find((turn) => turn.role === "assistant")?.content || "";
   let command = prepareDeskCommand(latest.content, priorAssistant);
   const preferredNewsletter = Number(data.activeNewsletterId) || 0;
-  const turnKey = deskTurnKey(gate.row.id, chatId, priorAssistant, latest.content);
+  const { createHash } = await import("node:crypto");
+  const turnKey = createHash("sha256").update(deskTurnKey(gate.row.id, chatId, priorAssistant, latest.content)).digest("hex");
   if (!claimVoiceTurn(turnKey)) {
     const reply = "I already heard that. I did not do it again.";
     try {
@@ -4765,7 +4779,17 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
     if (writtenTurn) {
       let written: Awaited<ReturnType<typeof dispatchTypedAdvisor>>;
       try {
+        const previous = priorThread.at(-1);
+        let awaitingTime: "newsletter" | "card" | undefined;
+        if (previous?.role === "assistant") {
+          await ensureLinkTables();
+          const [question] = await sql<{ summary: string }>`select summary from assistant_actions
+            where advisor_id = ${gate.row.id} and chat_id = ${chatId} and message_id = ${previous.id}
+            and kind = 'schedule-question' and status = 'context' limit 1`;
+          if (question?.summary === "newsletter" || question?.summary === "card") awaitingTime = question.summary;
+        }
         written = await dispatchTypedAdvisor({
+          awaitingTime,
           text: latest.content,
           history: priorThread.map((turn) => ({ role: turn.role, content: turn.content })),
           ports: createWrittenPorts(gate.row.id, data.slug || "", data.code || "", preferredNewsletter || draftCopyId(priorThread) || 0),
@@ -4792,7 +4816,7 @@ export async function answerAdvisor(data: { slug?: string; code?: string; messag
       handled = written.calledModel ? "grok" : "model-unavailable";
       const ref = written.reply.split("\n").find((line) => line.startsWith("Ref ")) || "ref=missing";
       console.info(`[desk] ${ref} handler=askAssistant calledModel=${written.calledModel}`);
-      const sent = await replyWith(gate.row.id, chatId, written.reply, onDelta, written.actions);
+      const sent = await replyWith(gate.row.id, chatId, written.reply, onDelta, written.actions, written.awaitingTime);
       return { ...sent, requestedModel: written.requestedModel, returnedModel: written.returnedModel, calledModel: written.calledModel };
     }
     const uncertain = data.transcriptConfirmed ? null : transcriptHold(latest.content);
@@ -4988,10 +5012,18 @@ export const approveAssistantDraft = createServerFn({ method: "POST" }).validato
   const decision = decideSend({ status: gate.row.status, plan: gate.site.plan, settings, actorId: gate.row.id, draftAdvisorId: draft ? Number(draft.advisor_id) : -1, draftStatus: draft?.status ?? "missing" });
   if (!decision.ok) return decision;
   if (!draft) return { ok: false as const, error: "That draft belongs to another advisor." };
-  const sent = await sendApprovedAdvisorMail({ data: { slug: data.slug, code: data.code, to: draft.to_email, subject: draft.subject, body: draft.body, toName: draft.to_name } });
-  if (!sent?.ok) return { ok: false as const, error: String(sent && "error" in sent ? sent.error : "The email was not sent.") };
-  await (await getSql())`update assistant_drafts set status = 'sent' where id = ${draft.id} and advisor_id = ${gate.row.id}`;
-  return { ok: true as const };
+  if (outboundBlocked()) return { ok: false as const, error: OUTBOUND_BLOCKED };
+  const sql = await getSql();
+  const result = await runClaimedApproval(
+    async () => (await sql`update assistant_drafts set status = 'running'
+      where id = ${draft.id} and advisor_id = ${gate.row.id} and status = 'pending'
+      and to_email = ${draft.to_email} and to_name = ${draft.to_name}
+      and subject = ${draft.subject} and body = ${draft.body} returning id`).length === 1,
+    async () => sendApprovedAdvisorMail({ data: { slug: data.slug, code: data.code, to: draft.to_email, subject: draft.subject, body: draft.body, toName: draft.to_name } }),
+    async (ok) => (await sql`update assistant_drafts set status = ${ok ? "sent" : "uncertain"}
+      where id = ${draft.id} and advisor_id = ${gate.row.id} and status = 'running' returning id`).length === 1,
+  );
+  return result.ok ? { ok: true as const } : result;
 });
 export const discardAssistantDraft = createServerFn({ method: "POST" }).validator((input: { slug?: string; code?: string; draftId?: number }) => input).handler(async ({ data }) => {
   const gate = await gateAdvisor(data.slug || "", data.code || "");
@@ -5110,7 +5142,7 @@ export const listAssistantActions = createServerFn({ method: "POST" }).validator
   await ensureLinkTables();
   const rows = await (await getSql())<{ id: number; kind: string; summary: string; payload: string }>`
     select id, kind, summary, payload from assistant_actions
-    where advisor_id = ${gate.row.id} and status = 'pending' and coalesce(message_id, 0) = 0 and kind not like '%-preview' and kind <> 'email-draft' and kind <> 'card-proposal' and kind <> 'card-approval' order by created_at desc limit 10
+    where advisor_id = ${gate.row.id} and status = 'pending' and coalesce(message_id, 0) = 0 and kind in ('zoom','calendar','dropbox','newsletter','card','eletter','campaign','signature') order by created_at desc limit 10
   `;
   const actions: Array<{ id: number; kind: string; summary: string; status: string; preview: string; previewHtml: string; previewImage: string }> = [];
   for (const row of rows) {
@@ -5132,7 +5164,11 @@ export const approveAssistantAction = createServerFn({ method: "POST" }).validat
     where id = ${Number(data.actionId)} and advisor_id = ${gate.row.id} limit 1
   `)[0];
   if (typeof action?.kind === "string" && (action.kind.endsWith("-preview") || action.kind === "email-draft" || action.kind === "card-proposal" || action.kind === "card-approval")) return { ok: false as const, error: "This is a draft, not a send approval. Nothing was sent." };
-  const kind = action?.kind === "zoom" || action?.kind === "dropbox" || action?.kind === "calendar" || action?.kind === "newsletter" || action?.kind === "card" || action?.kind === "eletter" || action?.kind === "campaign" || action?.kind === "signature" ? action.kind : "calendar";
+  const kind = action?.kind;
+  if (kind !== "zoom" && kind !== "calendar" && kind !== "dropbox" && kind !== "newsletter" &&
+      kind !== "card" && kind !== "eletter" && kind !== "campaign" && kind !== "signature") {
+    return { ok: false as const, error: "This item cannot be approved here. Nothing was run." };
+  }
   const decision = decideAction({ status: gate.row.status, plan: gate.site.plan, settings, actorId: gate.row.id, actionAdvisorId: action ? Number(action.advisor_id) : -1, actionStatus: action?.status ?? "missing", kind });
   if (!decision.ok) return decision;
   if (outboundBlocked()) return { ok: false as const, error: OUTBOUND_BLOCKED };
@@ -5143,7 +5179,10 @@ export const approveAssistantAction = createServerFn({ method: "POST" }).validat
   } catch {
     return { ok: false as const, error: "That request could not be read." };
   }
-  const done = action.kind === "signature" ? await (await import("@/lib/signature-test-send")).approveConversationSignature(payload) : action.kind === "campaign" ? await runQueuedCampaign({ slug: data.slug || "", code: data.code || "", payload: action.payload }) : action.kind === "newsletter" ? await sendProposedNewsletter({ slug: data.slug || "", code: data.code || "", payload: action.payload }) : action.kind === "card" ? await sendQueuedCard({ slug: data.slug || "", code: data.code || "", payload }) : action.kind === "eletter" ? await sendQueuedEletter({ slug: data.slug || "", code: data.code || "", payload }) : action.kind === "zoom" ? await createZoomMeeting(gate.row.id, { title: String(payload.title || "Meeting"), start: String(payload.start || ""), minutes: Number(payload.minutes) || 30 }) : action.kind === "dropbox" ? await saveDropboxNote(gate.row.id, { name: String(payload.name || "note"), content: String(payload.content || "") }) : await createCalendarEvent(gate.row.id, { provider: payload.provider === "google" ? "google" : "outlook_calendar", title: String(payload.title || "Meeting"), start: String(payload.start || ""), minutes: Number(payload.minutes) || 30 });
+  if (!Object.keys(payload).length) return { ok: false as const, error: "Empty approval details. Nothing was run." };
+  const done = await runStoredAction(gate.row.id, action, kind,
+    async () => action.kind === "signature" ? await (await import("@/lib/signature-test-send")).approveConversationSignature(payload) : action.kind === "campaign" ? await runQueuedCampaign({ slug: data.slug || "", code: data.code || "", payload: action.payload }) : action.kind === "newsletter" ? await sendProposedNewsletter({ slug: data.slug || "", code: data.code || "", payload: action.payload }) : action.kind === "card" ? await sendQueuedCard({ slug: data.slug || "", code: data.code || "", payload }) : action.kind === "eletter" ? await sendQueuedEletter({ slug: data.slug || "", code: data.code || "", payload }) : action.kind === "zoom" ? await createZoomMeeting(gate.row.id, { title: String(payload.title || "Meeting"), start: String(payload.start || ""), minutes: Number(payload.minutes) || 30 }) : action.kind === "dropbox" ? await saveDropboxNote(gate.row.id, { name: String(payload.name || "note"), content: String(payload.content || "") }) : await createCalendarEvent(gate.row.id, { provider: payload.provider === "google" ? "google" : "outlook_calendar", title: String(payload.title || "Meeting"), start: String(payload.start || ""), minutes: Number(payload.minutes) || 30 }),
+  );
   if (!done.ok) {
     const error = "error" in done ? String(done.error || "That was not sent.") : "That was not sent.";
     try {
@@ -5159,7 +5198,6 @@ export const approveAssistantAction = createServerFn({ method: "POST" }).validat
   } catch (rememberError) {
     console.error("[assistant] remember", rememberError);
   }
-  await sql`update assistant_actions set status = 'done' where id = ${action.id} and advisor_id = ${gate.row.id}`;
   return { ok: true as const, detail };
 });
 export const discardAssistantAction = createServerFn({ method: "POST" }).validator((input: { slug?: string; code?: string; actionId?: number }) => input).handler(async ({ data }) => {

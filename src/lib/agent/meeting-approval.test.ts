@@ -211,6 +211,8 @@ describe("typed meeting approval", () => {
         fetchImpl: approved.fetch,
       });
       assert.equal(approved.calls(), 1);
+      assert.deepEqual(second.providerWriteAttempts, ["zoom", "outlook"]);
+      assert.equal(second.externalSideEffects, null);
       assert.match(second.reply, /Zoom meeting 9001 was created/);
       assert.match(second.reply, /https:\/\/zoom\.example\/j\/9001/);
       assert.match(second.reply, /Outlook event AA11/);
@@ -1311,4 +1313,29 @@ describe("saved meeting reads ignore stale history and verify receipts", () => {
     assert.match(reader, /\/me\/events\//);
     assert.doesNotMatch(reader, /method: "POST"|method: "PATCH"|method: "PUT"|method: "DELETE"/);
   });
+});
+
+describe("provider checkpoint recovery", () => {
+  for (const failure of ["running", "done"]) {
+    it("retains known provider results when saving " + failure + " fails", async () => {
+      const { desk, ports, calls } = harness();
+      await desk.save({
+        title: "Unique Advisor Pilot Test", startLocal: "2026-12-11T10:00", endLocal: "2026-12-11T10:15",
+        timeZone: "America/Toronto", recipient: "info@zangenehlaw.ca", minutes: 15, kind: "zoom",
+      });
+      const save = desk.saveReceipts.bind(desk);
+      desk.saveReceipts = async (id, status, receipts) => {
+        if (status === failure) throw new Error("simulated database outage");
+        return save(id, status, receipts);
+      };
+      const result = await executeWrittenTool(ports, "approve_pending", {}, APPROVAL);
+      assert.match(result.text, /Zoom confirmed meeting #9001/);
+      assert.match(result.text, failure === "running" ? /Outlook was not attempted/ : /Outlook confirmed event #AA11/);
+      assert.doesNotMatch(result.text, /Nothing was created/);
+      if (failure === "done") assert.equal((await desk.latest())?.receipts.zoomId, "9001");
+      await executeWrittenTool(ports, "approve_pending", {}, APPROVAL);
+      assert.equal(calls.zoom, 1);
+      assert.equal(calls.outlook, failure === "running" ? 0 : 1);
+    });
+  }
 });

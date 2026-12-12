@@ -101,6 +101,7 @@ export type WrittenPorts = {
   deskContext?(): Promise<{ task: string; pending: string; mailbox: boolean; dropbox: boolean }>;
   invalidateApproval?(): Promise<void>;
   cancelPending?(): Promise<string>;
+  cancelScoped?(target: "meeting-approval" | "written-approval" | "either", id: number): Promise<string>;
   approvePending?(userText: string): Promise<string>;
   saveEmail?(subject: string, body: string): Promise<string>;
   getReplyDraft?(): Promise<OpenReplyDraft | null>;
@@ -137,6 +138,7 @@ export type WrittenPorts = {
   recordExactCardApproval?(input: { title: string; recipient: string; email: string }): Promise<{ id: number; already: boolean }>;
   listCardProposals?(): Promise<CardProposal[]>;
   saveCardProposal?(input: { title: string; recipient: string; email: string; version: string }): Promise<{ id: number }>;
+  claimCardProposal?(id: number): Promise<boolean>;
   settleCardProposal?(id: number, patch: { status: CardProposal["status"]; outcome: CardProposal["outcome"]; detail: string }): Promise<CardProposal | null>;
   handoffCard?(input: { title: string; recipient: string; email: string; version: string }): Promise<{ outcome: CardProposal["outcome"]; detail: string }>;
   meetingDesk?: MeetingDesk;
@@ -149,6 +151,7 @@ export type ToolTrace = {
 };
 
 export type WrittenResult = {
+  awaitingTime?: "newsletter" | "card";
   ok: boolean;
   keywordFallback: false;
   reply: string;
@@ -687,7 +690,7 @@ export type CardProposal = {
   recipient: string;
   email: string;
   version: string;
-  status: "pending" | "withdrawn" | "handed-off";
+  status: "pending" | "running" | "withdrawn" | "handed-off";
   outcome: "" | "accepted" | "uncertain" | "failed" | "not-released" | "blocked";
   detail: string;
 };
@@ -824,6 +827,9 @@ export async function resolveCardProposalAnswer(input: {
     await input.ports.settleCardProposal?.(id, { status: "handed-off", outcome: "not-released", detail: "No card provider is connected. Nothing was sent." });
     return `Proposal #${id} binds the saved ${proposal.title} card, version ${proposal.version}, for ${proposal.recipient} <${proposal.email}> only. No card provider is connected. Nothing was sent. It was not retried.`;
   }
+  if (input.ports.claimCardProposal && !await input.ports.claimCardProposal(id)) {
+    return `Proposal #${id} is no longer pending. No additional attempt was made.`;
+  }
   let handoff: { outcome: CardProposal["outcome"]; detail: string };
   try {
     handoff = await input.ports.handoffCard({ title: proposal.title, recipient: proposal.recipient, email: proposal.email, version: proposal.version });
@@ -832,6 +838,7 @@ export async function resolveCardProposalAnswer(input: {
   }
   if (!CARD_HANDOFF_DONE.has(handoff.outcome)) handoff = { outcome: "uncertain", detail: handoff.detail || "The provider result is uncertain. Delivery is not confirmed." };
   const settled = await input.ports.settleCardProposal?.(id, { status: "handed-off", outcome: handoff.outcome, detail: handoff.detail });
+  if (!settled && input.ports.claimCardProposal) return `Proposal #${id} returned ${handoff.outcome}. Could not save that outcome. Verify before retrying.`;
   const stored = settled || { ...proposal, status: "handed-off" as const, outcome: handoff.outcome, detail: handoff.detail };
   if (handoff.outcome === "accepted") {
     return `Proposal #${stored.id} is approved. It binds the saved ${stored.title} card, version ${stored.version}, for ${stored.recipient} <${stored.email}> only. Provider result: accepted. ${stored.detail} Delivery is not confirmed. Nothing was retried. An older archive was not used.`;
@@ -846,22 +853,24 @@ export async function resolveCardProposalAnswer(input: {
 }
 
 /** Answers the send question before the model can claim the card or newsletter went out. */
-export function writtenCardSendReply(text: string, history: Array<{ role?: string; content?: string }> = []) {
+export function writtenCardSendReply(text: string, history: Array<{ role?: string; content?: string }> = [], awaitingTime?: "newsletter" | "card") {
   const last = [...history].reverse().find((turn) => turn.role === "assistant")?.content || "";
-  const choice = cardSendChoice(text, last);
-  const piece = shownPiece(last);
+  const choice = awaitingTime ? "" : cardSendChoice(text, last);
+  const piece = awaitingTime || shownPiece(last);
   if (choice) return cardSendChoiceReply(choice, piece);
-  if (/send now\?/i.test(String(last || ""))) {
+  if (!awaitingTime && /send now\?/i.test(String(last || ""))) {
     const bare = bareDeskChoice(text);
     const refused = sendNotAuthorized(text);
     if (/^(?:yes|yeah|yep)\b/i.test(bare)) return refused || "Please is not approval to send. Nothing was sent.";
     if (refused && (explicitSendRefusal(text) || (/\byes\b/i.test(text) && !/\byes\b/i.test(text.replace(/[“"][^”"]*[”"]/g, " "))))) return refused;
   }
-  if (!/when should i send it\?/i.test(last)) return "";
+  if (!awaitingTime && !/^when should i send (?:it|the newsletter)\?/i.test(last.trim())) return "";
   const tidy = bareDeskChoice(text);
   if (/^(?:no|nope|nah|cancel|stop)$/i.test(tidy)) return `I will not send that ${piece}. Nothing was sent.`;
-  if (!tidy || tidy.length > 160) return "";
-  if (!/\b(?:am|pm|monday|tuesday|wednesday|thursday|friday|saturday|sunday|tomorrow|today|tonight|morning|afternoon|evening)\b|\d/i.test(tidy)) return "";
+  // Only consume a standalone date/time. Other commands must continue through routing.
+  const day = "(?:today|tomorrow|tonight|(?:next )?(?:mon|tues|wednes|thurs|fri|satur|sun)day)";
+  const clock = "(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?\\s*[ap]\\.?m\\.?|(?:[01]?[0-9]|2[0-3]):[0-5][0-9]|noon|midnight)";
+  if (!new RegExp(`^(?:on )?(?:${day} )?(?:at )?${clock}(?: ${day})?(?: (?:ET|EST|EDT|Toronto time))?$`, "i").test(tidy)) return "";
   return outboundBlocked()
     ? `That time is noted. ${OUTBOUND_BLOCKED}`
     : `That time is noted. The ${piece} was not scheduled. Nothing was sent.`;
@@ -2237,7 +2246,8 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: cards.length ? cards.map((card) => card.title).join("\n") : "No cards are saved." };
   }
   if (name === "list_contacts") {
-    const rows = await ports.listContacts(String(args.query || ""));
+    const rows = await ports.listContacts(String(args.query || "")).catch(() => null);
+    if (!rows) return { text: "The contact list could not be read. The match count is unknown." };
     return { text: rows.length ? rows.map((row) => `${row.name} <${row.email || "no email"}> ${row.tags}`.trim()).join("\n") : "No matching contact is saved for this advisor." };
   }
   if (name === "preview_card" || name === "save_card_message") {
@@ -2569,16 +2579,26 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     return { text: await ports.saveEmail(subject, body) };
   }
   if (name === "cancel_pending") {
-    let meetings = 0;
-    try {
-      meetings = ports.meetingDesk ? await ports.meetingDesk.withdraw() : 0;
-    } catch {
-      return { text: "The pending meeting could not be cancelled. Nothing was created or sent." };
+    const request = textOutsideNegation(userText);
+    if (!/\b(?:cancel|withdraw|stop)\b/i.test(request)) return { text: "No cancellation confirmed." };
+    const meeting = /\b(?:meetings?|appointments?|zoom)\b/i.test(request);
+    const email = /\b(?:emails?|mail)\b/i.test(request);
+    const ids = [...request.matchAll(/(?:#|\b(?:approval|meeting|proposal)\s+)(\d+)\b/gi)];
+    if ((meeting && email) || ids.length > 1 || (ids.length && !Number(ids[0][1]))) {
+      return { text: "Which single approval should I cancel? Nothing was cancelled." };
     }
-    const email = ports.cancelPending ? await ports.cancelPending() : "";
-    if (meetings) return { text: "Cancelled the pending meeting. It will not run. Nothing was created or sent." };
-    if (email) return { text: email };
-    return { text: "Nothing was waiting. Nothing was sent." };
+    try {
+      if (ports.cancelScoped) return { text: await ports.cancelScoped(meeting ? "meeting-approval" : email ? "written-approval" : "either", Number(ids[0]?.[1] || 0)) };
+      if (!meeting && !email && ports.meetingDesk && ports.cancelPending) return { text: "Which pending approval should I cancel?" };
+      if (!email && ports.meetingDesk) {
+        const count = await ports.meetingDesk.withdraw();
+        return { text: count ? "Cancelled the pending meeting. It will not run. Nothing was created or sent." : "No pending meeting was waiting. Nothing was sent." };
+      }
+      if (!meeting && ports.cancelPending) return { text: await ports.cancelPending() };
+      return { text: "Nothing was waiting. Nothing was sent." };
+    } catch {
+      return { text: "I could not verify cancellation. Check the pending approval." };
+    }
   }
   if (name === "approve_pending") {
     const refused = sendNotAuthorized(userText);
@@ -2588,7 +2608,7 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
         const meeting = await runMeetingApproval(userText, ports.meetingDesk);
         if (meeting.handled) return { text: meeting.text };
       } catch {
-        return { text: "Meeting result: The pending meeting could not be approved. Nothing was created, added to Outlook, or sent. This call did not retry." };
+        return { text: "Meeting result: The meeting outcome could not be verified. Check Zoom and Outlook before retrying. This call did not retry." };
       }
     }
     if (!ports.approvePending) return { text: "Nothing is waiting for approval. Nothing was sent." };
@@ -2914,6 +2934,7 @@ async function answerSavedNewsletterTitle(ports: WrittenPorts, read: SavedNewsle
 }
 
 export async function runWrittenDesk(input: {
+  awaitingTime?: "newsletter" | "card";
   text: string;
   history?: Array<{ role?: string; content?: string }>;
   ports: WrittenPorts;
@@ -3378,7 +3399,7 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
-  if (editConstraintOnly(input.text)) {
+  if (editConstraintOnly(input.text) && !asksForSavedMeetingRecord(input.text) && !asksForProviderReceipt(input.text)) {
     const reply = "Nothing was changed, created, approved, or sent. The saved record was not revised.";
     return {
       ok: true,
@@ -3410,6 +3431,11 @@ export async function runWrittenDesk(input: {
       inputTokens: null,
       outputTokens: null,
     };
+  }
+  if (meetingCancelOnly(input.text) && input.ports.cancelScoped) {
+    const { text: reply } = await executeWrittenTool(input.ports, "cancel_pending", {}, input.text);
+    return { ok: true, keywordFallback: false, reply, actions: [], calledModel: false, requestedModel,
+      returnedModel: "", requestId: "", tools: [{ name: "cancel_pending", arguments: {}, result: reply }], inputTokens: null, outputTokens: null };
   }
   if (meetingCancelOnly(input.text)) {
     let meetings = 0;
@@ -3684,9 +3710,11 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
-  const held = writtenCardSendReply(input.text, input.history || []);
+  const held = writtenCardSendReply(input.text, input.history || [], input.awaitingTime);
   if (held) {
+    const last = [...(input.history || [])].reverse().find(turn => turn.role === "assistant")?.content || "";
     return {
+      awaitingTime: cardSendChoice(input.text, last) === "schedule" ? shownPiece(last) : undefined,
       ok: true,
       keywordFallback: false,
       reply: held,
@@ -4167,6 +4195,7 @@ export async function runWrittenDesk(input: {
 
 /** The only typed-chat entry. It does not call a keyword handler. */
 export async function dispatchTypedAdvisor(input: {
+  awaitingTime?: "newsletter" | "card";
   text: string;
   history?: Array<{ role?: string; content?: string }>;
   ports: WrittenPorts;
@@ -4175,11 +4204,25 @@ export async function dispatchTypedAdvisor(input: {
   model?: string;
 }) {
   return runWithDeskTrace(async () => {
-    const result = await runWrittenDesk(input);
+    const attempts: string[] = [];
+    const ports = { ...input.ports };
+    const meeting = ports.meetingDesk;
+    if (meeting) {
+      ports.meetingDesk = {
+        ...meeting,
+        createZoom: (...args) => { attempts.push("zoom"); return meeting.createZoom(...args); },
+        createOutlook: (...args) => { attempts.push("outlook"); return meeting.createOutlook(...args); },
+      };
+    }
+    const file = ports.fileForm;
+    if (file) ports.fileForm = (...args) => { attempts.push("file"); return file.call(input.ports, ...args); };
+    const card = ports.handoffCard;
+    if (card) ports.handoffCard = (...args) => { attempts.push("card"); return card.call(input.ports, ...args); };
+    const result = await runWrittenDesk({ ...input, ports });
     const line = deskTraceLine();
     const reply = attachDeskTrace(result.reply, line);
     console.info(`[desk] ${line} calledModel=${result.calledModel} tools=${result.tools.map((item) => item.name).join(",") || "none"}`);
-    return { ...result, reply, legacyHandler: false as const, externalSideEffects: 0 as const };
+    return { ...result, reply, legacyHandler: false as const, externalSideEffects: attempts.length ? null : 0, providerWriteAttempts: attempts };
   });
 }
 

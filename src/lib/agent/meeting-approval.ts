@@ -759,7 +759,7 @@ export async function runMeetingApproval(userText: string, desk: MeetingDesk): P
     return { handled: true, text: `Meeting result: This approval was not run again. ${receiptSentences(row)}` };
   }
   if (row.status === "running") {
-    return { handled: true, text: "Meeting result: That meeting is already being approved. It was not started again." };
+    return { handled: true, text: row.receipts.zoomId ? `Meeting result: Zoom confirmed meeting #${row.receipts.zoomId}. Check Outlook before any retry. It was not started again.` : "Meeting result: That meeting is already being approved. It was not started again." };
   }
   const caps = await desk.capabilities(row.payload);
   const blocked = blockedReason(caps);
@@ -772,26 +772,35 @@ export async function runMeetingApproval(userText: string, desk: MeetingDesk): P
     }
     return { handled: true, text: `Meeting result: That approval does not match pending meeting #${row.id} version ${row.version}. Nothing was created, added to Outlook, or sent.` };
   }
-  const zoom = await desk.createZoom(claim.row.payload);
-  if (zoom.ok === "uncertain") {
-    const saved = await desk.saveReceipts(claim.row.id, "uncertain", { zoomId: zoom.zoomId || "", join: zoom.join || "", invitation: "not-sent" });
-    return { handled: true, text: `Meeting result: ${zoom.error} ${receiptSentences(saved)}` };
+  let known = "The Zoom result is unknown. Outlook was not attempted.";
+  try {
+    const zoom = await desk.createZoom(claim.row.payload);
+    if (zoom.ok === "uncertain") {
+      const saved = await desk.saveReceipts(claim.row.id, "uncertain", { zoomId: zoom.zoomId || "", join: zoom.join || "", invitation: "not-sent" });
+      return { handled: true, text: `Meeting result: ${zoom.error} ${receiptSentences(saved)}` };
+    }
+    if (!zoom.ok) {
+      await desk.release(claim.row.id);
+      return { handled: true, text: `Meeting result: ${zoom.error} Nothing was created, added to Outlook, or sent. This call did not retry.` };
+    }
+    known = `Zoom confirmed meeting #${zoom.zoomId}. Outlook was not attempted.`;
+    await desk.saveReceipts(claim.row.id, "running", { zoomId: zoom.zoomId, join: zoom.join, invitation: "not-sent" });
+    known = `Zoom confirmed meeting #${zoom.zoomId}. The Outlook result is unknown.`;
+    const outlook = await desk.createOutlook(claim.row.payload, { zoomId: zoom.zoomId, join: zoom.join });
+    if (outlook.ok === "uncertain") {
+      const saved = await desk.saveReceipts(claim.row.id, "uncertain", { zoomId: zoom.zoomId, join: zoom.join, outlookId: outlook.outlookId || "", invitation: "uncertain" });
+      return { handled: true, text: `Meeting result: ${outlook.error} ${receiptSentences(saved)}` };
+    }
+    if (!outlook.ok) {
+      const saved = await desk.saveReceipts(claim.row.id, "partial", { zoomId: zoom.zoomId, join: zoom.join, invitation: "failed" });
+      return { handled: true, text: `Meeting result: ${outlook.error} ${receiptSentences(saved)}` };
+    }
+    known = `Zoom confirmed meeting #${zoom.zoomId}. Outlook confirmed event #${outlook.outlookId}.`;
+    const saved = await desk.saveReceipts(claim.row.id, "done", { zoomId: zoom.zoomId, join: zoom.join, outlookId: outlook.outlookId, invitation: "graph-invite" });
+    return { handled: true, text: `Meeting result: ${receiptSentences(saved)}` };
+  } catch {
+    return { handled: true, text: `Meeting result: ${known} Could not verify the saved outcome for proposal #${row.id}. Check provider records before any retry. No automatic retry was made.` };
   }
-  if (!zoom.ok) {
-    await desk.release(claim.row.id);
-    return { handled: true, text: `Meeting result: ${zoom.error} Nothing was created, added to Outlook, or sent. This call did not retry.` };
-  }
-  const outlook = await desk.createOutlook(claim.row.payload, { zoomId: zoom.zoomId, join: zoom.join });
-  if (outlook.ok === "uncertain") {
-    const saved = await desk.saveReceipts(claim.row.id, "uncertain", { zoomId: zoom.zoomId, join: zoom.join, outlookId: outlook.outlookId || "", invitation: "uncertain" });
-    return { handled: true, text: `Meeting result: ${outlook.error} ${receiptSentences(saved)}` };
-  }
-  if (!outlook.ok) {
-    const saved = await desk.saveReceipts(claim.row.id, "partial", { zoomId: zoom.zoomId, join: zoom.join, invitation: "failed" });
-    return { handled: true, text: `Meeting result: ${outlook.error} ${receiptSentences(saved)}` };
-  }
-  const saved = await desk.saveReceipts(claim.row.id, "done", { zoomId: zoom.zoomId, join: zoom.join, outlookId: outlook.outlookId, invitation: "graph-invite" });
-  return { handled: true, text: `Meeting result: ${receiptSentences(saved)}` };
 }
 
 export function memoryMeetingDesk(advisorId: number, providers: Pick<MeetingDesk, "capabilities" | "createZoom" | "createOutlook">): MeetingDesk {
