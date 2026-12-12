@@ -116,6 +116,7 @@ export type WrittenPorts = {
   listSavedLetters?(): Promise<Array<{ id: number; title: string; recipient: string; design: string; body: string }>>;
   readSavedLetter?(id: number): Promise<{ id: number; title: string; recipient: string; design: string; body: string } | null>;
   readSavedNewsletter?(id: number): Promise<WrittenDraft | null>;
+  listSavedNewsletters?(): Promise<Array<{ id: number; title: string; design: string; sections: Array<{ title: string; body: string }> }>>;
   updateLetter?(letter: WrittenLetter): Promise<WrittenPreview>;
   listLetterTemplates?(): Promise<LetterTemplate[]>;
   listCampaigns?(): Promise<Array<{ name: string; steps: number; everyDays?: number; design?: string }>>;
@@ -1468,6 +1469,60 @@ export function savedNewsletterPreview(text: string): SavedNewsletterPreview | n
   return { id, design: namedNewsletterDesign(task) };
 }
 
+export type SavedNewsletterTitle = {
+  title: string;
+  fact: "record" | "headings" | "preview";
+  excludeCopies: boolean;
+  excludedTitles: string[];
+};
+
+function copyTitle(title: string) {
+  return /\(\s*copy\b/i.test(String(title || ""));
+}
+
+function newsletterTitleQuotes(text: string) {
+  const raw = String(text || "");
+  return [...raw.matchAll(/[“"']([^"”']{2,120})[”"']/g)].flatMap((match) => {
+    const title = match[1].trim().replace(/[.]+$/g, "");
+    if (title.length < 2) return [];
+    const before = raw.slice(Math.max(0, (match.index || 0) - 32), match.index || 0);
+    return [{
+      title,
+      excluded: /\b(?:exclud(?:e|ing)|except|not)\s*$/i.test(before),
+      named: /\b(?:titled|called|named|exactly|saved)\s*$/i.test(before),
+    }];
+  });
+}
+
+/** A saved newsletter named by title, not by id. A numbered read stays on the id path. */
+export function savedNewsletterTitleRead(text: string): SavedNewsletterTitle | null {
+  const plain = plainLetterText(text);
+  if (!plain.trim() || savedLetterRead(plain) || letterRevisionRequest(plain) || savedEmailDraftRead(plain) || savedLibraryCompare(plain)) return null;
+  const positive = plain.replace(/\b(?:do not|don't|never|without)\b[^.!?\n]*/gi, " ");
+  if (!/\bnewsletters?\b/i.test(positive) || /\be-?letters?\b/i.test(positive) || newsletterLibraryId(positive)) return null;
+  const task = withoutNoConstraintList(positive).replace(/\bchang\w*\s+(?:nothing|anything)\b/gi, " ");
+  if (/\b(?:new|another)\s+newsletters?\b/i.test(task)) return null;
+  if (/\b(?:create|write|compose|prepare|build|revis\w*|updat\w*|edit\w*|replac\w*|delet\w*|remov\w*|send\w*|enroll\w*|book\w*|approv\w*|duplicat\w*)\b/i.test(task)) return null;
+  if (!/\b(?:preview|show|display|visual|render|open|read|inspect|view|look|find|give|list|tell|what|which|headings?|slots?)\b/i.test(positive)) return null;
+  const quotes = newsletterTitleQuotes(plain);
+  const named = quotes.filter((item) => item.named && !item.excluded);
+  const loose = plain.match(/\b(?:titled|called|named)\s+(?:exactly\s+)?([A-Z0-9][^.\n]{1,80})/)?.[1]?.replace(/\s+(?:in|from|and|excluding|exclude|give|do|show|read)\b[\s\S]*$/i, "").replace(/[“”"']+/g, "").trim() || "";
+  const target = named.find((item) => !copyTitle(item.title)) || named[0] || quotes.find((item) => !item.excluded && !copyTitle(item.title)) || (loose.length > 1 ? { title: loose, excluded: false, named: true } : undefined);
+  if (!target?.title || target.title.length < 2) return null;
+  const excludedTitles = [...new Set(quotes
+    .filter((item) => item.title.toLowerCase() !== target.title.toLowerCase() && (item.excluded || copyTitle(item.title)))
+    .map((item) => item.title))];
+  const excludeCopies = /\b(?:excluding|exclude|without|except)\s+cop(?:y|ies)\b/i.test(plain)
+    || /\boriginal\s+saved\b/i.test(positive)
+    || /\bnot\s+(?:the\s+)?cop(?:y|ies)\b/i.test(positive);
+  const fact = /\bheadings?\b/i.test(positive)
+    ? "headings"
+    : /\b(?:article\s+slots?|slots?|number of|how many|saved\s+id)\b/i.test(positive)
+      ? "record"
+      : "preview";
+  return { title: target.title.slice(0, 120), fact, excludeCopies, excludedTitles };
+}
+
 export type SavedLibraryCompare = { newsletterId: number; letterId: number };
 
 function libraryRecordId(text: string, kind: "newsletter" | "letter") {
@@ -1816,8 +1871,8 @@ export function cardTemplateHtml(input: { title: string; message: string; image?
   const photo = String(input.photo || "");
   const advisor = input.advisor;
   const art = image.startsWith("/") || image.startsWith("data:image/") || image.startsWith("https://")
-    ? `<img src="${escapePreview(image)}" alt="" style="display:block;width:100%;max-width:640px;height:auto;border:0">`
-    : "";
+    ? `<tr><td><img data-card-art="yes" src="${escapePreview(image)}" alt="" style="display:block;width:100%;max-width:640px;height:auto;border:0"></td></tr>`
+    : `<tr><td data-card-art="missing" style="padding:12px 24px;font-family:Georgia,serif;font-size:14px;color:#5a6a7a">No artwork is stored for this card.</td></tr>`;
   const portrait = photo.startsWith("/") || photo.startsWith("data:image/") || photo.startsWith("https://")
     ? `<img src="${escapePreview(photo)}" alt="" style="display:block;width:96px;height:96px;object-fit:cover;border-radius:8px;border:0;${Boolean(advisor?.flipCard) !== Boolean(advisor?.flipWebsite) ? "transform:scaleX(-1);-webkit-transform:scaleX(-1);" : ""}">`
     : "";
@@ -2228,12 +2283,15 @@ export async function executeWrittenTool(ports: WrittenPorts, name: string, args
     };
     const stored = await publishPreview(ports, preview, { title: picked.title, message, image: card.image || "", recipient: person.name });
     const savedNote = name === "save_card_message" ? "The added wording is saved on" : "Shown on";
-    const signNote = stationeryMismatchNote(advisor);
+    const asksProfile = /\b(?:stationery|profile|sign-?off|editor name)\b/i.test(textOutsideNegation(userText));
+    const signNote = asksProfile ? stationeryMismatchNote(advisor) : "";
     const contact = person.name ? people.find((item) => item.name === person.name) : undefined;
-    const askedFacts = /\b(?:design|wording|stationery|e-?mail)\b/i.test(userText);
-    const facts = askedFacts
-      ? `\n\nDesign: ${picked.title}${card.image ? ` · ${card.image}` : ""}\nRecipient email: ${String(contact?.email || "").trim() || "none is stored for this preview"}\nNothing was approved.`
-      : "";
+    const allowedFacts = textOutsideNegation(userText);
+    const factLines = [
+      /\bdesign\b/i.test(allowedFacts) ? `Design: ${picked.title}` : "",
+      /\brecipient\s+e-?mail\b/i.test(allowedFacts) ? `Recipient email: ${String(contact?.email || "").trim() || "none is stored for this preview"}` : "",
+    ].filter(Boolean);
+    const facts = factLines.length ? `\n\n${factLines.join("\n")}\nNothing was approved.` : "";
     return { text: `${savedNote} the ${picked.title} card template${person.name ? ` for ${person.name}` : ""}. Nothing was sent.${limit ? ` ${limit}` : ""}\n\n${message}${facts}${signNote ? `\n\n${signNote}` : ""}`, preview: stored };
   }
   if (name === "preview_campaign") {
@@ -2558,6 +2616,7 @@ function systemPrompt(ports: WrittenPorts, draft: WrittenDraft | null, letter: W
     "Changing the open newsletter template uses apply_newsletter_design. Forest Brief is one of those designs. Keep every section as it is and show that template. Do not rewrite the articles to imitate the design, and do not answer with the article text alone.",
     "Show an existing card with preview_card. A season greeting is a card from the library, not a new message. If the advisor added or changed the card wording, save it with save_card_message and show that saved wording on the same card template. Do not drop it and do not keep the old wording.",
     "More than one card means one preview_card call for each card and recipient. Every one of those previews is shown on its own card template. Do not stop after the first, and do not say both are shown unless each requested card was previewed.",
+    "The card picture is shown in the chat beside the reply. Do not put an image path, a recipient email address, or the advisor profile lines in the reply text. Name the card and the person, and say that nothing was sent. If no artwork is stored, say so. Do not invent a picture.",
     "A provider form uses search_provider_forms first, so Useful Links are opened and the form file is read from those pages before the public web. Keep the company the advisor named. Do not offer another company's page or file. Do not ask which saved page to open. A deleted Useful Link is not offered. If that page does not list the PDF or the direct file link, the reply keeps the Form requested line and asks before searching. A yes to that question is search_web for that exact line. Do not call search_provider_forms again, and do not repeat the saved page as the form. A person uses list_contacts. Do not mix those.",
     "A form result is the PDF or the direct file link. Do not stop on the HTML page that only lists the form. When the tool returns a Form file, ask whether to save it in Dropbox and which client folder. Do not upload it, and do not invent a folder.",
     "A yes that names a client folder is already filed by the application from the Form file in the conversation. Do not say Dropbox is disconnected unless that filing result says so, and do not ask the save question again after the advisor has answered it.",
@@ -2609,8 +2668,23 @@ function shownReply(message: string, previews: WrittenPreview[] = []) {
       }
     }
   }
+  if (previews.some((item) => item.kind === "card-preview" || item.kind === "card")) reply = scrubCardChatReply(reply);
   if (!/nothing was sent/i.test(reply)) reply = `${reply}\n\nNothing was sent.`;
   return reply;
+}
+
+function scrubCardChatReply(reply: string) {
+  return String(reply || "")
+    .replace(/[ \t]*·[ \t]*(?:\/api\/cards\/\S+|\/api\/platform-cards\/\S+|\/cards\/\S+)/g, "")
+    .replace(/(?:\/api\/cards\/\S+|\/api\/platform-cards\/\S+|\/cards\/\S+)/g, "")
+    .replace(/\bRecipient email:[^.!\n]*/gi, "")
+    .replace(/\bThe editor stationery signs as[^.!\n]*/gi, "")
+    .replace(/\bThe profile display name remains[^.!\n]*/gi, "")
+    .replace(/\bThe profile was not changed\.?/gi, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/ +\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 async function missingCardPreviews(ports: WrittenPorts, userText: string, previews: WrittenPreview[]) {
@@ -2760,6 +2834,83 @@ async function answerFromOpenedFile(input: {
     outputTokens: Number(json.usage?.completion_tokens || 0),
     tools: refused.length ? [...result.tools, { name: "refused_tool", arguments: { names: refused.join(",") }, result: note }] : result.tools,
   };
+}
+
+async function answerSavedNewsletterTitle(ports: WrittenPorts, read: SavedNewsletterTitle, requestedModel: string): Promise<WrittenResult> {
+  const done = (reply: string, actions: WrittenPreview[] = []): WrittenResult => ({
+    ok: true,
+    keywordFallback: false,
+    reply,
+    actions,
+    calledModel: false,
+    requestedModel,
+    returnedModel: "",
+    requestId: "",
+    tools: [{ name: "read_saved_newsletter", arguments: { title: read.title, fact: read.fact }, result: clip(reply, 1200) }],
+    inputTokens: null,
+    outputTokens: null,
+  });
+  const stopped = "Nothing was changed, created, approved, or sent.";
+  if (!ports.listSavedNewsletters) return done("The newsletter library is not connected. No design list was opened and no file was read. Nothing was changed or created.");
+  let rows: Array<{ id: number; title: string; design: string; sections: Array<{ title: string; body: string }> }> = [];
+  try {
+    rows = await ports.listSavedNewsletters();
+  } catch (error) {
+    const failed = error instanceof Error ? error.message : "failed";
+    return done(`The newsletter library could not be read (${failed.slice(0, 160)}). No design list was opened and no file was read. Nothing was changed or created.`);
+  }
+  const banned = new Set(read.excludedTitles.map((item) => item.trim().toLowerCase()));
+  const exact = rows.filter((row) => {
+    const name = row.title.trim().toLowerCase();
+    if (name !== read.title.trim().toLowerCase()) return false;
+    if (banned.has(name)) return false;
+    if (read.excludeCopies && copyTitle(row.title)) return false;
+    return true;
+  }).sort((left, right) => left.id - right.id);
+  if (!exact.length) return done(`No saved newsletter titled “${read.title}” is in this library. A differently titled copy was not substituted, and no other file was opened. ${stopped}`);
+  if (exact.length > 1) return done(`There are ${exact.length} saved newsletters titled “${read.title}”: ${exact.map((row) => `#${row.id}`).join(", ")}. Tell me which one. ${stopped}`);
+  const row = exact[0];
+  if (read.fact === "headings") {
+    const lines = row.sections.map((section, index) => `${index + 1}. ${section.title || "(no heading stored)"}`);
+    return done([`Saved newsletter #${row.id}.`, `Title: ${row.title}`, "Article headings:", lines.join("\n") || "No article headings are stored.", stopped].join("\n"));
+  }
+  if (read.fact !== "preview") {
+    return done([`Saved newsletter #${row.id}.`, `Title: ${row.title}`, `Article slots: ${row.sections.length}`, stopped].join("\n"));
+  }
+  const known = NEWSLETTER_DESIGNS.find((item) => item.id === row.design);
+  const shown = known || NEWSLETTER_DESIGNS[0];
+  const issue = {
+    design: shown.id as NewsletterDesign,
+    kicker: "Newsletter",
+    title: row.title,
+    subject: row.title,
+    articles: row.sections.map((section) => ({ title: section.title, body: section.body })),
+    social: emptySocial(),
+  };
+  const advisor = ports.brand ? await ports.brand().catch(() => undefined) : undefined;
+  const html = renderNewsletter({
+    issue,
+    contact: {
+      name: editorStationeryName(advisor),
+      title: advisor?.title || "",
+      phone: advisor?.phone || "",
+      email: advisor?.email || "",
+      place: advisor?.company || "",
+      website: advisor?.website || "",
+    },
+    logoSrc: advisor?.photoOnNewsletter ? advisor.photo : "",
+    logoFlip: Boolean(advisor?.photoOnNewsletter) && (Boolean(advisor?.flipNewsletter) !== Boolean(advisor?.flipWebsite)),
+    mode: "preview",
+  });
+  const previewText = row.sections.map((section, index) => `${index + 1}. ${section.title}\n${section.body}`).join("\n\n");
+  const preview = await publishPreview(ports, {
+    letterId: row.id,
+    kind: "newsletter-preview",
+    summary: `${row.title} · ${shown.name} · not for sending`,
+    preview: previewText,
+    previewHtml: html,
+  }, { ...issue, letterId: row.id, previewHtml: html });
+  return done([`Saved newsletter #${row.id}. This is the stored copy. ${stopped}`, `Title: ${row.title}`, `Article slots: ${row.sections.length}`].join("\n"), [preview]);
 }
 
 export async function runWrittenDesk(input: {
@@ -3115,6 +3266,8 @@ export async function runWrittenDesk(input: {
       outputTokens: null,
     };
   }
+  const titledNewsletter = savedNewsletterTitleRead(input.text);
+  if (titledNewsletter) return answerSavedNewsletterTitle(input.ports, titledNewsletter, requestedModel);
   const newsletterRead = savedNewsletterPreview(input.text);
   if (newsletterRead) {
     let failed = "";

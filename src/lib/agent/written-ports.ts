@@ -563,6 +563,15 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const rows = await sql<{ id: number; body: string }>`select id, body from saved_letters where id = ${wanted} and advisor_id = ${advisorId} limit 1`.catch(() => []);
       return unpackRow(rows[0]);
     },
+    async listSavedNewsletters() {
+      const sql = await getSql();
+      const rows = await sql<{ id: number; body: string }>`select id, title, body from saved_letters where advisor_id = ${advisorId} order by id asc limit 80`.catch(() => []);
+      return rows.flatMap((row) => {
+        const draft = unpackRow(row);
+        if (!draft) return [];
+        return [{ id: Number(row.id), title: draft.title, design: draft.design, sections: draft.sections }];
+      });
+    },
     async updateLetter(letter) {
       const sql = await getSql();
       const id = Number(letter.id || 0);

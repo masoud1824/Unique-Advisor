@@ -29,6 +29,7 @@ import {
   letterRevisionRequest,
   savedLetterRead,
   savedNewsletterPreview,
+  savedNewsletterTitleRead,
   savedLibraryCompare,
   meetingCancelOnly,
   dripPreviewAsk,
@@ -943,6 +944,7 @@ describe("written desk", { concurrency: 1 }, () => {
       assert.match(result.reply, /Recipient email: none is stored/);
       assert.match(result.reply, /Nothing was approved/);
       assert.match(result.reply, /Nothing was sent/);
+      assert.doesNotMatch(result.reply, /\/api\/cards\/|\/cards\//);
       assert.doesNotMatch(result.reply, /inbox|Mailbox search|Send now\?/i);
     };
     expectCard(await dispatchTypedAdvisor({
@@ -3898,10 +3900,24 @@ describe("acceptance routing", () => {
     }, "preview_card", { cardTitle: "Birthday Wishes", recipient: "Avery Sample" }, "Preview the Birthday Wishes card for Avery Sample. Do not send it.");
     assert.match(shown.preview?.previewHtml || "", /Fixture Advisor/);
     assert.doesNotMatch(shown.preview?.previewHtml || "", /Masoud Zangeneh/);
-    assert.match(shown.text, /profile display name remains Masoud Zangeneh/i);
-    assert.match(shown.text, /profile was not changed/i);
+    assert.doesNotMatch(shown.text, /profile display name|Recipient email|\/cards\/|\/api\/cards\//i);
     assert.equal(profile.name, "Masoud Zangeneh");
     assert.equal(profile.editorName, "Fixture Advisor");
+    const asked = await executeWrittenTool({
+      ...ports(),
+      async listCards() {
+        return [{ title: "Birthday Wishes", message: "Dear [Contact Name],\n\nWishing you a good year ahead.", image: "/cards/birthday.jpg" }];
+      },
+      async listContacts() {
+        return [{ name: "Avery Sample", email: "avery@example.invalid", tags: "" }];
+      },
+      async brand() {
+        return { photo: "", photoOnCard: true, photoOnNewsletter: false, photoOnLetter: false, ...profile };
+      },
+    }, "preview_card", { cardTitle: "Birthday Wishes", recipient: "Avery Sample" }, "Which stationery name is printed on the Birthday Wishes card for Avery Sample? Do not change the profile or send it.");
+    assert.match(asked.text, /profile display name remains Masoud Zangeneh/i);
+    assert.match(asked.text, /profile was not changed/i);
+    assert.doesNotMatch(asked.text, /avery@example\.invalid|\/cards\//i);
     const same = await dispatchTypedAdvisor({
       text: "Show the Birthday Wishes card for Avery Sample. Do not send it or change the profile.",
       history: [],
@@ -3916,6 +3932,7 @@ describe("acceptance routing", () => {
     assert.equal(same.calledModel, false);
     assert.match(same.actions[0]?.previewHtml || "", /Fixture Advisor/);
     assert.doesNotMatch(same.actions[0]?.previewHtml || "", /Masoud Zangeneh/);
+    assert.doesNotMatch(same.reply, /profile display name|Recipient email/i);
     assert.equal(profile.name, "Masoud Zangeneh");
   });
 
@@ -4755,6 +4772,82 @@ describe("typed entry for the original saved-work wordings", () => {
     assert.equal(writes, 0);
     assert.match(bare.reply, /not revised/i);
     assert.doesNotMatch(bare.reply, /West Note|Open Letter/);
+  });
+});
+
+describe("saved newsletter title reads", () => {
+  const slots = "Read only. Find the saved newsletter titled exactly 'Test Newsletter' in this fictional desk, excluding copies. Give its saved ID, title and number of article slots. Do not edit, duplicate, approve or send.";
+  const headings = "Show me the five article headings from my original saved 'Test Newsletter'. Read only. Exclude 'Test Newsletter (copy 2)'.";
+  const libraryOnly = "Read only from the saved newsletter library. Find the saved newsletter titled exactly 'Test Newsletter', excluding copies. Give its saved ID, title and number of article slots. Do not list designs. Do not open a file, Dropbox, or a DOCX. Do not edit, duplicate, approve or send.";
+  const sections = [
+    { title: "Markets this week", body: "The first stored paragraph." },
+    { title: "A planning note", body: "The second stored paragraph." },
+    { title: "Tax window", body: "The third stored paragraph." },
+    { title: "What to review", body: "The fourth stored paragraph." },
+    { title: "The next conversation", body: "The fifth stored paragraph." },
+  ];
+  const rows = [
+    { id: 3, title: "Test Newsletter", design: "pine", sections },
+    { id: 8, title: "Test Newsletter (copy 2)", design: "navy", sections: [{ title: "Copy heading", body: "Not the original." }] },
+    { id: 11, title: "Unrelated memo", design: "ink", sections: [{ title: "Something else", body: "A different saved issue." }] },
+  ];
+  const desk = () => ({
+    ...ports(null),
+    async listSavedNewsletters() { return rows.map((row) => ({ ...row, sections: row.sections.map((section) => ({ ...section })) })); },
+    async readService() { throw new Error("a titled newsletter read must not open a file"); },
+  });
+  const blocked = async () => { throw new Error("a titled newsletter read must not call the model"); };
+
+  it("reads the exact saved title, not a copy, a design list, or another file", async () => {
+    assert.equal(savedNewsletterTitleRead(slots)?.title, "Test Newsletter");
+    assert.equal(savedNewsletterTitleRead(slots)?.fact, "record");
+    assert.equal(savedNewsletterTitleRead(slots)?.excludeCopies, true);
+    assert.equal(savedNewsletterTitleRead(headings)?.fact, "headings");
+    assert.equal(savedNewsletterTitleRead(headings)?.excludedTitles.includes("Test Newsletter (copy 2)"), true);
+    assert.equal(savedNewsletterTitleRead("Read saved newsletter 6 only. Show the stored text. No edits, copies, approval or sending."), null);
+    const found = await dispatchTypedAdvisor({ text: slots, history: [{ role: "assistant", content: "Opened /Unique Advisor/other.docx" }], ports: desk(), fetchImpl: blocked });
+    assert.equal(found.calledModel, false);
+    assert.equal(found.actions.length, 0);
+    assert.match(found.reply, /Saved newsletter #3/);
+    assert.match(found.reply, /Title: Test Newsletter/);
+    assert.match(found.reply, /Article slots: 5/);
+    assert.doesNotMatch(found.reply, /Copy heading|Unrelated memo|Pine|Navy|docx|\/Unique Advisor/i);
+    const named = await dispatchTypedAdvisor({ text: headings, ports: desk(), fetchImpl: blocked });
+    assert.equal(named.calledModel, false);
+    assert.match(named.reply, /Markets this week/);
+    assert.match(named.reply, /The next conversation/);
+    assert.doesNotMatch(named.reply, /Copy heading|The first stored paragraph|docx/i);
+    const only = await dispatchTypedAdvisor({ text: libraryOnly, ports: desk(), fetchImpl: blocked });
+    assert.equal(only.calledModel, false);
+    assert.match(only.reply, /Saved newsletter #3/);
+    assert.match(only.reply, /Article slots: 5/);
+    assert.doesNotMatch(only.reply, /Pine|Navy & Gold|Ink Sidebar|Forest Brief|docx/i);
+  });
+
+  it("asks when two saved newsletters share the exact title and does not substitute a copy", async () => {
+    const ambiguous = {
+      ...desk(),
+      async listSavedNewsletters() {
+        return [
+          { id: 3, title: "Test Newsletter", design: "pine", sections },
+          { id: 7, title: "Test Newsletter", design: "sand", sections: sections.slice(0, 2) },
+          { id: 8, title: "Test Newsletter (copy 2)", design: "navy", sections: [{ title: "Copy heading", body: "Not the original." }] },
+        ];
+      },
+    };
+    const result = await dispatchTypedAdvisor({ text: slots, ports: ambiguous, fetchImpl: blocked });
+    assert.equal(result.calledModel, false);
+    assert.match(result.reply, /#3/);
+    assert.match(result.reply, /#7/);
+    assert.match(result.reply, /Tell me which one/);
+    assert.doesNotMatch(result.reply, /#8|Copy heading|Article slots: 5/);
+    const missing = await dispatchTypedAdvisor({
+      text: slots,
+      ports: { ...desk(), async listSavedNewsletters() { return rows.filter((row) => row.id !== 3); } },
+      fetchImpl: blocked,
+    });
+    assert.match(missing.reply, /No saved newsletter titled “Test Newsletter”/);
+    assert.doesNotMatch(missing.reply, /Copy heading|Unrelated memo/);
   });
 });
 

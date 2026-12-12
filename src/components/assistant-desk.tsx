@@ -10,6 +10,7 @@ import { decideTranscript, micFailureMessage, microphoneTestReport, publicTransc
 import { emptyTurn, pushRecognition, readVoiceAutoSend, shouldAutoSend, turnText, voiceDebugEnabled, type TurnState } from "@/lib/voice-turn";
 import { appendVoiceLog } from "@/lib/voice-log.functions";
 import { appendAskedTurn, previewCanSend, previewTitle, trayOffers } from "@/lib/chat-previews";
+import { ChatCardSheet } from "@/components/chat-card-sheet";
 import { deskBuildLabel, loadedDeskCommit } from "@/lib/desk-build";
 import { chatHistoryStillCurrent } from "@/lib/isolated-test-desk";
 import { readDeskBuild } from "@/lib/desk-build.functions";
@@ -76,10 +77,12 @@ function MailPreview({ action, busy, onApprove, onDiscard, onSaveDraft }: { acti
           <button type="button" className="ua-btn-line" disabled={busy} onClick={() => onDiscard(action.id)}>Discard</button>
         </div>
       )}
-      {action.previewImage && !action.previewHtml && (
+      {action.previewImage && !action.previewHtml && action.kind !== "card" && action.kind !== "card-preview" && (
         <img src={action.previewImage} alt="" className="mt-3 w-full rounded-lg border bg-white" style={{ borderColor: "#e1e8ef" }} />
       )}
-      {editable ? (
+      {action.kind === "card" || action.kind === "card-preview" ? (
+        <ChatCardSheet html={action.previewHtml} image={action.previewImage} />
+      ) : editable ? (
         <div className="mt-3 grid gap-2">
           <textarea value={draftBody} onChange={(event) => { setDraftBody(event.target.value); setDraftNote(""); }} maxLength={4000} rows={6} className="ua-field font-normal" aria-label="Reply draft" />
           <button type="button" className="ua-btn-line" style={{ width: "fit-content", padding: "8px 12px" }} disabled={busy} onClick={() => {

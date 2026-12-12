@@ -135,3 +135,37 @@ export function previewBoardHtml(input: {
   const tray = (input.tray || []).filter((item) => trayOffers(item, linked)).map((item) => previewMarkup(item)).join("");
   return `<!DOCTYPE html><html><body>${turns}<div data-preview-tray>${tray}</div></body></html>`;
 }
+
+function escapeCardAttr(value: string) {
+  const amp = "&" + "amp;";
+  const lt = "&" + "lt;";
+  const gt = "&" + "gt;";
+  const quot = "&" + "quot;";
+  return String(value || "").replace(/&/g, amp).replace(/</g, lt).replace(/>/g, gt).replace(/"/g, quot);
+}
+
+function safeCardImage(image?: string) {
+  const src = String(image || "");
+  return src.startsWith("/") || src.startsWith("data:image/") || src.startsWith("https://") ? src : "";
+}
+
+/** Card HTML for the chat document itself, so the artwork is an img in the parent page, not only inside an iframe. */
+export function parentCardHtml(html?: string, image?: string) {
+  const raw = String(html || "").replace(/<script[\s\S]*?<\/script>/gi, "");
+  const inner = raw.replace(/^[\s\S]*?<body[^>]*>/i, "").replace(/<\/body>[\s\S]*$/i, "").trim();
+  const page = inner || raw.trim();
+  if (!page) {
+    const src = safeCardImage(image);
+    return src ? `<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:100%;max-width:640px;background:#ffffff"><tr><td><img data-card-art="yes" src="${escapeCardAttr(src)}" alt="" style="display:block;width:100%;max-width:640px;height:auto;border:0"></td></tr></table>` : "";
+  }
+  if (/<img\b/i.test(page) || /data-card-art="missing"/i.test(page)) return page;
+  const src = safeCardImage(image);
+  if (!src) return `${page}<p data-card-art="missing">No artwork is stored for this card.</p>`;
+  const row = `<tr><td><img data-card-art="yes" src="${escapeCardAttr(src)}" alt="" style="display:block;width:100%;max-width:640px;height:auto;border:0"></td></tr>`;
+  const open = page.search(/<table\b[^>]*background:\s*#fff(?:fff)?/i);
+  if (open >= 0) {
+    const end = page.indexOf(">", open);
+    if (end >= 0) return `${page.slice(0, end + 1)}${row}${page.slice(end + 1)}`;
+  }
+  return `${row}${page}`;
+}
