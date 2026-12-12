@@ -174,15 +174,34 @@ export function pendingFormRequest(lastAssistant: string) {
 export function agreesToPendingFormSearch(text: string, lastAssistant: string) {
   const pending = pendingFormRequest(lastAssistant);
   if (!pending) return "";
-  const tidy = String(text || "").replace(/\s+/g, " ").trim();
+  const tidy = String(text || "").replace(/[‘’]/g, "'").replace(/[“”]/g, "\"").replace(/\s+/g, " ").trim();
   if (!tidy || tidy.length > 2000) return "";
   if (tidy.length > 220 && !/^(?:yes|yeah|yep|ok|okay|please do|sure|go ahead)\b/i.test(tidy)) return "";
   if (/\b(?:do not|don't|never|without)\s+(?:search|look|browse)\b/i.test(tidy)) return "";
-  if (/\bsend\b/i.test(tidy) && !/\bsearch\b/i.test(tidy)) return "";
+  const asksToSend = /\bsend\b/i.test(tidy) && !/\b(?:do not|don't|never|without|not)\s+send\b/i.test(tidy);
+  if (asksToSend) return "";
   if (/^(?:no|nope)[.!]?$/i.test(tidy)) return "";
   const yes = /^(?:yes|yeah|yep|ok|okay|please do|sure|go ahead)\b/i.test(tidy);
   const search = /\b(?:search|look)\b/i.test(tidy) && /\b(?:online|web|official|provider|canadian)\b/i.test(tidy);
-  return yes || search ? normalizedFormRequest(pending) : "";
+  const officialYes = /\bofficial\b/i.test(tidy) && /\b(?:websites?|sites?)\b/i.test(tidy) && /\b(?:yes|go ahead|please do|approved)\b/i.test(tidy);
+  return yes || search || officialYes ? normalizedFormRequest(pending) : "";
+}
+
+/** Useful Links only, with the web held until the advisor agrees. Not a yes, and not an e-letter or draft edit. */
+export function savedLibraryFormQuery(text: string) {
+  const tidy = String(text || "").replace(/[‘’]/g, "'").replace(/[“”]/g, "\"").replace(/\s+/g, " ").trim();
+  if (!tidy || tidy.length > 4000) return "";
+  if (/^(?:yes|yeah|yep|ok|okay|no|nope|please do|sure|go ahead)\b/i.test(tidy) && tidy.length < 280) return "";
+  if (!/\buseful links?\b/i.test(tidy)) return "";
+  const onlyLibrary = /\bonly\b/i.test(tidy);
+  const holdsSearch = /\b(?:do not|don't|never)\s+(?:search|look|browse)\b/i.test(tidy)
+    || /\bpermission\b/i.test(tidy)
+    || /\bafter i agree\b/i.test(tidy);
+  if (!onlyLibrary && !holdsSearch) return "";
+  if (/\b(?:e-?letter|newsletter|email draft|meeting)\b/i.test(tidy) && !/\b(?:form|beneficiar|questionnaire)\b/i.test(tidy)) return "";
+  const query = normalizedFormRequest(tidy);
+  if (!query || !/\b(?:form|questionnaire|beneficiar|owner)\b/i.test(query)) return "";
+  return query;
 }
 
 /** A later form lookup stays on the web once this conversation already searched or the advisor already agreed. */

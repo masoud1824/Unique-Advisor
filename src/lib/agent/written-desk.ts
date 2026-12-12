@@ -1,5 +1,5 @@
 import { configuredModelId, grokEnvKey, rejectedModelReason, XAI_BASE } from "./model-config.ts";
-import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, formWebAlreadyAuthorized, inspectCitedForm, pendingFormRequest, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
+import { agreesToPendingFormSearch, citedFormUrl, clipDeskHistory, forbidsFormSave, formFileInReply, formFolderRequest, formInspectionRequest, formRequestText, formWebAlreadyAuthorized, inspectCitedForm, pendingFormRequest, savedLibraryFormQuery, singleFormPermission, stripUnopenedFormLinks, withDropboxSaveAsk, withPendingForm, withSearchUrls, withoutFormSaveAsk } from "../form-lookup.ts";
 import { dropboxFetchEndsTurn, dropboxReadCompletesRequest, dropboxReadLocation, dropboxToolRequest, openedFileReady, resolveDropboxToolArgs } from "../dropbox-read.ts";
 import { formatMailboxTurn, composedEmailDraft, emailBodyRevision, emailSentenceRevision, applySentenceReplacement, mailReplyRequest, asksPendingSendStatus, savedEmailDraftRead, savedEmailDraftReads, savedDraftBySubject, forbidsReplyDraft, type InboxRead } from "../mailbox-read.ts";
 import { mailStatusRequest } from "../mail-evidence.ts";
@@ -3378,6 +3378,64 @@ export async function runWrittenDesk(input: {
       returnedModel: "",
       requestId: "",
       tools: [{ name: "list_useful_links", arguments: {}, result: clip(text, 1200) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  const recentTurns = (input.history || []).slice(-8).flatMap((turn) => {
+    const role = turn.role === "assistant" ? "assistant" : turn.role === "user" ? "user" : "";
+    const content = clipDeskHistory(String(turn.content || ""));
+    return role && content ? [{ role, content }] : [];
+  });
+  const lastFormReply = [...recentTurns].reverse().find((turn) => turn.role === "assistant")?.content || "";
+  const agreedForm = letterRevisionRequest(input.text) || formFolderRequest(input.text) ? "" : agreesToPendingFormSearch(input.text, lastFormReply);
+  const saveForbidden = [input.text, ...(input.history || []).filter((turn) => turn.role !== "assistant").map((turn) => String(turn.content || ""))].some((item) => forbidsFormSave(item));
+  if (agreedForm) {
+    let text = "Web search is not connected. The public web was not searched. This is an access limit, not a missing form. Nothing was invented or sent.";
+    if (input.ports.searchWeb) {
+      try {
+        text = await input.ports.searchWeb(agreedForm);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : "failed";
+        text = `The public search did not open (${detail.slice(0, 120)}). That is an access failure, not a missing form. Nothing was invented or sent.`;
+      }
+    }
+    const reply = saveForbidden ? withoutFormSaveAsk(text) : withDropboxSaveAsk(text);
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "search_web", arguments: { query: agreedForm }, result: clip(reply, 4000) }],
+      inputTokens: null,
+      outputTokens: null,
+    };
+  }
+  const libraryForm = savedLibraryFormQuery(input.text);
+  if (libraryForm && input.ports.searchForms) {
+    let text = "Useful Links could not be read. That is an access failure, not a missing form. The web was not searched.";
+    try {
+      text = await input.ports.searchForms(libraryForm);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "failed";
+      text = `Useful Links could not be read (${detail.slice(0, 120)}). That is an access failure, not a missing form. The web was not searched.`;
+    }
+    const found = /Form file:|Opened file:|saved page was opened|Provenance:/i.test(text);
+    const reply = found ? (saveForbidden ? withoutFormSaveAsk(text) : text) : singleFormPermission(text, libraryForm);
+    return {
+      ok: true,
+      keywordFallback: false,
+      reply,
+      actions: [],
+      calledModel: false,
+      requestedModel,
+      returnedModel: "",
+      requestId: "",
+      tools: [{ name: "search_provider_forms", arguments: { query: libraryForm }, result: clip(reply, 4000) }],
       inputTokens: null,
       outputTokens: null,
     };

@@ -233,6 +233,7 @@ export function createWrittenPorts(advisorId: number, slug: string, code: string
       const sql = await getSql();
       const links = await sql<{ label: string; url: string }>`select label, url from useful_links where advisor_id = ${advisorId} order by id`;
       const saved = links.map((link) => ({ label: String(link.label || ""), url: String(link.url || "") })).filter((link) => !declinedSavedLink(query, link.label));
+      if (!saved.length) return `The Useful Links library is empty.\n${formWebPrompt(query)}`;
       const matched = preferredSavedFormLinks(saved, query);
       const unique: typeof matched = [];
       const seenUrls = new Set<string>();

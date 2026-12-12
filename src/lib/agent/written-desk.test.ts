@@ -9,7 +9,7 @@ import { contentHoldKind, isNewNewsletterDraft } from "../workspace-policy.ts";
 import { emptySocial, renderNewsletter } from "../newsletter.ts";
 import { letterClosingName, savedEletterById, stationeryContact } from "../eletter.ts";
 import { campaignNameKey } from "../drips.ts";
-import { FORM_WEB_ASK, formWebPrompt } from "../form-lookup.ts";
+import { FORM_WEB_ASK, formWebPrompt, searchOpenWeb } from "../form-lookup.ts";
 import { asksForSavedMeetingRecord } from "./meeting-approval.ts";
 import { previewCanSend, appendAskedTurn } from "../chat-previews.ts";
 import { composedEmailDraft, emailBodyRevision, findMessagesBySubject, mailReplyRequest, savedEmailDraftRead } from "../mailbox-read.ts";
@@ -1426,7 +1426,7 @@ describe("useful link then authorized search", () => {
       ...ports(null),
       async searchForms(query: string) {
         queries.push(query);
-        return formWebPrompt(query);
+        return `The Useful Links library is empty.\n${formWebPrompt(query)}`;
       },
       async searchWeb(query: string) {
         web.push(query);
@@ -1435,7 +1435,6 @@ describe("useful link then authorized search", () => {
     };
     const answer = (payload: unknown) => new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } });
     try {
-      let step = 0;
       const first = await runWrittenDesk({
         text: instruction,
         history: [
@@ -1446,29 +1445,17 @@ describe("useful link then authorized search", () => {
         apiKey: "test-key",
         model: "grok-4.7",
         fetchImpl: async () => {
-          step += 1;
-          if (step === 1) {
-            return answer({
-              id: "form-tool",
-              model: "grok-4.7",
-              usage: { prompt_tokens: 10, completion_tokens: 4 },
-              choices: [{ message: { content: "", tool_calls: [{ id: "form1", type: "function", function: { name: "search_provider_forms", arguments: JSON.stringify({ query: instruction }) } }] } }],
-            });
-          }
-          return answer({
-            id: "form-final",
-            model: "grok-4.7",
-            usage: { prompt_tokens: 12, completion_tokens: 6 },
-            choices: [{ message: { content: `The Useful Links library is empty.\nMay I search official Manulife websites?\nForm requested: ${instruction.slice(0, 180)}` } }],
-          });
+          throw new Error("the model must not write the permission");
         },
       });
+      assert.equal(first.calledModel, false);
+      assert.equal(first.tools[0]?.name, "search_provider_forms");
       assert.deepEqual(queries, [expected]);
       assert.equal((first.reply.match(/Form requested:/g) || []).length, 1);
       assert.equal((first.reply.match(new RegExp(FORM_WEB_ASK.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g")) || []).length, 1);
       assert.match(first.reply, new RegExp(`Form requested: ${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
       assert.match(first.reply, /library is empty/);
-      assert.doesNotMatch(first.reply, /May I search|Use Useful Links only|Revised reply draft/);
+      assert.doesNotMatch(first.reply, /May I search|Use Useful Links only|If the library is empty, say so|Revised reply draft/);
       web.length = 0;
       const resumed = await runWrittenDesk({
         text: "Yes, search official websites only. Do not use any other source.",
@@ -1485,9 +1472,10 @@ describe("useful link then authorized search", () => {
           id: "form-yes",
           model: "grok-4.7",
           usage: { prompt_tokens: 8, completion_tokens: 4 },
-          choices: [{ message: { content: "I updated email draft 17 instead." } }],
+          choices: [{ message: { content: "I updated email draft 17 instead.\nForm file: https://www.manulife.com/content/dam/investor/manulife-investor-report.pdf\nThe file was not downloaded, so it was not marked verified." } }],
         }),
       });
+      assert.equal(resumed.calledModel, false);
       assert.deepEqual(web, [expected]);
       assert.equal(resumed.tools[0]?.name, "search_web");
       assert.equal((resumed.tools[0]?.arguments as { query?: string }).query, expected);
@@ -1497,6 +1485,88 @@ describe("useful link then authorized search", () => {
     } finally {
       if (previous === undefined) delete process.env.UA_AI_ENABLED;
       else process.env.UA_AI_ENABLED = previous;
+    }
+  });
+
+  it("resumes a paraphrased official yes and inspects the relevant file", async () => {
+    const previous = process.env.UA_AI_ENABLED;
+    const previousKey = process.env.XAI_API_KEY;
+    process.env.UA_AI_ENABLED = "1";
+    process.env.XAI_API_KEY = "test-key";
+    const paraphrase = "Check Useful Links only for the Manulife Canada individual life insurance beneficiary designation form. Do not look online. If the library is empty, ask permission before any search. Official sites only after I agree. Do not send.";
+    const expected = "Manulife Canada individual life insurance beneficiary designation form";
+    const file = "https://advisor.manulife.ca/content/dam/manulife-advisor-portal/documents/en/forms/insurance/policy-service/manulife-insurance-beneficiary-designation-nn1001e.pdf";
+    const investor = "https://www.manulife.com/content/dam/investor/manulife-investor-report.pdf";
+    const plan = "https://www.manulife.com/content/dam/forms/plan-change-form.pdf";
+    const other = "https://www.empire.ca/forms/beneficiary-designation.pdf";
+    const queries: string[] = [];
+    const domains: string[] = [];
+    const desk = {
+      ...ports(null),
+      async searchForms(query: string) {
+        queries.push(query);
+        return `The Useful Links library is empty.\n${formWebPrompt(query)}`;
+      },
+      async searchWeb(query: string) {
+        queries.push(query);
+        return searchOpenWeb(query, (async (url: string | URL, init?: RequestInit) => {
+          const href = String(url);
+          if (href.includes("api.x.ai")) {
+            const body = JSON.parse(String(init?.body || "{}")) as { tools?: Array<{ filters?: { allowed_domains?: string[] } }> };
+            domains.push(...(body.tools?.[0]?.filters?.allowed_domains || []));
+            return new Response(JSON.stringify({
+              output: [{ content: [{ annotations: [investor, plan, file, other, "https://en.wikipedia.org/wiki/Manulife"].map((item) => ({ type: "url_citation", url: item, title: item })) }] }],
+            }), { status: 200, headers: { "content-type": "application/json" } });
+          }
+          if (href === file) return new Response("%PDF-1.4\nAdvisor portal\nBeneficiary designation\nNN1001E\n", { status: 200, headers: { "content-type": "application/pdf" } });
+          return new Response("blocked", { status: 403, headers: { "content-type": "text/html" } });
+        }) as typeof fetch);
+      },
+    };
+    try {
+      const first = await runWrittenDesk({
+        text: paraphrase,
+        history: [
+          { role: "user", content: "Keep email draft 17 as: This revised fictional test needs no action." },
+          { role: "assistant", content: "Revised reply draft for email 17. This revised fictional test needs no action." },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => { throw new Error("library lookup must not call the model"); },
+      });
+      assert.equal(first.calledModel, false);
+      assert.deepEqual(queries, [expected]);
+      assert.equal((first.reply.match(/Form requested:/g) || []).length, 1);
+      assert.match(first.reply, /library is empty/);
+      assert.doesNotMatch(first.reply, /May I search|Check Useful Links only|email draft 17/);
+      const resumed = await runWrittenDesk({
+        text: "Official sites only, yes. Do not send, and do not touch the email draft.",
+        history: [
+          { role: "user", content: "Meeting 81649146737 stays as stored. Do not book or cancel." },
+          { role: "assistant", content: "Saved meeting 8 was not changed." },
+          { role: "user", content: paraphrase },
+          { role: "assistant", content: first.reply },
+        ],
+        ports: desk,
+        apiKey: "test-key",
+        model: "grok-4.7",
+        fetchImpl: async () => { throw new Error("approved search must not call the model"); },
+      });
+      assert.equal(resumed.calledModel, false);
+      assert.deepEqual(queries, [expected, expected]);
+      assert.equal(resumed.tools[0]?.name, "search_web");
+      assert.deepEqual(domains, ["manulife.com", "manulife.ca"]);
+      assert.match(resumed.reply, /nn1001e\.pdf/);
+      assert.match(resumed.reply, /HTTP status: 200/);
+      assert.match(resumed.reply, /Content-Type: application\/pdf/);
+      assert.match(resumed.reply, /not marked as the match|access failure/);
+      assert.doesNotMatch(resumed.reply, /investor-report|plan-change|empire\.ca|wikipedia|not downloaded|email draft 17|81649146737/);
+    } finally {
+      if (previous === undefined) delete process.env.UA_AI_ENABLED;
+      else process.env.UA_AI_ENABLED = previous;
+      if (previousKey === undefined) delete process.env.XAI_API_KEY;
+      else process.env.XAI_API_KEY = previousKey;
     }
   });
 
@@ -1636,7 +1706,8 @@ describe("useful link then authorized search", () => {
           choices: [{ message: { content: "I could not find this form in Useful Links. Would you like me to search online?\nForm requested: individual-life beneficiary PDF" } }],
         }), { headers: { "Content-Type": "application/json" } }),
       });
-      assert.equal(looked.calledModel, true);
+      assert.equal(looked.calledModel, false);
+      assert.equal(looked.tools[0]?.name, "search_provider_forms");
       assert.equal(looked.tools.some((item) => item.name === "inspect_form"), false);
       assert.doesNotMatch(looked.reply, /nothing to open|no prior candidate/i);
       assert.match(looked.reply, /Form requested:/);

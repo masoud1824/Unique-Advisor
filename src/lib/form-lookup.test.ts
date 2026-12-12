@@ -14,6 +14,7 @@ import {
   clipDeskHistory,
   formRequestText,
   normalizedFormRequest,
+  savedLibraryFormQuery,
   collapseSavedFormNotes,
   inspectSavedFormPage,
   isFormWebAgreement,
@@ -100,6 +101,13 @@ describe("useful links before the web", () => {
     const stored = `${FORM_WEB_ASK}\nForm requested: ${instruction.slice(0, 180)}`;
     assert.equal(agreesToPendingFormSearch("yes", stored), expected);
     assert.equal(agreesToPendingFormSearch("Yes, search official websites only. Do not use any other source.", stored), expected);
+    assert.equal(agreesToPendingFormSearch("Official sites only, yes. Do not send.", stored), expected);
+    assert.equal(agreesToPendingFormSearch("Please search the official web only. Leave email drafts alone.", stored), expected);
+    assert.equal(agreesToPendingFormSearch(instruction, stored), "");
+    assert.equal(savedLibraryFormQuery(instruction), expected);
+    const paraphrase = "Check Useful Links only for the Manulife Canada individual life insurance beneficiary designation form. Do not look online. If the library is empty, ask permission before any search. Official sites only after I agree. Do not send.";
+    assert.equal(savedLibraryFormQuery(paraphrase), expected);
+    assert.equal(savedLibraryFormQuery("Yes, search official websites only."), "");
     assert.equal(agreesToPendingFormSearch("do not search the web", stored), "");
     const asked = withPendingForm(
       `The Useful Links library is empty.\nMay I search official Manulife websites?\nForm requested: ${instruction.slice(0, 180)}`,
